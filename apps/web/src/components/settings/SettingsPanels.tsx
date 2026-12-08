@@ -528,6 +528,15 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay
       ? [gt`Effort display`]
       : []),
+    ...(settings.modelPickerUsageWeekly !== DEFAULT_UNIFIED_SETTINGS.modelPickerUsageWeekly
+      ? [gt`Weekly usage in model picker`]
+      : []),
+    ...(settings.modelPickerUsageSession !== DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSession
+      ? [gt`5-hour usage in model picker`]
+      : []),
+    ...(settings.modelPickerUsageSpare !== DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSpare
+      ? [gt`Spare usage in model picker`]
+      : []),
     ...(settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled
       ? [gt`Render math`]
       : []),
@@ -729,6 +738,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth,
       htmlPreviewWidth: DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth,
       effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
+      modelPickerUsageWeekly: DEFAULT_UNIFIED_SETTINGS.modelPickerUsageWeekly,
+      modelPickerUsageSession: DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSession,
+      modelPickerUsageSpare: DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSpare,
       mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
       language: DEFAULT_UNIFIED_SETTINGS.language,
       timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,

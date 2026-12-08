@@ -437,6 +437,24 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("reasoning effort thinking bars graph word label level composer")],
   },
   {
+    id: "model-picker-usage-weekly",
+    title: msg("Weekly usage in model picker"),
+    to: "/settings/appearance",
+    searchTerms: [msg("usage limits quota plan percent account provider model menu")],
+  },
+  {
+    id: "model-picker-usage-session",
+    title: msg("5-hour usage in model picker"),
+    to: "/settings/appearance",
+    searchTerms: [msg("usage limits session five hour window reset quota model menu")],
+  },
+  {
+    id: "model-picker-usage-spare",
+    title: msg("Spare usage in model picker"),
+    to: "/settings/appearance",
+    searchTerms: [msg("usage limits pace spare left over run out quota model menu")],
+  },
+  {
     id: "math-rendering",
     title: msg("Render math"),
     to: "/settings/appearance",

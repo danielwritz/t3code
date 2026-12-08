@@ -93,6 +93,40 @@ const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string | Msg> = {
   bars: msg({ context: "show effort as bars" })`Bars`,
 };
 
+function ModelPickerUsageRow(props: {
+  id: "model-picker-usage-weekly" | "model-picker-usage-session" | "model-picker-usage-spare";
+  setting: "modelPickerUsageWeekly" | "modelPickerUsageSession" | "modelPickerUsageSpare";
+  resetLabel: string;
+  description: string;
+}) {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const searchable = useSearchableSetting()(props.id);
+  return (
+    <SettingsRow
+      {...searchable}
+      description={props.description}
+      resetAction={
+        settings[props.setting] !== DEFAULT_UNIFIED_SETTINGS[props.setting] ? (
+          <SettingResetButton
+            ariaLabel={props.resetLabel}
+            onClick={() =>
+              updateSettings({ [props.setting]: DEFAULT_UNIFIED_SETTINGS[props.setting] })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          checked={settings[props.setting]}
+          onCheckedChange={(checked) => updateSettings({ [props.setting]: Boolean(checked) })}
+          aria-label={searchable.title}
+        />
+      }
+    />
+  );
+}
+
 export function AppearanceSettingsPanel() {
   const searchableSetting = useSearchableSetting();
   const {
@@ -376,6 +410,24 @@ export function AppearanceSettingsPanel() {
               </Select>
             </div>
           }
+        />
+        <ModelPickerUsageRow
+          id="model-picker-usage-weekly"
+          setting="modelPickerUsageWeekly"
+          resetLabel={gt`Reset weekly usage to default`}
+          description={gt`Show how much of each account's weekly limit is used.`}
+        />
+        <ModelPickerUsageRow
+          id="model-picker-usage-session"
+          setting="modelPickerUsageSession"
+          resetLabel={gt`Reset 5-hour usage to default`}
+          description={gt`Show each account's 5-hour window and when it resets.`}
+        />
+        <ModelPickerUsageRow
+          id="model-picker-usage-spare"
+          setting="modelPickerUsageSpare"
+          resetLabel={gt`Reset spare usage to default`}
+          description={gt`Show the weekly limit left over at the current pace. Green has room; red runs out before the reset.`}
         />
         <SettingsRow
           {...searchableSetting("math-rendering")}

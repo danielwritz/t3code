@@ -30,6 +30,8 @@ import {
 import { ChevronRightIcon } from "lucide-react";
 import { ModelListRow } from "./ModelListRow";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
+import { modelPickerUsage } from "@t3tools/shared/usageLimits";
+import { useModelPickerUsageDisplay } from "./ModelPickerUsage";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
 import { getProviderStatusMessage, hasProviderSetup } from "./ProviderStatusBanner";
 import {
@@ -387,6 +389,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     onOpenProviderSetup,
   } = props;
   const [searchQuery, setSearchQuery] = useState("");
+  // Read once per opening: the picker is short-lived, and a ticking clock would repaint every row.
+  const [openedAt] = useState(() => Date.now());
+  const usageDisplay = useModelPickerUsageDisplay();
   const modelListRef = useRef<LegendListRef | null>(null);
   const pickerContentRef = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes this picker's mount to global keydown handlers
@@ -892,7 +897,18 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       .filter((entry) => shouldShowInstanceBadge(entry, instanceEntries))
       .map((entry) => entry.instanceId),
   );
+  const usageByInstance =
+    usageDisplay.weekly || usageDisplay.spare
+      ? new Map(
+          instanceEntries.map((entry) => [
+            entry.instanceId,
+            modelPickerUsage(entry.snapshot.usageLimits, openedAt),
+          ]),
+        )
+      : null;
   const modelListExtraData = {
+    usageByInstance,
+    usageDisplay,
     badgedInstanceIds,
     favoritesSet,
     modelJumpLabelByKey,
@@ -1239,6 +1255,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     unavailable={model.isUnavailable === true}
                     jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
                     disabledReason={disabledReason}
+                    usage={usageByInstance?.get(model.instanceId) ?? null}
+                    usageDisplay={usageDisplay}
+                    now={openedAt}
                     onToggleFavorite={toggleFavorite}
                   />
                 );

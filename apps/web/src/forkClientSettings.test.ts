@@ -1,0 +1,70 @@
+import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from "@t3tools/contracts/settings";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { createLocalApi } from "./localApi";
+
+/** Behaves like the released desktop app: its own schema drops the keys this fork adds. */
+function stubReleasedDesktop() {
+  const items = new Map<string, string>();
+  let saved: Partial<ClientSettings> | null = null;
+  const localStorage = {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => void items.set(key, value),
+    removeItem: (key: string) => void items.delete(key),
+  };
+  vi.stubGlobal("window", {
+    localStorage,
+    desktopBridge: {
+      getClientSettings: async () => saved,
+      setClientSettings: async (settings: ClientSettings) => {
+        const {
+          modelPickerUsageWeekly: _weekly,
+          modelPickerUsageSession: _session,
+          modelPickerUsageSpare: _spare,
+          ...known
+        } = settings;
+        saved = known;
+      },
+    },
+  });
+  return items;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("fork client settings on the released desktop app", () => {
+  it("keeps the model picker usage choices across a reload", async () => {
+    stubReleasedDesktop();
+    await createLocalApi().persistence.setClientSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      wordWrap: !DEFAULT_CLIENT_SETTINGS.wordWrap,
+      modelPickerUsageWeekly: false,
+      modelPickerUsageSession: true,
+      modelPickerUsageSpare: true,
+    });
+
+    expect(await createLocalApi().persistence.getClientSettings()).toMatchObject({
+      wordWrap: !DEFAULT_CLIENT_SETTINGS.wordWrap,
+      modelPickerUsageWeekly: false,
+      modelPickerUsageSession: true,
+      modelPickerUsageSpare: true,
+    });
+  });
+
+  it("still loads the desktop settings when the fork's own copy is unreadable", async () => {
+    const items = stubReleasedDesktop();
+    const api = createLocalApi();
+    await api.persistence.setClientSettings({ ...DEFAULT_CLIENT_SETTINGS, wordWrap: false });
+    for (const key of items.keys()) items.set(key, "{broken");
+
+    const settings = await api.persistence.getClientSettings();
+    expect(settings?.wordWrap).toBe(false);
+  });
+
+  it("leaves a first run without saved settings alone", async () => {
+    stubReleasedDesktop();
+    expect(await createLocalApi().persistence.getClientSettings()).toBeNull();
+  });
+});

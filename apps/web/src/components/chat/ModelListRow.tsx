@@ -1,6 +1,8 @@
 import { type ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
+import type { ModelPickerUsage } from "@t3tools/shared/usageLimits";
+import { ModelOwnUsage, type ModelPickerUsageDisplay } from "./ModelPickerUsage";
 import { CheckIcon, StarIcon } from "lucide-react";
 import { getDisplayModelName } from "./providerIconUtils";
 import { ComboboxItem } from "../ui/combobox";
@@ -33,6 +35,10 @@ export const ModelListRow = memo(function ModelListRow(props: {
   unavailable?: boolean;
   jumpLabel?: string | null;
   disabledReason?: string | null;
+  /** The account's plan usage; a model with its own weekly limit shows it. */
+  usage?: ModelPickerUsage | null;
+  usageDisplay?: ModelPickerUsageDisplay;
+  now?: number;
   onToggleFavorite: (instanceId: ProviderInstanceId, slug: string) => void;
 }) {
   const gt = useGT();
@@ -103,6 +109,14 @@ export const ModelListRow = memo(function ModelListRow(props: {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {props.usage && props.usageDisplay && props.now !== undefined ? (
+          <ModelOwnUsage
+            usage={props.usage}
+            model={props.slug}
+            display={props.usageDisplay}
+            now={props.now}
+          />
+        ) : null}
         <SharedTooltipTrigger
           render={
             <Button

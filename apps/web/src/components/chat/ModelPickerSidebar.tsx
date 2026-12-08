@@ -3,7 +3,15 @@ import { type ProviderInstanceId } from "@t3tools/contracts";
 import { memo, type Dispatch, type SetStateAction, useLayoutEffect, useRef, useState } from "react";
 import { msg, T, useMessages } from "gt-react";
 import { PlusIcon, StarIcon } from "lucide-react";
+import { modelPickerUsage } from "@t3tools/shared/usageLimits";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import {
+  railLabelClass,
+  UsageDetailLines,
+  UsageRing,
+  useModelPickerUsageDisplay,
+} from "./ModelPickerUsage";
+import { type ModelPickerUsageDisplay, railUsageReading } from "./ModelPickerUsage.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import type { MessageResolver } from "../../i18n/messages";
@@ -47,7 +55,7 @@ function describeUnavailableInstance(
 const PICKER_TOOLTIP_SIDE = "left" as const;
 const PICKER_TOOLTIP_SIDE_OFFSET = 8;
 const RAIL_BUTTON_CLASS_NAME =
-  "relative isolate flex w-full cursor-pointer aspect-square items-center justify-center rounded-md transition-colors hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none";
+  "relative isolate flex w-full cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none";
 
 const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
   entry: ProviderInstanceEntry;
@@ -58,6 +66,8 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
   selectableUnavailableInstanceIds: ReadonlySet<ProviderInstanceId> | undefined;
   getDisabledInstanceTooltip: ((entry: ProviderInstanceEntry) => string) | undefined;
   messageResolver: MessageResolver;
+  usageDisplay: ModelPickerUsageDisplay;
+  now: number;
   onSelectInstance: (instanceId: ProviderInstanceId | "favorites") => void;
   setHoveredInstanceId: Dispatch<SetStateAction<ProviderInstanceId | null>>;
 }) {
@@ -67,6 +77,8 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
     props.selectableUnavailableInstanceIds?.has(props.entry.instanceId) ?? false;
   const isDisabled = (isUnavailable && !unavailableSelectionIsReachable) || isContextDisabled;
   const showInstanceBadge = shouldShowInstanceBadge(props.entry, props.instanceEntries);
+  const usage = modelPickerUsage(props.entry.snapshot.usageLimits, props.now);
+  const reading = usage ? railUsageReading(usage, props.usageDisplay) : null;
   const tooltip = isUnavailable
     ? describeUnavailableInstance(props.entry, props.messageResolver)
     : isContextDisabled
@@ -77,6 +89,7 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
     <Toolbar.Button
       className={cn(
         RAIL_BUTTON_CLASS_NAME,
+        reading ? "flex-col gap-0.5 py-1" : "aspect-square",
         isDisabled && "opacity-50 cursor-not-allowed hover:bg-transparent",
       )}
       data-provider-accent-color={props.entry.accentColor}
@@ -99,24 +112,40 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
       type="button"
       aria-label={isUnavailable || isContextDisabled ? tooltip : props.entry.displayName}
     >
-      <ProviderInstanceIcon
-        driverKind={props.entry.driverKind}
-        displayName={props.entry.displayName}
-        accentColor={props.entry.accentColor}
-        acpRegistryAgentId={props.entry.acpRegistryAgentId}
-        acpRegistryIconUrl={props.entry.acpRegistryIconUrl}
-        showBadge={showInstanceBadge}
-        className="size-6 z-30"
-        iconClassName="size-5"
-        indicatorBackground={
-          props.hovered && !isDisabled
-            ? "var(--muted)"
-            : props.selected
-              ? "var(--background)"
-              : "color-mix(in oklab, var(--muted) 30%, transparent)"
-        }
-        {...(props.entry.accentColor ? { badgeClassName: "h-3 min-w-3 px-0.5 text-5xs" } : {})}
-      />
+      <span
+        className={cn("relative flex shrink-0 items-center justify-center", reading && "size-8.5")}
+      >
+        {reading ? <UsageRing reading={reading} /> : null}
+        <ProviderInstanceIcon
+          driverKind={props.entry.driverKind}
+          displayName={props.entry.displayName}
+          accentColor={props.entry.accentColor}
+          acpRegistryAgentId={props.entry.acpRegistryAgentId}
+          acpRegistryIconUrl={props.entry.acpRegistryIconUrl}
+          showBadge={showInstanceBadge}
+          className="size-6 z-30"
+          iconClassName="size-5"
+          indicatorBackground={
+            props.hovered && !isDisabled
+              ? "var(--muted)"
+              : props.selected
+                ? "var(--background)"
+                : "color-mix(in oklab, var(--muted) 30%, transparent)"
+          }
+          {...(props.entry.accentColor ? { badgeClassName: "h-3 min-w-3 px-0.5 text-5xs" } : {})}
+        />
+      </span>
+      {reading ? (
+        <span
+          data-model-picker-usage="rail"
+          className={cn(
+            "text-3xs leading-none font-medium tabular-nums",
+            railLabelClass(reading, props.selected),
+          )}
+        >
+          {reading.label}
+        </span>
+      ) : null}
     </Toolbar.Button>
   );
 
@@ -131,7 +160,14 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
           sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
           align="center"
         >
-          {tooltip}
+          {usage && !isUnavailable ? (
+            <>
+              <span className="block font-medium">{tooltip}</span>
+              <UsageDetailLines usage={usage} display={props.usageDisplay} now={props.now} />
+            </>
+          ) : (
+            tooltip
+          )}
         </TooltipPopup>
       </Tooltip>
     </div>
@@ -152,6 +188,13 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
 }) {
   const m = useMessages();
   const showFavorites = props.showFavorites ?? true;
+  const usageDisplay = useModelPickerUsageDisplay();
+  // Read once per opening: the picker is short-lived, and a ticking clock would repaint the rail.
+  const [openedAt] = useState(() => Date.now());
+  const railShowsUsage = props.instanceEntries.some((entry) => {
+    const usage = modelPickerUsage(entry.snapshot.usageLimits, openedAt);
+    return usage !== null && railUsageReading(usage, usageDisplay) !== null;
+  });
   const [hoveredInstanceId, setHoveredInstanceId] = useState<ProviderInstanceId | null>(null);
   const sidebarContentRef = useRef<HTMLDivElement>(null);
   const [selectedIndicatorTop, setSelectedIndicatorTop] = useState<number | null>(null);
@@ -174,6 +217,8 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
     props.instanceEntries,
     props.selectedInstanceId,
     showFavorites,
+    // Rings make the items taller, so turning one on or off moves the selected item too.
+    usageDisplay,
   ]);
 
   return (
@@ -196,7 +241,11 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
           {selectedIndicatorTop !== null ? (
             <div
               data-model-picker-selected-indicator="true"
-              className="pointer-events-none absolute right-1 z-10 h-5 w-0.75 rounded-full bg-primary transition-[top] duration-200 ease-out"
+              className={cn(
+                "pointer-events-none absolute z-10 h-5 w-0.75 rounded-full bg-primary transition-[top] duration-200 ease-out",
+                // A usage ring fills the button, so the indicator moves to the rail's edge.
+                railShowsUsage ? "right-0" : "right-1",
+              )}
               style={{ top: selectedIndicatorTop }}
             />
           ) : null}
@@ -207,7 +256,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                   <TooltipTrigger
                     render={
                       <Toolbar.Button
-                        className={RAIL_BUTTON_CLASS_NAME}
+                        className={cn(RAIL_BUTTON_CLASS_NAME, "aspect-square")}
                         onClick={() => props.onSelectInstance("favorites")}
                         type="button"
                         aria-label={m(msg("Favorites"))}
@@ -241,6 +290,8 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
               selectableUnavailableInstanceIds={props.selectableUnavailableInstanceIds}
               getDisabledInstanceTooltip={props.getDisabledInstanceTooltip}
               messageResolver={m}
+              usageDisplay={usageDisplay}
+              now={openedAt}
               onSelectInstance={props.onSelectInstance}
               setHoveredInstanceId={setHoveredInstanceId}
             />
@@ -255,7 +306,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                 <Toolbar.Button
                   className={cn(
                     RAIL_BUTTON_CLASS_NAME,
-                    "text-muted-foreground hover:text-foreground focus-visible:text-foreground",
+                    "aspect-square text-muted-foreground hover:text-foreground focus-visible:text-foreground",
                   )}
                   onClick={props.onAddProvider}
                   type="button"

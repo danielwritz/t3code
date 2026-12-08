@@ -10,6 +10,7 @@ import { isWebUrl } from "./browser/webUrl";
 import { requestConfirmDialog } from "./confirmDialog";
 import { dismissContextMenu, showContextMenuFallback } from "./contextMenuFallback";
 import { readBrowserClientSettings, writeBrowserClientSettings } from "./clientPersistenceStorage";
+import { withForkClientSettings, writeForkClientSettings } from "./forkClientSettings";
 import { m } from "./i18n/messages";
 
 let cachedApi: LocalApi | undefined;
@@ -69,12 +70,13 @@ export function createLocalApi(): LocalApi {
     persistence: {
       getClientSettings: async () => {
         if (window.desktopBridge) {
-          return window.desktopBridge.getClientSettings();
+          return withForkClientSettings(await window.desktopBridge.getClientSettings());
         }
         return readBrowserClientSettings();
       },
       setClientSettings: async (settings) => {
         if (window.desktopBridge) {
+          writeForkClientSettings(settings);
           return window.desktopBridge.setClientSettings(settings);
         }
         writeBrowserClientSettings(settings);
