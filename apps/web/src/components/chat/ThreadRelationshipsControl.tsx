@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
@@ -49,6 +50,7 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowRightIcon,
   BotIcon,
+  CheckIcon,
   ChevronDownIcon,
   CornerLeftUpIcon,
   GitForkIcon,
@@ -85,17 +87,22 @@ import {
 import { threadEnvironment } from "../../state/threads";
 import { orchestrationEnvironment, threadTitlesRead } from "../../state/orchestration";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { useEnvironmentQuery } from "../../state/query";
 import { AgentElapsed } from "./AgentElapsed";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { useThreadActions } from "../../hooks/useThreadActions";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
 
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { toastManager } from "../ui/toast";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Spinner } from "../ui/spinner";
 import { cn } from "~/lib/utils";
 import {
@@ -302,6 +309,42 @@ function LineageSubagentTooltip({
       driver={provider?.driver ?? props.driver}
       childThread={child}
     />
+  );
+}
+
+const FORK_SETTLE_CLASS = "items-center gap-1 px-1.5 text-xs font-normal";
+
+/** The thread sidebar's Settle button, over the row's status while the row is hovered. */
+function ForkSettleButton(props: { readonly forkRef: ScopedThreadRef }) {
+  const gt = useGT();
+  const m = useMessages();
+  const { settleThread } = useThreadActions();
+  const settle = async () => {
+    const result = await settleThread(props.forkRef);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Failed to settle thread`,
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
+        }),
+      );
+    }
+  };
+  return (
+    <button
+      type="button"
+      aria-label={gt`Settle thread`}
+      onClick={() => void settle()}
+      className={cn(
+        FORK_SETTLE_CLASS,
+        "pointer-events-none absolute inset-y-0 right-1 inline-flex cursor-pointer rounded-md text-muted-foreground opacity-0 outline-none hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring group-any-hover:pointer-events-auto group-any-hover:opacity-100",
+      )}
+    >
+      <CheckIcon aria-hidden className="size-3.5" />
+      <T>Settle</T>
+    </button>
   );
 }
 
@@ -641,6 +684,22 @@ export function ThreadRelationshipsPanel(props: {
     hidingAnywhere &&
     graph.nodes.get(row.threadId)?.missing === true &&
     (row.edge.kind !== "subagent" || isParentThreadRelationship(row.edge, props.threadId));
+  const forkIds = new Set(
+    projection?.contextTransfers
+      .filter((transfer) => transfer.type === "fork" && transfer.sourceThreadId === props.threadId)
+      .map((transfer) => transfer.targetThreadId),
+  );
+  // The shell leaves out older settled threads, so a fork known only from its transfer is settled.
+  const isSettledFork = ({ threadId, edge }: ThreadRelationshipWalkRow) => {
+    const thread = graph.nodes.get(threadId)?.thread;
+    if (!thread) return forkIds.has(threadId);
+    return (
+      edge.kind === "fork" &&
+      !isParentThreadRelationship(edge, props.threadId) &&
+      thread.lineage.sideChat !== true &&
+      thread.settledOverride === "settled"
+    );
+  };
   const currentProject = projects.find((project) => project.id === currentThread?.projectId);
   const latestMergeBackRun = projection === null ? null : resolveLatestMergeBackRun(projection);
   const mergeTargetThreadId = resolveMergeBackTargetThreadId(projection);
@@ -651,7 +710,10 @@ export function ThreadRelationshipsPanel(props: {
     mergeTargetThreadId,
   })
     // The graph rebuilds missing parents from lineage, so filter the rows it returns.
-    .filter((row) => !isHiddenRelation(row.threadId) && !isHiddenUnloadedRelation(row))
+    .filter(
+      (row) =>
+        !isHiddenRelation(row.threadId) && !isHiddenUnloadedRelation(row) && !isSettledFork(row),
+    )
     .map((row) => {
       const agent =
         row.edge.kind === "subagent" && !isParentThreadRelationship(row.edge, props.threadId)
@@ -954,6 +1016,13 @@ export function ThreadRelationshipsPanel(props: {
       : "";
     const project = projects.find((project) => project.id === childThread?.projectId);
     const isSideChat = node?.thread?.lineage.sideChat === true && !isParent;
+    // The server refuses to settle a thread that is still working.
+    const canSettle =
+      edge.kind === "fork" &&
+      !isParent &&
+      !isSideChat &&
+      liveShellIds.has(threadId) &&
+      !["preparing", "queued", "starting", "running", "waiting"].includes(rowStatus ?? "");
     const hint = relationshipHint(edge, props.threadId, isSideChat, m);
     const openProps =
       isSideChat || (isSubagent && !isParent)
@@ -996,7 +1065,7 @@ export function ThreadRelationshipsPanel(props: {
             {threadTitle}
           </span>
         </span>
-        {agent ? null : (
+        {agent || canSettle ? null : (
           <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
         )}
         {agent && !failed && (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
@@ -1010,10 +1079,23 @@ export function ThreadRelationshipsPanel(props: {
             className={
               workflowGroup
                 ? "sr-only"
-                : `shrink-0 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"} ${trailingVisibilityClass}`
+                : `shrink-0 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"} ${trailingVisibilityClass} ${canSettle ? "group-any-hover:hidden group-has-[button+button:focus-visible]:hidden" : ""}`
             }
           >
             {threadRelationshipStatusLabel(rowStatus, m)}
+          </span>
+        ) : null}
+        {canSettle ? (
+          // Keeps the title clear of the Settle button, in any language.
+          <span
+            aria-hidden
+            className={cn(
+              FORK_SETTLE_CLASS,
+              "invisible -me-1.5 hidden shrink-0 group-any-hover:inline-flex group-has-[button+button:focus-visible]:inline-flex",
+            )}
+          >
+            <CheckIcon className="size-3.5" />
+            <T>Settle</T>
           </span>
         ) : null}
       </>
@@ -1057,7 +1139,15 @@ export function ThreadRelationshipsPanel(props: {
       );
     }
     return (
-      <li key={threadId} className="group relative flex h-8 items-center rounded-lg">
+      <li
+        key={threadId}
+        className={cn(
+          "group relative flex h-8 items-center rounded-lg",
+          // The row stays lit while the pointer is on its Settle button.
+          canSettle &&
+            "has-[button+button:hover]:bg-black/[0.035] dark:has-[button+button:hover]:bg-white/[0.08]",
+        )}
+      >
         {isMergeTarget ? (
           <div className={THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS}>
             <Tooltip>
@@ -1115,6 +1205,9 @@ export function ThreadRelationshipsPanel(props: {
         ) : (
           relationshipLink
         )}
+        {canSettle ? (
+          <ForkSettleButton forkRef={scopeThreadRef(props.environmentId, threadId)} />
+        ) : null}
         {canStop && agent ? (
           <div className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
             <SharedTooltipTrigger
