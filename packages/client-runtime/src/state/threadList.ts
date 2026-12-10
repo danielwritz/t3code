@@ -259,7 +259,8 @@ export function partitionThreadList<T extends PartitionableThread>(
       snoozed: isSnoozed,
       settled: isSettled,
       pinned: isPinned,
-      // A group stays in place while its members work, so its threads never wait in Working.
+      // A group stays in place while its members work. Its threads wait in Working only when
+      // the fork setting workingShelfGrouped asks for that.
       working:
         !isSnoozed &&
         !isSettled &&
