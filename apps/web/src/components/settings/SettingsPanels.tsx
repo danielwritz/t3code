@@ -1,3 +1,4 @@
+import { USAGE_RING_DEFAULTS, usageRingChangedLabels } from "./ModelPickerUsageSettings";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
@@ -528,15 +529,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay
       ? [gt`Effort display`]
       : []),
-    ...(settings.modelPickerUsageWeekly !== DEFAULT_UNIFIED_SETTINGS.modelPickerUsageWeekly
-      ? [gt`Weekly usage in model picker`]
-      : []),
-    ...(settings.modelPickerUsageSession !== DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSession
-      ? [gt`5-hour usage in model picker`]
-      : []),
-    ...(settings.modelPickerUsageSpare !== DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSpare
-      ? [gt`Spare usage in model picker`]
-      : []),
+    ...usageRingChangedLabels(settings, gt),
     ...(settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled
       ? [gt`Render math`]
       : []),
@@ -733,14 +726,12 @@ export function useSettingsRestore(onRestored?: () => void) {
       return;
     }
     updateSettings({
+      ...USAGE_RING_DEFAULTS,
       appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
       diffColorScheme: DEFAULT_UNIFIED_SETTINGS.diffColorScheme,
       chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth,
       htmlPreviewWidth: DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth,
       effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
-      modelPickerUsageWeekly: DEFAULT_UNIFIED_SETTINGS.modelPickerUsageWeekly,
-      modelPickerUsageSession: DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSession,
-      modelPickerUsageSpare: DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSpare,
       mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
       language: DEFAULT_UNIFIED_SETTINGS.language,
       timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,

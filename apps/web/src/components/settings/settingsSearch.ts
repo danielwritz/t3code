@@ -1,3 +1,4 @@
+import { MODEL_PICKER_USAGE_SEARCH_ITEMS } from "./modelPickerUsageSettingsSearch";
 import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
@@ -436,24 +437,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/appearance",
     searchTerms: [msg("reasoning effort thinking bars graph word label level composer")],
   },
-  {
-    id: "model-picker-usage-weekly",
-    title: msg("Weekly usage in model picker"),
-    to: "/settings/appearance",
-    searchTerms: [msg("usage limits quota plan percent account provider model menu")],
-  },
-  {
-    id: "model-picker-usage-session",
-    title: msg("5-hour usage in model picker"),
-    to: "/settings/appearance",
-    searchTerms: [msg("usage limits session five hour window reset quota model menu")],
-  },
-  {
-    id: "model-picker-usage-spare",
-    title: msg("Spare usage in model picker"),
-    to: "/settings/appearance",
-    searchTerms: [msg("usage limits pace spare left over run out quota model menu")],
-  },
+  ...MODEL_PICKER_USAGE_SEARCH_ITEMS,
   {
     id: "math-rendering",
     title: msg("Render math"),
