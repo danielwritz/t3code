@@ -18,6 +18,7 @@ function stubReleasedDesktop() {
       getClientSettings: async () => saved,
       setClientSettings: async (settings: ClientSettings) => {
         const {
+          sidebarWorkingShelfGrouped: _grouped,
           modelPickerUsageWeekly: _weekly,
           modelPickerUsageSession: _session,
           modelPickerUsageSpare: _spare,
@@ -50,6 +51,18 @@ describe("fork client settings on the released desktop app", () => {
       modelPickerUsageWeekly: false,
       modelPickerUsageSession: true,
       modelPickerUsageSpare: true,
+    });
+  });
+
+  it("keeps the grouped threads in Working choice across a reload", async () => {
+    stubReleasedDesktop();
+    await createLocalApi().persistence.setClientSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarWorkingShelfGrouped: true,
+    });
+
+    expect(await createLocalApi().persistence.getClientSettings()).toMatchObject({
+      sidebarWorkingShelfGrouped: true,
     });
   });
 
