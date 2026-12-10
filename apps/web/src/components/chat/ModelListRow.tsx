@@ -1,7 +1,7 @@
 import { type ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
-import type { ModelPickerUsage } from "@t3tools/shared/usageLimits";
+import type { ModelPickerUsage } from "./modelPickerUsageLimits";
 import { ModelOwnUsage, type ModelPickerUsageDisplay } from "./ModelPickerUsage";
 import { CheckIcon, StarIcon } from "lucide-react";
 import { getDisplayModelName } from "./providerIconUtils";

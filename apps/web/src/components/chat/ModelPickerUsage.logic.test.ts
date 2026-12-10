@@ -1,4 +1,4 @@
-import type { ModelPickerUsage } from "@t3tools/shared/usageLimits";
+import type { ModelPickerUsage } from "./modelPickerUsageLimits";
 import { describe, expect, it } from "vite-plus/test";
 
 import { railUsageReading } from "./ModelPickerUsage.logic";

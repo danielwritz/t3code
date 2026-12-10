@@ -1,6 +1,6 @@
 // Fork-only usage rings on the model picker's provider rail. ModelPickerSidebar.tsx is T3's file,
 // so it imports this module as one namespace and only holds one-line hook points.
-import { modelPickerUsage, type ModelPickerUsage } from "@t3tools/shared/usageLimits";
+import { modelPickerUsage, type ModelPickerUsage } from "./modelPickerUsageLimits";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { cn } from "~/lib/utils";
 import type { ProviderInstanceEntry } from "../../providerInstances";

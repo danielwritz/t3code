@@ -5,7 +5,7 @@ import {
   modelPickerUsageFor,
   type ModelPickerUsage,
   type ModelPickerUsageWindow,
-} from "@t3tools/shared/usageLimits";
+} from "./modelPickerUsageLimits";
 import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { useGT } from "gt-react";
 import { Fragment, useState } from "react";

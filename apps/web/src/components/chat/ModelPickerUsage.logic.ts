@@ -1,4 +1,4 @@
-import type { ModelPickerUsage } from "@t3tools/shared/usageLimits";
+import type { ModelPickerUsage } from "./modelPickerUsageLimits";
 
 export interface ModelPickerUsageDisplay {
   readonly weekly: boolean;
