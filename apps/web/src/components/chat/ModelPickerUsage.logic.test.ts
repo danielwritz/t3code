@@ -37,11 +37,19 @@ describe("railUsageReading", () => {
     });
   });
 
-  it("turns green from 5% left and red from 1% left", () => {
-    const tones = [94.9, 95, 98.9, 99, 100].map(
-      (used) => railUsageReading({ ...claude2, weekly: window(used) }, countDown)?.labelTone,
-    );
-    expect(tones).toEqual([null, "success", "success", "error", "error"]);
+  it("turns green when the label shows 5% and red when it shows 1%", () => {
+    const readings = [94, 94.6, 98, 98.9, 99, 100].map((used) => {
+      const reading = railUsageReading({ ...claude2, weekly: window(used) }, countDown);
+      return `${reading?.label} ${reading?.labelTone}`;
+    });
+    expect(readings).toEqual([
+      "6% null",
+      "5% success",
+      "2% success",
+      "1% error",
+      "1% error",
+      "0% error",
+    ]);
   });
 
   it("takes the fullest model-only weekly when an account has several", () => {
@@ -84,5 +92,11 @@ describe("percent text", () => {
     expect(detailPercent(61.4, countDown)).toBe("38");
     // A real Antigravity reading, the one provider that reports fractions.
     expect(detailPercent(95.165503025054932, countDown)).toBe("4.8");
+  });
+
+  it("never shows more on hover than the label shows", () => {
+    expect(glancePercent(90.04, countDown)).toBe("9");
+    expect(detailPercent(90.04, countDown)).toBe("9.9");
+    expect(detailPercent(90.04, countUp)).toBe("90.1");
   });
 });
