@@ -19,6 +19,7 @@ function stubReleasedDesktop() {
       setClientSettings: async (settings: ClientSettings) => {
         const {
           sidebarWorkingShelfGrouped: _grouped,
+          sidebarActiveWaitAge: _waitAge,
           modelPickerUsageWeekly: _weekly,
           modelPickerUsageSession: _session,
           ...known
@@ -60,6 +61,26 @@ describe("fork client settings on the released desktop app", () => {
 
     expect(await createLocalApi().persistence.getClientSettings()).toMatchObject({
       sidebarWorkingShelfGrouped: true,
+    });
+  });
+
+  it("keeps the wait age choice across a reload, and starts with it off", async () => {
+    stubReleasedDesktop();
+    expect(DEFAULT_CLIENT_SETTINGS.sidebarActiveWaitAge).toBe(false);
+    await createLocalApi().persistence.setClientSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarActiveWaitAge: true,
+    });
+    expect(await createLocalApi().persistence.getClientSettings()).toMatchObject({
+      sidebarActiveWaitAge: true,
+    });
+
+    await createLocalApi().persistence.setClientSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarActiveWaitAge: false,
+    });
+    expect(await createLocalApi().persistence.getClientSettings()).toMatchObject({
+      sidebarActiveWaitAge: false,
     });
   });
 

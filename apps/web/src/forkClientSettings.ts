@@ -9,6 +9,7 @@ import { getLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorag
  */
 const ForkClientSettings = Schema.Struct({
   sidebarWorkingShelfGrouped: ClientSettingsSchema.fields.sidebarWorkingShelfGrouped,
+  sidebarActiveWaitAge: ClientSettingsSchema.fields.sidebarActiveWaitAge,
   modelPickerUsageWeekly: ClientSettingsSchema.fields.modelPickerUsageWeekly,
   modelPickerUsageSession: ClientSettingsSchema.fields.modelPickerUsageSession,
 });
@@ -20,6 +21,7 @@ export function writeForkClientSettings(settings: ClientSettings): void {
     STORAGE_KEY,
     {
       sidebarWorkingShelfGrouped: settings.sidebarWorkingShelfGrouped,
+      sidebarActiveWaitAge: settings.sidebarActiveWaitAge,
       modelPickerUsageWeekly: settings.modelPickerUsageWeekly,
       modelPickerUsageSession: settings.modelPickerUsageSession,
     },

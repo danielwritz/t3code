@@ -1,5 +1,6 @@
 import * as ModelPickerUsageSettings from "./modelPickerUsageSettings.ts";
 import * as SidebarGroupedWorkingSettings from "./sidebarGroupedWorkingSettings.ts";
+import * as SidebarWaitAgeSettings from "./sidebarWaitAgeSettings.ts";
 import { ReadAloudPreference, ReadAloudSettings } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
@@ -434,6 +435,7 @@ export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination
 
 export const ClientSettingsSchema = Schema.Struct({
   ...SidebarGroupedWorkingSettings.clientSettingsFields,
+  ...SidebarWaitAgeSettings.clientSettingsFields,
   ...ModelPickerUsageSettings.clientSettingsFields,
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
@@ -2459,6 +2461,7 @@ export function requiredScopesForProjectMutation(
 
 export const ClientSettingsPatch = Schema.Struct({
   ...SidebarGroupedWorkingSettings.clientSettingsPatchFields,
+  ...SidebarWaitAgeSettings.clientSettingsPatchFields,
   ...ModelPickerUsageSettings.clientSettingsPatchFields,
   notificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
