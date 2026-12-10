@@ -40,11 +40,11 @@ describe("railUsageReading", () => {
     });
   });
 
-  it("colours each ring by its own spare and labels the account spare", () => {
+  it("colours each ring and the label by its own pace, and keeps the percent", () => {
     expect(railUsageReading(claude2, { ...weeklyOnly, spare: true })).toEqual({
       outer: { percent: 61, tone: "success" },
       inner: { percent: 43, tone: "error" },
-      label: "+10",
+      label: "61%",
       labelTone: "success",
     });
   });
@@ -84,7 +84,7 @@ describe("railUsageReading", () => {
     ).toEqual({
       outer: { percent: 93, tone: "success" },
       inner: null,
-      label: "+76",
+      label: "93%",
       labelTone: "success",
     });
   });

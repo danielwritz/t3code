@@ -92,7 +92,7 @@ export function ModelPickerUsageSettingsRows() {
         id="model-picker-usage-spare"
         setting="modelPickerUsageSpare"
         resetLabel={gt`Reset spare usage to default`}
-        description={gt`Show the weekly limit left over at the current pace. Green has room; red runs out before the reset.`}
+        description={gt`Colour usage by pace. Green lasts until the reset; red runs out before it.`}
       />
     </>
   );

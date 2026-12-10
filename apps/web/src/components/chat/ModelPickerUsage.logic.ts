@@ -27,15 +27,6 @@ export function spareTone(spare: number): "success" | "error" {
   return spare >= 0 ? "success" : "error";
 }
 
-export function formatSpare(spare: number): string {
-  return `${spare >= 0 ? "+" : "−"}${Math.abs(spare)}`;
-}
-
-/** Spare follows the weekly limit, which decides whether an account runs out before it resets. */
-export function usageSpare(usage: ModelPickerUsage): number | null {
-  return usage.weekly?.spare ?? usage.session?.spare ?? null;
-}
-
 export interface RailRing {
   /** How much of the ring is drawn: see shownPercent. */
   readonly percent: number;
@@ -51,13 +42,16 @@ export interface RailUsageReading {
   readonly labelTone: UsageTone;
 }
 
-/** With spare on, each ring takes the colour of its own spare: red runs out before its reset. */
+/**
+ * The label is always the percent. With spare on, each ring and the label take the colour of their
+ * own pace: green lasts until the reset, red runs out before it. Spare is never shown as a number.
+ */
 export function railUsageReading(
   usage: ModelPickerUsage,
   display: ModelPickerUsageDisplay,
 ): RailUsageReading | null {
   const window = (display.weekly ? usage.weekly : null) ?? (display.session ? usage.session : null);
-  const spare = display.spare ? (window ? window.spare : usageSpare(usage)) : null;
+  const spare = display.spare && window ? window.spare : null;
   const model = display.weekly
     ? usage.models.reduce<ModelPickerUsage["models"][number] | null>(
         (fullest, entry) => (fullest && fullest.usedPercent >= entry.usedPercent ? fullest : entry),
@@ -79,13 +73,11 @@ export function railUsageReading(
             : usedTone(model.usedPercent),
       }
     : null;
-  if (spare !== null)
-    return { outer, inner, label: formatSpare(spare), labelTone: spareTone(spare) };
   if (!window) return null;
   return {
     outer,
     inner,
     label: `${shownPercent(window.usedPercent, display)}%`,
-    labelTone: usedTone(window.usedPercent),
+    labelTone: spare === null ? usedTone(window.usedPercent) : spareTone(spare),
   };
 }

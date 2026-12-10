@@ -15,13 +15,11 @@ import { cn } from "~/lib/utils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
-  formatSpare,
   type ModelPickerUsageDisplay,
   type RailRing,
   type RailUsageReading,
   shownPercent,
   spareTone,
-  usageSpare,
   usedTone,
 } from "./ModelPickerUsage.logic";
 
@@ -46,15 +44,14 @@ export function useModelListUsage(entries: ReadonlyArray<ProviderInstanceEntry>)
   // Read once per opening: the picker is short-lived, and a ticking clock would repaint every row.
   const [openedAt] = useState(() => Date.now());
   const usageDisplay = useModelPickerUsageDisplay();
-  const usageByInstance =
-    usageDisplay.weekly || usageDisplay.spare
-      ? new Map(
-          entries.map((entry) => [
-            entry.instanceId,
-            modelPickerUsage(entry.snapshot.usageLimits, openedAt),
-          ]),
-        )
-      : null;
+  const usageByInstance = usageDisplay.weekly
+    ? new Map(
+        entries.map((entry) => [
+          entry.instanceId,
+          modelPickerUsage(entry.snapshot.usageLimits, openedAt),
+        ]),
+      )
+    : null;
   return (instanceId: ProviderInstanceId) => ({
     usage: usageByInstance?.get(instanceId) ?? null,
     usageDisplay,
@@ -74,10 +71,6 @@ const TONE_STROKE = {
   warning: "stroke-warning",
   success: "stroke-success",
 } as const;
-
-function spareTextClass(spare: number): string {
-  return TONE_TEXT[spareTone(spare)];
-}
 
 function formatResets(window: ModelPickerUsageWindow, now: number): string | null {
   if (!window.resetsAt) return null;
@@ -121,9 +114,10 @@ export function ModelOwnUsage(props: {
   const { usage, display } = props;
   const own = modelPickerUsageFor(usage, props.model);
   if (!own) return null;
-  const showSpare = display.spare && own.spare !== null;
-  if (!display.weekly && !showSpare) return null;
-  const ownTone = usedTone(own.usedPercent);
+  if (!display.weekly) return null;
+  // With spare on, the percent takes the colour of its pace, like the rail.
+  const ownTone =
+    display.spare && own.spare !== null ? spareTone(own.spare) : usedTone(own.usedPercent);
   return (
     <Tooltip>
       <TooltipTrigger
@@ -134,22 +128,17 @@ export function ModelOwnUsage(props: {
           />
         }
       >
-        {display.weekly ? (
-          <span className="flex items-center gap-1.5">
-            <UsageBar usedPercent={own.usedPercent} display={display} className="w-8" />
-            <span
-              className={cn(
-                "min-w-[3ch] text-right",
-                ownTone ? TONE_TEXT[ownTone] : "text-foreground/80",
-              )}
-            >
-              {shownPercent(own.usedPercent, display)}%
-            </span>
+        <span className="flex items-center gap-1.5">
+          <UsageBar usedPercent={own.usedPercent} display={display} className="w-8" />
+          <span
+            className={cn(
+              "min-w-[3ch] text-right",
+              ownTone ? TONE_TEXT[ownTone] : "text-foreground/80",
+            )}
+          >
+            {shownPercent(own.usedPercent, display)}%
           </span>
-        ) : null}
-        {showSpare && own.spare !== null ? (
-          <span className={spareTextClass(own.spare)}>{formatSpare(own.spare)}</span>
-        ) : null}
+        </span>
       </TooltipTrigger>
       <TooltipPopup side="top" align="end">
         <span className="mb-0.5 block text-xs text-muted-foreground">
@@ -244,22 +233,15 @@ export function UsageDetailLines(props: {
       ? usage.models.map((model) => ({ label: gt`${{ model: model.name }} weekly`, window: model }))
       : []),
   ];
-  const spares = display.spare
-    ? [
-        { label: gt`Spare`, spare: usageSpare(usage) },
-        ...usage.models.map((model) => ({
-          label: gt`${{ model: model.name }} spare`,
-          spare: model.spare,
-        })),
-      ]
-    : [];
   return (
     <span className="mt-0.5 grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 text-xs tabular-nums">
       {used.map(({ label, window }) => {
         const resets = formatResets(window, now);
+        // With spare on, each line takes the colour of its pace, like the rings.
+        const pace = display.spare && window.spare !== null ? spareTone(window.spare) : null;
         return (
           <Fragment key={label}>
-            <span>
+            <span className={pace ? TONE_TEXT[pace] : undefined}>
               {display.showUsed
                 ? gt`${{ label }} ${{ percent: window.usedPercent }}% used`
                 : gt`${{ label }} ${{ percent: shownPercent(window.usedPercent, display) }}% left`}
@@ -270,18 +252,6 @@ export function UsageDetailLines(props: {
           </Fragment>
         );
       })}
-      {spares.map(({ label, spare }) =>
-        spare === null ? null : (
-          <Fragment key={label}>
-            <span>
-              {label} <span className={spareTextClass(spare)}>{formatSpare(spare)}%</span>
-            </span>
-            <span className="text-muted-foreground">
-              {spare >= 0 ? gt`room left at this pace` : gt`runs out before reset`}
-            </span>
-          </Fragment>
-        ),
-      )}
     </span>
   );
 }
