@@ -3,7 +3,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { previewThreads } from "../threadRowPreviewThreads.ts";
 // Through the entry apps import, which evaluates threadListV2.ts before threadList.ts.
-import { buildThreadListV2Items, buildThreadListV2ListItems } from "./threadList.ts";
+import {
+  buildThreadListV2Items,
+  buildThreadListV2ListItems,
+  partitionThreadList,
+} from "./threadList.ts";
 
 const NOW = "2026-06-02T00:00:00.000Z";
 const [pinned, active, working, settledOpen, settledOther] = previewThreads({
@@ -62,5 +66,32 @@ describe("buildThreadListV2Items", () => {
       "v2-settled-shelf",
       settledOpen!.id,
     ]);
+  });
+});
+
+describe("partitionThreadList", () => {
+  it("moves a running grouped thread to Working only when grouped threads may wait there", () => {
+    const group = { id: "group-1", name: "Launch" };
+    const threads = [
+      { ...working!, group },
+      { ...active!, group },
+    ];
+    const sections = (workingShelfGrouped: boolean) => {
+      const partition = partitionThreadList({
+        threads,
+        environmentId: null,
+        now: NOW,
+        workingShelfEnabled: true,
+        workingShelfGrouped,
+        isWorking: (thread) => thread.id === working!.id,
+      });
+      return {
+        active: partition.activeThreads.map((thread) => thread.id).toSorted(),
+        working: partition.workingThreads.map((thread) => thread.id),
+      };
+    };
+
+    expect(sections(false)).toEqual({ active: [active!.id, working!.id].toSorted(), working: [] });
+    expect(sections(true)).toEqual({ active: [active!.id], working: [working!.id] });
   });
 });

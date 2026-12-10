@@ -546,6 +546,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
   {
+    id: "working-shelf-grouped",
+    title: msg("Grouped threads in Working section"),
+    to: "/settings/general",
+    searchTerms: [msg("thread groups grouped running working shelf sidebar")],
+  },
+  {
     id: "boring-sidebar",
     title: msg("Boring sidebar (group by project)"),
     to: "/settings/labs",

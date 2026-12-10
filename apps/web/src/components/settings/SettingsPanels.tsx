@@ -558,6 +558,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt`Working section`]
       : []),
+    ...(settings.sidebarWorkingShelfGrouped !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfGrouped
+      ? [gt`Grouped threads in Working section`]
+      : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt`Auto-settle inactive threads`]
       : []),
@@ -756,6 +759,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+      sidebarWorkingShelfGrouped: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfGrouped,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
@@ -1008,6 +1012,39 @@ export function GeneralSettingsPanel() {
                 updateSettings({ sidebarWorkingShelfEnabled: Boolean(checked) })
               }
               aria-label={gt`Working section`}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("working-shelf-grouped")}
+          description={
+            <T>
+              Move a grouped thread into the Working section while it runs. Its group keeps its
+              place, and the thread returns to it when it finishes or needs you. Needs the Working
+              section.
+            </T>
+          }
+          resetAction={
+            settings.sidebarWorkingShelfGrouped !==
+            DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfGrouped ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset grouped threads in Working section to default`}
+                onClick={() =>
+                  updateSettings({
+                    sidebarWorkingShelfGrouped: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfGrouped,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.sidebarWorkingShelfGrouped}
+              disabled={!settings.sidebarWorkingShelfEnabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ sidebarWorkingShelfGrouped: Boolean(checked) })
+              }
+              aria-label={gt`Grouped threads in Working section`}
             />
           }
         />
