@@ -72,10 +72,17 @@ describe("percent text", () => {
     expect(glancePercent(95.6, countUp)).toBe("96");
   });
 
+  it("ignores float noise from Claude's usage endpoint", () => {
+    expect(glancePercent(29.000000000000004, countDown)).toBe("71");
+    expect(glancePercent(28.999999999999996, countDown)).toBe("71");
+  });
+
   it("adds one decimal on hover once less than 10% is left, only when there is one", () => {
     expect(detailPercent(95.6, countDown)).toBe("4.4");
     expect(detailPercent(96, countDown)).toBe("4");
     expect(detailPercent(95.6, countUp)).toBe("95.6");
     expect(detailPercent(61.4, countDown)).toBe("38");
+    // A real Antigravity reading, the one provider that reports fractions.
+    expect(detailPercent(95.165503025054932, countDown)).toBe("4.8");
   });
 });

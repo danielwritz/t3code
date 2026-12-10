@@ -17,9 +17,17 @@ const DECIMALS_BELOW_LEFT = 10;
 /** Theme status colours, named as the theme tokens they map to. */
 export type UsageTone = "error" | "success" | null;
 
+/**
+ * Percent left, with float noise removed: Claude's usage endpoint sends 28.999999999999996 for a
+ * whole 29, which would otherwise floor one percent too low.
+ */
+function leftOf(usedPercent: number): number {
+  return Math.round((100 - usedPercent) * 1e6) / 1e6;
+}
+
 /** Getting close to zero is the goal, so only the last few percent take a colour. */
 export function leftTone(usedPercent: number): UsageTone {
-  const left = 100 - usedPercent;
+  const left = leftOf(usedPercent);
   if (left <= RED_AT_LEFT) return "error";
   if (left <= GREEN_AT_LEFT) return "success";
   return null;
@@ -32,14 +40,18 @@ export function shownPercent(usedPercent: number, display: ModelPickerUsageDispl
 
 /** The whole percent for a glance. Rounds toward the limit, so it never shows more than is left. */
 export function glancePercent(usedPercent: number, display: ModelPickerUsageDisplay): string {
-  const left = Math.floor(100 - usedPercent);
+  const left = Math.floor(leftOf(usedPercent));
   return `${display.showUsed ? 100 - left : left}`;
 }
 
-/** The hover percent: one decimal place once less than 10% is left, when the provider gives one. */
+/**
+ * The hover percent: one decimal place once less than 10% is left. Only Antigravity reports
+ * fractions; Claude and Codex report whole percents, so theirs stay whole (checked 2026-12-10).
+ */
 export function detailPercent(usedPercent: number, display: ModelPickerUsageDisplay): string {
-  if (100 - usedPercent >= DECIMALS_BELOW_LEFT) return glancePercent(usedPercent, display);
-  return shownPercent(usedPercent, display).toFixed(1).replace(/\.0$/, "");
+  const left = leftOf(usedPercent);
+  if (left >= DECIMALS_BELOW_LEFT) return glancePercent(usedPercent, display);
+  return (display.showUsed ? 100 - left : left).toFixed(1).replace(/\.0$/, "");
 }
 
 export interface RailRing {
