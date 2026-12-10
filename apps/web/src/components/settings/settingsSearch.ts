@@ -1,4 +1,5 @@
 import { GROUPED_WORKING_SEARCH_ITEMS } from "./groupedWorkingSettingSearch";
+import { WAIT_AGE_SEARCH_ITEMS } from "./waitAgeSettingSearch";
 import { MODEL_PICKER_USAGE_SEARCH_ITEMS } from "./modelPickerUsageSettingsSearch";
 import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron } from "~/env";
@@ -550,6 +551,7 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
   ...GROUPED_WORKING_SEARCH_ITEMS,
+  ...WAIT_AGE_SEARCH_ITEMS,
   {
     id: "boring-sidebar",
     title: msg("Boring sidebar (group by project)"),
