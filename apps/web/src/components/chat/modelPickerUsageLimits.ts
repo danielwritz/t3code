@@ -1,13 +1,12 @@
 // Fork-only: the plan usage numbers the model picker shows. They live here, not in T3's
 // packages/shared/src/usageLimits.ts, so new T3 releases merge in without conflicts.
 import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";
-import { elapsedShare, limitsNotice, resetMillis } from "@t3tools/shared/usageLimits";
+import { limitsNotice, resetMillis } from "@t3tools/shared/usageLimits";
 
 export interface ModelPickerUsageWindow {
+  /** Exact, as the provider gives it: Claude has decimals, Codex whole numbers. */
   readonly usedPercent: number;
   readonly resetsAt: string | undefined;
-  /** Percent of the window elapsed minus percent used; positive means under an even pace. */
-  readonly spare: number | null;
 }
 
 /** A weekly allowance that only some models spend, on top of the account's (Claude's Fable). */
@@ -62,15 +61,9 @@ function modelPickerUsageWindow(
   if (!window) return null;
   const resetsAt = resetMillis(window);
   if (resetsAt !== null && resetsAt <= now) {
-    return { usedPercent: 0, resetsAt: undefined, spare: null };
+    return { usedPercent: 0, resetsAt: undefined };
   }
-  const usedPercent = Math.round(Math.max(0, Math.min(100, window.usedPercent)));
-  const elapsed = elapsedShare(window, now);
-  return {
-    usedPercent,
-    resetsAt: window.resetsAt,
-    spare: elapsed === null ? null : Math.round(elapsed * 100 - usedPercent),
-  };
+  return { usedPercent: Math.max(0, Math.min(100, window.usedPercent)), resetsAt: window.resetsAt };
 }
 
 /** One account's weekly and session numbers for the model picker; null when limits are unreadable. */
