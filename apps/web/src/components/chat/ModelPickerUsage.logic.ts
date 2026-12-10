@@ -1,9 +1,17 @@
+import { usageLimitDisplayPercent } from "@t3tools/shared/usageLimits";
 import type { ModelPickerUsage } from "./modelPickerUsageLimits";
 
 export interface ModelPickerUsageDisplay {
   readonly weekly: boolean;
   readonly session: boolean;
   readonly spare: boolean;
+  /** T3's "Show usage consumed" setting. Off (the default) counts down: what is left. */
+  readonly showUsed: boolean;
+}
+
+/** The percent a ring, bar or number shows: what is left, or what is used when showUsed is on. */
+export function shownPercent(usedPercent: number, display: ModelPickerUsageDisplay): number {
+  return usageLimitDisplayPercent(100 - usedPercent, display.showUsed);
 }
 
 /** Theme status colours, named as the theme tokens they map to. */
@@ -29,7 +37,8 @@ export function usageSpare(usage: ModelPickerUsage): number | null {
 }
 
 export interface RailRing {
-  readonly usedPercent: number;
+  /** How much of the ring is drawn: see shownPercent. */
+  readonly percent: number;
   readonly tone: UsageTone;
 }
 
@@ -57,13 +66,13 @@ export function railUsageReading(
     : null;
   const outer = window
     ? {
-        usedPercent: window.usedPercent,
+        percent: shownPercent(window.usedPercent, display),
         tone: spare === null ? usedTone(window.usedPercent) : spareTone(spare),
       }
     : null;
   const inner = model
     ? {
-        usedPercent: model.usedPercent,
+        percent: shownPercent(model.usedPercent, display),
         tone:
           display.spare && model.spare !== null
             ? spareTone(model.spare)
@@ -73,5 +82,10 @@ export function railUsageReading(
   if (spare !== null)
     return { outer, inner, label: formatSpare(spare), labelTone: spareTone(spare) };
   if (!window) return null;
-  return { outer, inner, label: `${window.usedPercent}%`, labelTone: usedTone(window.usedPercent) };
+  return {
+    outer,
+    inner,
+    label: `${shownPercent(window.usedPercent, display)}%`,
+    labelTone: usedTone(window.usedPercent),
+  };
 }

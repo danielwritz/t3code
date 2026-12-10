@@ -19,13 +19,22 @@ const claude2: ModelPickerUsage = {
   session: window(7, 76),
   models: [fable(57, -8)],
 };
-const weeklyOnly = { weekly: true, session: false, spare: false };
+const weeklyOnly = { weekly: true, session: false, spare: false, showUsed: false };
 
 describe("railUsageReading", () => {
-  it("draws the account weekly outside and a model-only weekly inside", () => {
+  it("counts down: rings and label show what is left", () => {
     expect(railUsageReading(claude2, weeklyOnly)).toEqual({
-      outer: { usedPercent: 39, tone: null },
-      inner: { usedPercent: 57, tone: null },
+      outer: { percent: 61, tone: null },
+      inner: { percent: 43, tone: null },
+      label: "61%",
+      labelTone: null,
+    });
+  });
+
+  it("counts up with T3's Show usage consumed setting on", () => {
+    expect(railUsageReading(claude2, { ...weeklyOnly, showUsed: true })).toEqual({
+      outer: { percent: 39, tone: null },
+      inner: { percent: 57, tone: null },
       label: "39%",
       labelTone: null,
     });
@@ -33,8 +42,8 @@ describe("railUsageReading", () => {
 
   it("colours each ring by its own spare and labels the account spare", () => {
     expect(railUsageReading(claude2, { ...weeklyOnly, spare: true })).toEqual({
-      outer: { usedPercent: 39, tone: "success" },
-      inner: { usedPercent: 57, tone: "error" },
+      outer: { percent: 61, tone: "success" },
+      inner: { percent: 43, tone: "error" },
       label: "+10",
       labelTone: "success",
     });
@@ -55,23 +64,25 @@ describe("railUsageReading", () => {
       { ...claude2, models: [fable(20), { ...fable(70), name: "Other" }] },
       weeklyOnly,
     );
-    expect(reading?.inner?.usedPercent).toBe(70);
+    expect(reading?.inner?.percent).toBe(30);
   });
 
   it("has no inner ring without a model-only weekly or with weekly off", () => {
     expect(railUsageReading({ ...claude2, models: [] }, weeklyOnly)?.inner).toBeNull();
-    const sessionOnly = railUsageReading(claude2, { weekly: false, session: true, spare: false });
+    const sessionOnly = railUsageReading(claude2, { ...weeklyOnly, weekly: false, session: true });
     expect(sessionOnly).toEqual({
-      outer: { usedPercent: 7, tone: null },
+      outer: { percent: 93, tone: null },
       inner: null,
-      label: "7%",
+      label: "93%",
       labelTone: null,
     });
   });
 
   it("takes spare from the window the ring shows", () => {
-    expect(railUsageReading(claude2, { weekly: false, session: true, spare: true })).toEqual({
-      outer: { usedPercent: 7, tone: "success" },
+    expect(
+      railUsageReading(claude2, { ...weeklyOnly, weekly: false, session: true, spare: true }),
+    ).toEqual({
+      outer: { percent: 93, tone: "success" },
       inner: null,
       label: "+76",
       labelTone: "success",
@@ -79,6 +90,6 @@ describe("railUsageReading", () => {
   });
 
   it("shows nothing when every usage setting is off", () => {
-    expect(railUsageReading(claude2, { weekly: false, session: false, spare: false })).toBeNull();
+    expect(railUsageReading(claude2, { ...weeklyOnly, weekly: false })).toBeNull();
   });
 });

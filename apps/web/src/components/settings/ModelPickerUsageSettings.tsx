@@ -80,7 +80,7 @@ export function ModelPickerUsageSettingsRows() {
         id="model-picker-usage-weekly"
         setting="modelPickerUsageWeekly"
         resetLabel={gt`Reset weekly usage to default`}
-        description={gt`Show how much of each account's weekly limit is used.`}
+        description={gt`Show how much of each account's weekly limit is left.`}
       />
       <ModelPickerUsageRow
         id="model-picker-usage-session"

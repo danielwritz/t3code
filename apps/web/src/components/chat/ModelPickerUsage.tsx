@@ -19,6 +19,7 @@ import {
   type ModelPickerUsageDisplay,
   type RailRing,
   type RailUsageReading,
+  shownPercent,
   spareTone,
   usageSpare,
   usedTone,
@@ -30,6 +31,7 @@ const selectDisplay = (settings: ClientSettings): ModelPickerUsageDisplay => ({
   weekly: settings.modelPickerUsageWeekly,
   session: settings.modelPickerUsageSession,
   spare: settings.modelPickerUsageSpare,
+  showUsed: settings.usageLimitsShowUsed,
 });
 
 export function useModelPickerUsageDisplay(): ModelPickerUsageDisplay {
@@ -83,7 +85,11 @@ function formatResets(window: ModelPickerUsageWindow, now: number): string | nul
   return Number.isFinite(at) ? formatDuration(at - now) : null;
 }
 
-function UsageBar(props: { readonly usedPercent: number; readonly className?: string }) {
+function UsageBar(props: {
+  readonly usedPercent: number;
+  readonly display: ModelPickerUsageDisplay;
+  readonly className?: string;
+}) {
   const tone = usedTone(props.usedPercent);
   return (
     <span
@@ -98,7 +104,7 @@ function UsageBar(props: { readonly usedPercent: number; readonly className?: st
           "absolute inset-y-0 left-0 rounded-full",
           tone ? TONE_FILL[tone] : "bg-foreground/80",
         )}
-        style={{ width: `${props.usedPercent}%` }}
+        style={{ width: `${shownPercent(props.usedPercent, props.display)}%` }}
       />
     </span>
   );
@@ -130,14 +136,14 @@ export function ModelOwnUsage(props: {
       >
         {display.weekly ? (
           <span className="flex items-center gap-1.5">
-            <UsageBar usedPercent={own.usedPercent} className="w-8" />
+            <UsageBar usedPercent={own.usedPercent} display={display} className="w-8" />
             <span
               className={cn(
                 "min-w-[3ch] text-right",
                 ownTone ? TONE_TEXT[ownTone] : "text-foreground/80",
               )}
             >
-              {own.usedPercent}%
+              {shownPercent(own.usedPercent, display)}%
             </span>
           </span>
         ) : null}
@@ -181,7 +187,7 @@ function RingArc(props: {
         strokeWidth={props.width}
         className="stroke-muted-foreground/30 dark:stroke-muted-foreground/20"
       />
-      {props.ring && props.ring.usedPercent > 0 ? (
+      {props.ring && props.ring.percent > 0 ? (
         <circle
           cx="17"
           cy="17"
@@ -190,7 +196,7 @@ function RingArc(props: {
           strokeWidth={props.width}
           strokeLinecap="round"
           className={props.ring.tone ? TONE_STROKE[props.ring.tone] : props.neutral}
-          strokeDasharray={`${(props.ring.usedPercent / 100) * length} ${length}`}
+          strokeDasharray={`${(props.ring.percent / 100) * length} ${length}`}
         />
       ) : null}
     </>
@@ -253,7 +259,11 @@ export function UsageDetailLines(props: {
         const resets = formatResets(window, now);
         return (
           <Fragment key={label}>
-            <span>{gt`${{ label }} ${{ percent: window.usedPercent }}% used`}</span>
+            <span>
+              {display.showUsed
+                ? gt`${{ label }} ${{ percent: window.usedPercent }}% used`
+                : gt`${{ label }} ${{ percent: shownPercent(window.usedPercent, display) }}% left`}
+            </span>
             <span className="text-muted-foreground">
               {resets ? gt`resets in ${{ resets }}` : null}
             </span>
