@@ -11,7 +11,6 @@ const ForkClientSettings = Schema.Struct({
   sidebarWorkingShelfGrouped: ClientSettingsSchema.fields.sidebarWorkingShelfGrouped,
   modelPickerUsageWeekly: ClientSettingsSchema.fields.modelPickerUsageWeekly,
   modelPickerUsageSession: ClientSettingsSchema.fields.modelPickerUsageSession,
-  modelPickerUsageSpare: ClientSettingsSchema.fields.modelPickerUsageSpare,
 });
 
 const STORAGE_KEY = "t3code:fork-client-settings:v1";
@@ -23,7 +22,6 @@ export function writeForkClientSettings(settings: ClientSettings): void {
       sidebarWorkingShelfGrouped: settings.sidebarWorkingShelfGrouped,
       modelPickerUsageWeekly: settings.modelPickerUsageWeekly,
       modelPickerUsageSession: settings.modelPickerUsageSession,
-      modelPickerUsageSpare: settings.modelPickerUsageSpare,
     },
     ForkClientSettings,
   );

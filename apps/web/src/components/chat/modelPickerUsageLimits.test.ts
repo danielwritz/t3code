@@ -24,7 +24,7 @@ describe("model picker usage", () => {
     resetsAt: "2026-09-07T00:00:00.000Z",
   } as const;
 
-  it("reads the account-wide weekly and session windows with spare as elapsed minus used", () => {
+  it("reads the account-wide weekly and session windows", () => {
     const usage = modelPickerUsage(
       {
         checkedAt,
@@ -37,15 +37,14 @@ describe("model picker usage", () => {
       now,
     );
     expect(usage).toEqual({
-      weekly: { usedPercent: 30, resetsAt: weekly.resetsAt, spare: 20 },
-      session: { usedPercent: 40, resetsAt: window.resetsAt, spare: 20 },
+      weekly: { usedPercent: 30, resetsAt: weekly.resetsAt },
+      session: { usedPercent: 40, resetsAt: window.resetsAt },
       models: [
         {
           name: "Fable",
           modelIds: undefined,
           usedPercent: 80,
           resetsAt: weekly.resetsAt,
-          spare: -30,
         },
       ],
     });
@@ -69,9 +68,9 @@ describe("model picker usage", () => {
     expect(modelPickerUsageFor(usage, "pro-2")).toBeNull();
   });
 
-  it("goes negative when spending is ahead of the clock", () => {
-    const usage = modelPickerUsage({ checkedAt, windows: [{ ...weekly, usedPercent: 75 }] }, now);
-    expect(usage?.weekly?.spare).toBe(-25);
+  it("keeps the decimals the provider gives", () => {
+    const usage = modelPickerUsage({ checkedAt, windows: [{ ...weekly, usedPercent: 95.6 }] }, now);
+    expect(usage?.weekly?.usedPercent).toBe(95.6);
     expect(usage?.session).toBeNull();
   });
 
@@ -95,15 +94,7 @@ describe("model picker usage", () => {
       { checkedAt, windows: [{ ...window, resetsAt: "2026-09-03T11:30:00.000Z" }] },
       now,
     );
-    expect(usage?.session).toEqual({ usedPercent: 0, resetsAt: undefined, spare: null });
-  });
-
-  it("has no spare without a window length", () => {
-    const usage = modelPickerUsage(
-      { checkedAt, windows: [{ ...weekly, windowDurationMins: undefined }] },
-      now,
-    );
-    expect(usage?.weekly?.spare).toBeNull();
+    expect(usage?.session).toEqual({ usedPercent: 0, resetsAt: undefined });
   });
 
   it("shows nothing for accounts without readable limits", () => {

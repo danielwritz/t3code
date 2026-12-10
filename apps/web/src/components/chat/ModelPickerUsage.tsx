@@ -15,13 +15,13 @@ import { cn } from "~/lib/utils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
-  formatSpare,
   type ModelPickerUsageDisplay,
   type RailRing,
   type RailUsageReading,
-  spareTone,
-  usageSpare,
-  usedTone,
+  detailPercent,
+  glancePercent,
+  leftTone,
+  shownPercent,
 } from "./ModelPickerUsage.logic";
 
 export type { ModelPickerUsageDisplay } from "./ModelPickerUsage.logic";
@@ -29,7 +29,7 @@ export type { ModelPickerUsageDisplay } from "./ModelPickerUsage.logic";
 const selectDisplay = (settings: ClientSettings): ModelPickerUsageDisplay => ({
   weekly: settings.modelPickerUsageWeekly,
   session: settings.modelPickerUsageSession,
-  spare: settings.modelPickerUsageSpare,
+  showUsed: settings.usageLimitsShowUsed,
 });
 
 export function useModelPickerUsageDisplay(): ModelPickerUsageDisplay {
@@ -44,15 +44,14 @@ export function useModelListUsage(entries: ReadonlyArray<ProviderInstanceEntry>)
   // Read once per opening: the picker is short-lived, and a ticking clock would repaint every row.
   const [openedAt] = useState(() => Date.now());
   const usageDisplay = useModelPickerUsageDisplay();
-  const usageByInstance =
-    usageDisplay.weekly || usageDisplay.spare
-      ? new Map(
-          entries.map((entry) => [
-            entry.instanceId,
-            modelPickerUsage(entry.snapshot.usageLimits, openedAt),
-          ]),
-        )
-      : null;
+  const usageByInstance = usageDisplay.weekly
+    ? new Map(
+        entries.map((entry) => [
+          entry.instanceId,
+          modelPickerUsage(entry.snapshot.usageLimits, openedAt),
+        ]),
+      )
+    : null;
   return (instanceId: ProviderInstanceId) => ({
     usage: usageByInstance?.get(instanceId) ?? null,
     usageDisplay,
@@ -61,21 +60,9 @@ export function useModelListUsage(entries: ReadonlyArray<ProviderInstanceEntry>)
 }
 
 // The same theme tokens as the thread usage rows, so every theme and light/dark mode applies.
-const TONE_TEXT = {
-  error: "text-error-foreground",
-  warning: "text-warning-foreground",
-  success: "text-success-foreground",
-} as const;
-const TONE_FILL = { error: "bg-error", warning: "bg-warning", success: "bg-success" } as const;
-const TONE_STROKE = {
-  error: "stroke-error",
-  warning: "stroke-warning",
-  success: "stroke-success",
-} as const;
-
-function spareTextClass(spare: number): string {
-  return TONE_TEXT[spareTone(spare)];
-}
+const TONE_TEXT = { error: "text-error-foreground", success: "text-success-foreground" } as const;
+const TONE_FILL = { error: "bg-error", success: "bg-success" } as const;
+const TONE_STROKE = { error: "stroke-error", success: "stroke-success" } as const;
 
 function formatResets(window: ModelPickerUsageWindow, now: number): string | null {
   if (!window.resetsAt) return null;
@@ -83,8 +70,12 @@ function formatResets(window: ModelPickerUsageWindow, now: number): string | nul
   return Number.isFinite(at) ? formatDuration(at - now) : null;
 }
 
-function UsageBar(props: { readonly usedPercent: number; readonly className?: string }) {
-  const tone = usedTone(props.usedPercent);
+function UsageBar(props: {
+  readonly usedPercent: number;
+  readonly display: ModelPickerUsageDisplay;
+  readonly className?: string;
+}) {
+  const tone = leftTone(props.usedPercent);
   return (
     <span
       aria-hidden
@@ -98,7 +89,7 @@ function UsageBar(props: { readonly usedPercent: number; readonly className?: st
           "absolute inset-y-0 left-0 rounded-full",
           tone ? TONE_FILL[tone] : "bg-foreground/80",
         )}
-        style={{ width: `${props.usedPercent}%` }}
+        style={{ width: `${shownPercent(props.usedPercent, props.display)}%` }}
       />
     </span>
   );
@@ -114,10 +105,8 @@ export function ModelOwnUsage(props: {
   const gt = useGT();
   const { usage, display } = props;
   const own = modelPickerUsageFor(usage, props.model);
-  if (!own) return null;
-  const showSpare = display.spare && own.spare !== null;
-  if (!display.weekly && !showSpare) return null;
-  const ownTone = usedTone(own.usedPercent);
+  if (!own || !display.weekly) return null;
+  const ownTone = leftTone(own.usedPercent);
   return (
     <Tooltip>
       <TooltipTrigger
@@ -128,22 +117,17 @@ export function ModelOwnUsage(props: {
           />
         }
       >
-        {display.weekly ? (
-          <span className="flex items-center gap-1.5">
-            <UsageBar usedPercent={own.usedPercent} className="w-8" />
-            <span
-              className={cn(
-                "min-w-[3ch] text-right",
-                ownTone ? TONE_TEXT[ownTone] : "text-foreground/80",
-              )}
-            >
-              {own.usedPercent}%
-            </span>
+        <span className="flex items-center gap-1.5">
+          <UsageBar usedPercent={own.usedPercent} display={display} className="w-8" />
+          <span
+            className={cn(
+              "min-w-[3ch] text-right",
+              ownTone ? TONE_TEXT[ownTone] : "text-foreground/80",
+            )}
+          >
+            {glancePercent(own.usedPercent, display)}%
           </span>
-        ) : null}
-        {showSpare && own.spare !== null ? (
-          <span className={spareTextClass(own.spare)}>{formatSpare(own.spare)}</span>
-        ) : null}
+        </span>
       </TooltipTrigger>
       <TooltipPopup side="top" align="end">
         <span className="mb-0.5 block text-xs text-muted-foreground">
@@ -181,7 +165,7 @@ function RingArc(props: {
         strokeWidth={props.width}
         className="stroke-muted-foreground/30 dark:stroke-muted-foreground/20"
       />
-      {props.ring && props.ring.usedPercent > 0 ? (
+      {props.ring && props.ring.percent > 0 ? (
         <circle
           cx="17"
           cy="17"
@@ -190,7 +174,7 @@ function RingArc(props: {
           strokeWidth={props.width}
           strokeLinecap="round"
           className={props.ring.tone ? TONE_STROKE[props.ring.tone] : props.neutral}
-          strokeDasharray={`${(props.ring.usedPercent / 100) * length} ${length}`}
+          strokeDasharray={`${(props.ring.percent / 100) * length} ${length}`}
         />
       ) : null}
     </>
@@ -238,40 +222,25 @@ export function UsageDetailLines(props: {
       ? usage.models.map((model) => ({ label: gt`${{ model: model.name }} weekly`, window: model }))
       : []),
   ];
-  const spares = display.spare
-    ? [
-        { label: gt`Spare`, spare: usageSpare(usage) },
-        ...usage.models.map((model) => ({
-          label: gt`${{ model: model.name }} spare`,
-          spare: model.spare,
-        })),
-      ]
-    : [];
   return (
     <span className="mt-0.5 grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 text-xs tabular-nums">
       {used.map(({ label, window }) => {
         const resets = formatResets(window, now);
+        const tone = leftTone(window.usedPercent);
+        const percent = detailPercent(window.usedPercent, display);
         return (
           <Fragment key={label}>
-            <span>{gt`${{ label }} ${{ percent: window.usedPercent }}% used`}</span>
+            <span className={tone ? TONE_TEXT[tone] : undefined}>
+              {display.showUsed
+                ? gt`${{ label }} ${{ percent }}% used`
+                : gt`${{ label }} ${{ percent }}% left`}
+            </span>
             <span className="text-muted-foreground">
               {resets ? gt`resets in ${{ resets }}` : null}
             </span>
           </Fragment>
         );
       })}
-      {spares.map(({ label, spare }) =>
-        spare === null ? null : (
-          <Fragment key={label}>
-            <span>
-              {label} <span className={spareTextClass(spare)}>{formatSpare(spare)}%</span>
-            </span>
-            <span className="text-muted-foreground">
-              {spare >= 0 ? gt`room left at this pace` : gt`runs out before reset`}
-            </span>
-          </Fragment>
-        ),
-      )}
     </span>
   );
 }
