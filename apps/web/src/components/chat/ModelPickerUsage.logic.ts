@@ -25,9 +25,12 @@ function leftOf(usedPercent: number): number {
   return Math.round((100 - usedPercent) * 1e6) / 1e6;
 }
 
-/** Getting close to zero is the goal, so only the last few percent take a colour. */
+/**
+ * Getting close to zero is the goal, so only the last few percent take a colour. It follows the
+ * whole number the glance shows, so a "5%" label is always green.
+ */
 export function leftTone(usedPercent: number): UsageTone {
-  const left = leftOf(usedPercent);
+  const left = Math.floor(leftOf(usedPercent));
   if (left <= RED_AT_LEFT) return "error";
   if (left <= GREEN_AT_LEFT) return "success";
   return null;
@@ -49,7 +52,8 @@ export function glancePercent(usedPercent: number, display: ModelPickerUsageDisp
  * fractions; Claude and Codex report whole percents, so theirs stay whole (checked 2026-12-10).
  */
 export function detailPercent(usedPercent: number, display: ModelPickerUsageDisplay): string {
-  const left = leftOf(usedPercent);
+  // Rounds toward the limit like the glance, so the hover never shows more than the label.
+  const left = Math.floor(leftOf(usedPercent) * 10) / 10;
   if (left >= DECIMALS_BELOW_LEFT) return glancePercent(usedPercent, display);
   return (display.showUsed ? 100 - left : left).toFixed(1).replace(/\.0$/, "");
 }
