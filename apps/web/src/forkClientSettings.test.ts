@@ -20,7 +20,6 @@ function stubReleasedDesktop() {
         const {
           modelPickerUsageWeekly: _weekly,
           modelPickerUsageSession: _session,
-          modelPickerUsageSpare: _spare,
           ...known
         } = settings;
         saved = known;
@@ -42,14 +41,12 @@ describe("fork client settings on the released desktop app", () => {
       wordWrap: !DEFAULT_CLIENT_SETTINGS.wordWrap,
       modelPickerUsageWeekly: false,
       modelPickerUsageSession: true,
-      modelPickerUsageSpare: true,
     });
 
     expect(await createLocalApi().persistence.getClientSettings()).toMatchObject({
       wordWrap: !DEFAULT_CLIENT_SETTINGS.wordWrap,
       modelPickerUsageWeekly: false,
       modelPickerUsageSession: true,
-      modelPickerUsageSpare: true,
     });
   });
 

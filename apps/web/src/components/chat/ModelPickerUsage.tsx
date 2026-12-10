@@ -18,9 +18,10 @@ import {
   type ModelPickerUsageDisplay,
   type RailRing,
   type RailUsageReading,
+  detailPercent,
+  glancePercent,
+  leftTone,
   shownPercent,
-  spareTone,
-  usedTone,
 } from "./ModelPickerUsage.logic";
 
 export type { ModelPickerUsageDisplay } from "./ModelPickerUsage.logic";
@@ -28,7 +29,6 @@ export type { ModelPickerUsageDisplay } from "./ModelPickerUsage.logic";
 const selectDisplay = (settings: ClientSettings): ModelPickerUsageDisplay => ({
   weekly: settings.modelPickerUsageWeekly,
   session: settings.modelPickerUsageSession,
-  spare: settings.modelPickerUsageSpare,
   showUsed: settings.usageLimitsShowUsed,
 });
 
@@ -60,17 +60,9 @@ export function useModelListUsage(entries: ReadonlyArray<ProviderInstanceEntry>)
 }
 
 // The same theme tokens as the thread usage rows, so every theme and light/dark mode applies.
-const TONE_TEXT = {
-  error: "text-error-foreground",
-  warning: "text-warning-foreground",
-  success: "text-success-foreground",
-} as const;
-const TONE_FILL = { error: "bg-error", warning: "bg-warning", success: "bg-success" } as const;
-const TONE_STROKE = {
-  error: "stroke-error",
-  warning: "stroke-warning",
-  success: "stroke-success",
-} as const;
+const TONE_TEXT = { error: "text-error-foreground", success: "text-success-foreground" } as const;
+const TONE_FILL = { error: "bg-error", success: "bg-success" } as const;
+const TONE_STROKE = { error: "stroke-error", success: "stroke-success" } as const;
 
 function formatResets(window: ModelPickerUsageWindow, now: number): string | null {
   if (!window.resetsAt) return null;
@@ -83,7 +75,7 @@ function UsageBar(props: {
   readonly display: ModelPickerUsageDisplay;
   readonly className?: string;
 }) {
-  const tone = usedTone(props.usedPercent);
+  const tone = leftTone(props.usedPercent);
   return (
     <span
       aria-hidden
@@ -113,11 +105,8 @@ export function ModelOwnUsage(props: {
   const gt = useGT();
   const { usage, display } = props;
   const own = modelPickerUsageFor(usage, props.model);
-  if (!own) return null;
-  if (!display.weekly) return null;
-  // With spare on, the percent takes the colour of its pace, like the rail.
-  const ownTone =
-    display.spare && own.spare !== null ? spareTone(own.spare) : usedTone(own.usedPercent);
+  if (!own || !display.weekly) return null;
+  const ownTone = leftTone(own.usedPercent);
   return (
     <Tooltip>
       <TooltipTrigger
@@ -136,7 +125,7 @@ export function ModelOwnUsage(props: {
               ownTone ? TONE_TEXT[ownTone] : "text-foreground/80",
             )}
           >
-            {shownPercent(own.usedPercent, display)}%
+            {glancePercent(own.usedPercent, display)}%
           </span>
         </span>
       </TooltipTrigger>
@@ -237,14 +226,14 @@ export function UsageDetailLines(props: {
     <span className="mt-0.5 grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 text-xs tabular-nums">
       {used.map(({ label, window }) => {
         const resets = formatResets(window, now);
-        // With spare on, each line takes the colour of its pace, like the rings.
-        const pace = display.spare && window.spare !== null ? spareTone(window.spare) : null;
+        const tone = leftTone(window.usedPercent);
+        const percent = detailPercent(window.usedPercent, display);
         return (
           <Fragment key={label}>
-            <span className={pace ? TONE_TEXT[pace] : undefined}>
+            <span className={tone ? TONE_TEXT[tone] : undefined}>
               {display.showUsed
-                ? gt`${{ label }} ${{ percent: window.usedPercent }}% used`
-                : gt`${{ label }} ${{ percent: shownPercent(window.usedPercent, display) }}% left`}
+                ? gt`${{ label }} ${{ percent }}% used`
+                : gt`${{ label }} ${{ percent }}% left`}
             </span>
             <span className="text-muted-foreground">
               {resets ? gt`resets in ${{ resets }}` : null}

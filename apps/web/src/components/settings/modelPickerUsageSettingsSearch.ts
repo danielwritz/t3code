@@ -17,10 +17,4 @@ export const MODEL_PICKER_USAGE_SEARCH_ITEMS = [
     to: "/settings/appearance",
     searchTerms: [msg("usage limits session five hour window reset quota model menu")],
   },
-  {
-    id: "model-picker-usage-spare",
-    title: msg("Spare usage in model picker"),
-    to: "/settings/appearance",
-    searchTerms: [msg("usage limits pace spare left over run out quota model menu")],
-  },
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;

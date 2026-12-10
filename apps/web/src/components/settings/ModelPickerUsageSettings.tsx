@@ -7,16 +7,12 @@ import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
-type ModelPickerUsageSetting =
-  | "modelPickerUsageWeekly"
-  | "modelPickerUsageSession"
-  | "modelPickerUsageSpare";
+type ModelPickerUsageSetting = "modelPickerUsageWeekly" | "modelPickerUsageSession";
 
 /** The defaults "Restore defaults" in the Appearance panel puts back. */
 export const USAGE_RING_DEFAULTS = {
   modelPickerUsageWeekly: DEFAULT_UNIFIED_SETTINGS.modelPickerUsageWeekly,
   modelPickerUsageSession: DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSession,
-  modelPickerUsageSpare: DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSpare,
 } satisfies Pick<ClientSettings, ModelPickerUsageSetting>;
 
 /** The names "Restore defaults" lists for the usage settings that differ from their default. */
@@ -31,14 +27,11 @@ export function usageRingChangedLabels(
     ...(settings.modelPickerUsageSession !== DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSession
       ? [gt`5-hour usage in model picker`]
       : []),
-    ...(settings.modelPickerUsageSpare !== DEFAULT_UNIFIED_SETTINGS.modelPickerUsageSpare
-      ? [gt`Spare usage in model picker`]
-      : []),
   ];
 }
 
 function ModelPickerUsageRow(props: {
-  id: "model-picker-usage-weekly" | "model-picker-usage-session" | "model-picker-usage-spare";
+  id: "model-picker-usage-weekly" | "model-picker-usage-session";
   setting: ModelPickerUsageSetting;
   resetLabel: string;
   description: string;
@@ -87,12 +80,6 @@ export function ModelPickerUsageSettingsRows() {
         setting="modelPickerUsageSession"
         resetLabel={gt`Reset 5-hour usage to default`}
         description={gt`Show each account's 5-hour window and when it resets.`}
-      />
-      <ModelPickerUsageRow
-        id="model-picker-usage-spare"
-        setting="modelPickerUsageSpare"
-        resetLabel={gt`Reset spare usage to default`}
-        description={gt`Colour usage by pace. Green lasts until the reset; red runs out before it.`}
       />
     </>
   );

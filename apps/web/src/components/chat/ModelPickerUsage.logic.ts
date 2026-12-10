@@ -1,30 +1,45 @@
-import { usageLimitDisplayPercent } from "@t3tools/shared/usageLimits";
 import type { ModelPickerUsage } from "./modelPickerUsageLimits";
 
 export interface ModelPickerUsageDisplay {
   readonly weekly: boolean;
   readonly session: boolean;
-  readonly spare: boolean;
   /** T3's "Show usage consumed" setting. Off (the default) counts down: what is left. */
   readonly showUsed: boolean;
 }
 
-/** The percent a ring, bar or number shows: what is left, or what is used when showUsed is on. */
-export function shownPercent(usedPercent: number, display: ModelPickerUsageDisplay): number {
-  return usageLimitDisplayPercent(100 - usedPercent, display.showUsed);
-}
+/** Green from this much left: the allowance is nearly used up, with a little room kept. */
+export const GREEN_AT_LEFT = 5;
+/** Red from this much left: one more long task may hit the limit. */
+export const RED_AT_LEFT = 1;
+/** Below this much left, the hover shows one decimal place. */
+const DECIMALS_BELOW_LEFT = 10;
 
 /** Theme status colours, named as the theme tokens they map to. */
-export type UsageTone = "error" | "warning" | "success" | null;
+export type UsageTone = "error" | "success" | null;
 
-export function usedTone(usedPercent: number): UsageTone {
-  if (usedPercent >= 90) return "error";
-  if (usedPercent >= 80) return "warning";
+/** Getting close to zero is the goal, so only the last few percent take a colour. */
+export function leftTone(usedPercent: number): UsageTone {
+  const left = 100 - usedPercent;
+  if (left <= RED_AT_LEFT) return "error";
+  if (left <= GREEN_AT_LEFT) return "success";
   return null;
 }
 
-export function spareTone(spare: number): "success" | "error" {
-  return spare >= 0 ? "success" : "error";
+/** How much of a ring or bar is drawn: what is left, or what is used when showUsed is on. */
+export function shownPercent(usedPercent: number, display: ModelPickerUsageDisplay): number {
+  return display.showUsed ? usedPercent : 100 - usedPercent;
+}
+
+/** The whole percent for a glance. Rounds toward the limit, so it never shows more than is left. */
+export function glancePercent(usedPercent: number, display: ModelPickerUsageDisplay): string {
+  const left = Math.floor(100 - usedPercent);
+  return `${display.showUsed ? 100 - left : left}`;
+}
+
+/** The hover percent: one decimal place once less than 10% is left, when the provider gives one. */
+export function detailPercent(usedPercent: number, display: ModelPickerUsageDisplay): string {
+  if (100 - usedPercent >= DECIMALS_BELOW_LEFT) return glancePercent(usedPercent, display);
+  return shownPercent(usedPercent, display).toFixed(1).replace(/\.0$/, "");
 }
 
 export interface RailRing {
@@ -42,42 +57,25 @@ export interface RailUsageReading {
   readonly labelTone: UsageTone;
 }
 
-/**
- * The label is always the percent. With spare on, each ring and the label take the colour of their
- * own pace: green lasts until the reset, red runs out before it. Spare is never shown as a number.
- */
 export function railUsageReading(
   usage: ModelPickerUsage,
   display: ModelPickerUsageDisplay,
 ): RailUsageReading | null {
   const window = (display.weekly ? usage.weekly : null) ?? (display.session ? usage.session : null);
-  const spare = display.spare && window ? window.spare : null;
+  if (!window) return null;
   const model = display.weekly
     ? usage.models.reduce<ModelPickerUsage["models"][number] | null>(
         (fullest, entry) => (fullest && fullest.usedPercent >= entry.usedPercent ? fullest : entry),
         null,
       )
     : null;
-  const outer = window
-    ? {
-        percent: shownPercent(window.usedPercent, display),
-        tone: spare === null ? usedTone(window.usedPercent) : spareTone(spare),
-      }
-    : null;
-  const inner = model
-    ? {
-        percent: shownPercent(model.usedPercent, display),
-        tone:
-          display.spare && model.spare !== null
-            ? spareTone(model.spare)
-            : usedTone(model.usedPercent),
-      }
-    : null;
-  if (!window) return null;
+  const tone = leftTone(window.usedPercent);
   return {
-    outer,
-    inner,
-    label: `${shownPercent(window.usedPercent, display)}%`,
-    labelTone: spare === null ? usedTone(window.usedPercent) : spareTone(spare),
+    outer: { percent: shownPercent(window.usedPercent, display), tone },
+    inner: model
+      ? { percent: shownPercent(model.usedPercent, display), tone: leftTone(model.usedPercent) }
+      : null,
+    label: `${glancePercent(window.usedPercent, display)}%`,
+    labelTone: tone,
   };
 }

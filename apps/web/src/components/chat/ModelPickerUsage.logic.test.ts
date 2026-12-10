@@ -1,29 +1,26 @@
 import type { ModelPickerUsage } from "./modelPickerUsageLimits";
 import { describe, expect, it } from "vite-plus/test";
 
-import { railUsageReading } from "./ModelPickerUsage.logic";
+import { detailPercent, glancePercent, railUsageReading } from "./ModelPickerUsage.logic";
 
 const resetsAt = "2026-09-07T00:00:00.000Z";
-const window = (usedPercent: number, spare: number | null = null) => ({
-  usedPercent,
-  resetsAt,
-  spare,
-});
-const fable = (usedPercent: number, spare: number | null = null) => ({
-  ...window(usedPercent, spare),
+const window = (usedPercent: number) => ({ usedPercent, resetsAt });
+const fable = (usedPercent: number) => ({
+  ...window(usedPercent),
   name: "Fable",
   modelIds: undefined,
 });
 const claude2: ModelPickerUsage = {
-  weekly: window(39, 10),
-  session: window(7, 76),
-  models: [fable(57, -8)],
+  weekly: window(39),
+  session: window(7),
+  models: [fable(57)],
 };
-const weeklyOnly = { weekly: true, session: false, spare: false, showUsed: false };
+const countDown = { weekly: true, session: false, showUsed: false };
+const countUp = { ...countDown, showUsed: true };
 
 describe("railUsageReading", () => {
   it("counts down: rings and label show what is left", () => {
-    expect(railUsageReading(claude2, weeklyOnly)).toEqual({
+    expect(railUsageReading(claude2, countDown)).toEqual({
       outer: { percent: 61, tone: null },
       inner: { percent: 43, tone: null },
       label: "61%",
@@ -32,7 +29,7 @@ describe("railUsageReading", () => {
   });
 
   it("counts up with T3's Show usage consumed setting on", () => {
-    expect(railUsageReading(claude2, { ...weeklyOnly, showUsed: true })).toEqual({
+    expect(railUsageReading(claude2, countUp)).toEqual({
       outer: { percent: 39, tone: null },
       inner: { percent: 57, tone: null },
       label: "39%",
@@ -40,37 +37,23 @@ describe("railUsageReading", () => {
     });
   });
 
-  it("colours each ring and the label by its own pace, and keeps the percent", () => {
-    expect(railUsageReading(claude2, { ...weeklyOnly, spare: true })).toEqual({
-      outer: { percent: 61, tone: "success" },
-      inner: { percent: 43, tone: "error" },
-      label: "61%",
-      labelTone: "success",
-    });
-  });
-
-  it("warns from 80% used and errors from 90% when spare is off", () => {
-    const reading = railUsageReading(
-      { ...claude2, weekly: window(85), models: [fable(95)] },
-      weeklyOnly,
+  it("turns green from 5% left and red from 1% left", () => {
+    const tones = [94.9, 95, 98.9, 99, 100].map(
+      (used) => railUsageReading({ ...claude2, weekly: window(used) }, countDown)?.labelTone,
     );
-    expect(reading?.outer?.tone).toBe("warning");
-    expect(reading?.labelTone).toBe("warning");
-    expect(reading?.inner?.tone).toBe("error");
+    expect(tones).toEqual([null, "success", "success", "error", "error"]);
   });
 
   it("takes the fullest model-only weekly when an account has several", () => {
     const reading = railUsageReading(
       { ...claude2, models: [fable(20), { ...fable(70), name: "Other" }] },
-      weeklyOnly,
+      countDown,
     );
     expect(reading?.inner?.percent).toBe(30);
   });
 
-  it("has no inner ring without a model-only weekly or with weekly off", () => {
-    expect(railUsageReading({ ...claude2, models: [] }, weeklyOnly)?.inner).toBeNull();
-    const sessionOnly = railUsageReading(claude2, { ...weeklyOnly, weekly: false, session: true });
-    expect(sessionOnly).toEqual({
+  it("shows the 5-hour window when weekly is off, without an inner ring", () => {
+    expect(railUsageReading(claude2, { ...countDown, weekly: false, session: true })).toEqual({
       outer: { percent: 93, tone: null },
       inner: null,
       label: "93%",
@@ -78,18 +61,21 @@ describe("railUsageReading", () => {
     });
   });
 
-  it("takes spare from the window the ring shows", () => {
-    expect(
-      railUsageReading(claude2, { ...weeklyOnly, weekly: false, session: true, spare: true }),
-    ).toEqual({
-      outer: { percent: 93, tone: "success" },
-      inner: null,
-      label: "93%",
-      labelTone: "success",
-    });
+  it("shows nothing when both windows are off", () => {
+    expect(railUsageReading(claude2, { ...countDown, weekly: false })).toBeNull();
+  });
+});
+
+describe("percent text", () => {
+  it("rounds the glance toward the limit, so it never shows more than is left", () => {
+    expect(glancePercent(95.6, countDown)).toBe("4");
+    expect(glancePercent(95.6, countUp)).toBe("96");
   });
 
-  it("shows nothing when every usage setting is off", () => {
-    expect(railUsageReading(claude2, { ...weeklyOnly, weekly: false })).toBeNull();
+  it("adds one decimal on hover once less than 10% is left, only when there is one", () => {
+    expect(detailPercent(95.6, countDown)).toBe("4.4");
+    expect(detailPercent(96, countDown)).toBe("4");
+    expect(detailPercent(95.6, countUp)).toBe("95.6");
+    expect(detailPercent(61.4, countDown)).toBe("38");
   });
 });

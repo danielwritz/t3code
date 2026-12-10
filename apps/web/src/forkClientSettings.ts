@@ -10,7 +10,6 @@ import { getLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorag
 const ForkClientSettings = Schema.Struct({
   modelPickerUsageWeekly: ClientSettingsSchema.fields.modelPickerUsageWeekly,
   modelPickerUsageSession: ClientSettingsSchema.fields.modelPickerUsageSession,
-  modelPickerUsageSpare: ClientSettingsSchema.fields.modelPickerUsageSpare,
 });
 
 const STORAGE_KEY = "t3code:fork-client-settings:v1";
@@ -21,7 +20,6 @@ export function writeForkClientSettings(settings: ClientSettings): void {
     {
       modelPickerUsageWeekly: settings.modelPickerUsageWeekly,
       modelPickerUsageSession: settings.modelPickerUsageSession,
-      modelPickerUsageSpare: settings.modelPickerUsageSpare,
     },
     ForkClientSettings,
   );

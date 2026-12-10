@@ -7,12 +7,10 @@ import * as Schema from "effect/Schema";
 export const clientSettingsFields = {
   modelPickerUsageWeekly: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   modelPickerUsageSession: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  modelPickerUsageSpare: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 };
 
 /** Fields spread into `ClientSettingsPatch`. */
 export const clientSettingsPatchFields = {
   modelPickerUsageWeekly: Schema.optionalKey(Schema.Boolean),
   modelPickerUsageSession: Schema.optionalKey(Schema.Boolean),
-  modelPickerUsageSpare: Schema.optionalKey(Schema.Boolean),
 };
