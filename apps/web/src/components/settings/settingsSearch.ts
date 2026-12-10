@@ -1,3 +1,4 @@
+import { GROUPED_WORKING_SEARCH_ITEMS } from "./groupedWorkingSettingSearch";
 import { MODEL_PICKER_USAGE_SEARCH_ITEMS } from "./modelPickerUsageSettingsSearch";
 import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron } from "~/env";
@@ -548,6 +549,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/general",
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
+  ...GROUPED_WORKING_SEARCH_ITEMS,
   {
     id: "boring-sidebar",
     title: msg("Boring sidebar (group by project)"),
