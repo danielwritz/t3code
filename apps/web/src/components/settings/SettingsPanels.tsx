@@ -3,6 +3,7 @@ import {
   GroupedWorkingSettingsRow,
   groupedWorkingChangedLabels,
 } from "./GroupedWorkingSetting";
+import { WAIT_AGE_DEFAULTS, WaitAgeSettingsRow, waitAgeChangedLabels } from "./WaitAgeSetting";
 import { USAGE_RING_DEFAULTS, usageRingChangedLabels } from "./ModelPickerUsageSettings";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
@@ -566,6 +567,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Working section`]
       : []),
     ...groupedWorkingChangedLabels(settings, gt),
+    ...waitAgeChangedLabels(settings, gt),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt`Auto-settle inactive threads`]
       : []),
@@ -766,6 +768,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
       ...GROUPED_WORKING_DEFAULTS,
+      ...WAIT_AGE_DEFAULTS,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
@@ -1022,6 +1025,7 @@ export function GeneralSettingsPanel() {
           }
         />
         <GroupedWorkingSettingsRow />
+        <WaitAgeSettingsRow />
       </SettingsSection>
 
       <SettingsSection id="confirmations" title={gt`Confirmations`}>

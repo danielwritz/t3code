@@ -1,3 +1,5 @@
+import { SidebarWaitAge, SidebarWaitAgePhase } from "./SidebarWaitAge";
+import { waitAgeOf, type WaitAgeInput } from "./waitAge.logic";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -316,6 +318,7 @@ function SidebarThreadTooltip({
   branchMismatch,
   terminalStatus,
   terminalProcessCount,
+  waitAge,
 }: {
   thread: SidebarThreadSummary;
   project: ProjectFaviconProject | null;
@@ -334,6 +337,7 @@ function SidebarThreadTooltip({
   } | null;
   terminalStatus: TerminalStatusIndicator | null;
   terminalProcessCount: number;
+  waitAge?: WaitAgeInput | undefined;
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
@@ -459,6 +463,7 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
+        <SidebarWaitAgePhase of={waitAge} />
       </ThreadHoverCard>
     </>
   );
@@ -1003,6 +1008,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         }
       : runStatus;
   const isWokeStatus = topStatus?.icon === "woke";
+  const waitAge = waitAgeOf({ thread, status, isUnread, isWoke, props, pendingSync });
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
@@ -1041,6 +1047,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       branchMismatch={branchMismatch}
       terminalStatus={terminalStatus}
       terminalProcessCount={terminalProcessCount}
+      waitAge={waitAge}
     />
   );
 
@@ -1468,7 +1475,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       providerEntryByInstanceId={props.providerEntryByInstanceId}
     />
   );
-  const activityTime = <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />;
+  const activityTime = (
+    <SidebarWaitAge
+      of={waitAge}
+      fallback={<RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />}
+    />
+  );
   const runningSubagents = thread.runningSubagentCount ?? 0;
   const subagentsLabel = gt`${plural(
     { count: runningSubagents },
@@ -1513,6 +1525,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           >
             <AlarmClockIcon aria-hidden className="size-4 shrink-0" />
             <span role="status">{topStatus.label}</span>
+            <SidebarWaitAge of={waitAge} />
           </button>
         }
         label={
@@ -1542,7 +1555,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               startedAt={thread.latestRun?.completedAt ?? null}
             />
           </span>
-        ) : null}
+        ) : (
+          <SidebarWaitAge of={waitAge} />
+        )}
       </span>
     )
   ) : null;
@@ -1915,6 +1930,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           <span role="status">
                             <T context="thread status: woke from snooze">Woke</T>
                           </span>
+                          <SidebarWaitAge of={waitAge} />
                         </button>
                       }
                       label={
@@ -1934,14 +1950,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     >
                       <TopStatusIcon icon={topStatus.icon} className="size-3" />
                       {outline ? null : topStatus.label}
+                      <SidebarWaitAge of={waitAge} />
                     </span>
-                  ) : outline ? null : (
+                  ) : outline ? (
+                    <SidebarWaitAge of={waitAge} />
+                  ) : (
                     <span className="text-xs">
-                      <RelativeTimeLabel
-                        timestamp={
-                          variantAction === "unsettle"
-                            ? resolveSettledThreadTimestamp(thread)
-                            : resolveThreadActivityTimestamp(thread)
+                      <SidebarWaitAge
+                        of={waitAge}
+                        fallback={
+                          <RelativeTimeLabel
+                            timestamp={
+                              variantAction === "unsettle"
+                                ? resolveSettledThreadTimestamp(thread)
+                                : resolveThreadActivityTimestamp(thread)
+                            }
+                          />
                         }
                       />
                     </span>
@@ -2142,7 +2166,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   {statusInSlot && statusNode !== null ? (
                     statusNode
                   ) : timeInStatusSlot ? (
-                    <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+                    <>{activityTime}</>
                   ) : null}
                 </span>
                 {props.settlementSupported || showSnoozeButton || hasUnsentDraft ? (
