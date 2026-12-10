@@ -1,15 +1,18 @@
+import type { ProviderInstanceId } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import {
+  modelPickerUsage,
   modelPickerUsageFor,
   type ModelPickerUsage,
   type ModelPickerUsageWindow,
 } from "@t3tools/shared/usageLimits";
 import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { useGT } from "gt-react";
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
 
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
+import type { ProviderInstanceEntry } from "../../providerInstances";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   formatSpare,
@@ -31,6 +34,30 @@ const selectDisplay = (settings: ClientSettings): ModelPickerUsageDisplay => ({
 
 export function useModelPickerUsageDisplay(): ModelPickerUsageDisplay {
   return useClientSettings(selectDisplay);
+}
+
+/**
+ * The usage props for each row of the model list, by provider instance. ModelPickerContent.tsx
+ * spreads them into `ModelListRow`, so T3's file only holds one-line hook points.
+ */
+export function useModelListUsage(entries: ReadonlyArray<ProviderInstanceEntry>) {
+  // Read once per opening: the picker is short-lived, and a ticking clock would repaint every row.
+  const [openedAt] = useState(() => Date.now());
+  const usageDisplay = useModelPickerUsageDisplay();
+  const usageByInstance =
+    usageDisplay.weekly || usageDisplay.spare
+      ? new Map(
+          entries.map((entry) => [
+            entry.instanceId,
+            modelPickerUsage(entry.snapshot.usageLimits, openedAt),
+          ]),
+        )
+      : null;
+  return (instanceId: ProviderInstanceId) => ({
+    usage: usageByInstance?.get(instanceId) ?? null,
+    usageDisplay,
+    now: openedAt,
+  });
 }
 
 // The same theme tokens as the thread usage rows, so every theme and light/dark mode applies.
