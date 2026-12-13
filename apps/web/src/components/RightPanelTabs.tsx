@@ -6,6 +6,7 @@ import {
   preloadThreadPullRequestsPanel,
 } from "./chat/rightPanelSurfacePreload";
 import { m, type MessageResolver } from "../i18n/messages";
+import { DuetTasksTabIcon, useDuetTasksMenu } from "./chat/DuetTasksToggle";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   threadRuntimeIsActive,
@@ -455,6 +456,7 @@ function RightPanelEmptyState(props: {
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.device),
       onClick: props.onAddDevice,
     },
+    ...useDuetTasksMenu(),
     ...(props.onAddSubagents
       ? [
           {
@@ -673,6 +675,8 @@ function surfaceTitle(
       return `#${surface.number}`;
     case "pull-requests":
       return resolve(msg("Linked items"));
+    case "tasks":
+      return resolve(msg("Tasks"));
     case "subagents":
       return resolve(msg("Subagents"));
     case "issue":
@@ -777,6 +781,8 @@ function SurfaceIcon({
       );
     case "pull-requests":
       return <PullRequestGlyph.link className="size-3 shrink-0" />;
+    case "tasks":
+      return <DuetTasksTabIcon />;
     case "subagents":
       return (
         <>
@@ -1358,6 +1364,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     });
   };
 
+  const tasksMenu = useDuetTasksMenu();
   const addSurfaceActions = [
     {
       label: msg("Browser"),
@@ -1417,6 +1424,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       disabledReason: messages(SURFACE_DISABLED_REASONS.device),
       onClick: props.onAddDevice,
     },
+    ...tasksMenu,
     ...(props.onAddSubagents
       ? [
           {
@@ -1730,6 +1738,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         className={cn(
           "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 pl-2",
           props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
+          props.mode === "inline" && tasksMenu.length > 0 && "pr-48",
           ownsDesktopTitleBar && "drag-region",
           ownsDesktopTitleBar && "wco:pr-(--workspace-native-controls-inset)",
           props.mode === "inline" && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
@@ -1937,12 +1946,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         </div>
         {props.layoutControls}
         {ownsDesktopTitleBar && !props.layoutControls ? (
-          <span aria-hidden className="hidden w-24 shrink-0 wco:block" />
+          <span
+            aria-hidden
+            className={cn("hidden shrink-0 wco:block", tasksMenu.length ? "w-44" : "w-24")}
+          />
         ) : null}
         {ownsDesktopTitleBar ? (
           <span
             aria-hidden
-            className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+            className={cn(
+              "pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] [-webkit-app-region:no-drag]",
+              tasksMenu.length ? "w-48" : "w-28",
+            )}
           />
         ) : null}
       </div>

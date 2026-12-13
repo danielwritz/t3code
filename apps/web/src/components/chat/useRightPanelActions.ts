@@ -371,6 +371,10 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
+    toggleTasks: useStableCallback(() => {
+      if (rightPanelOpen && activeRightPanelSurface?.kind === "tasks") return closePreviewPanel();
+      if (activeThreadRef) useRightPanelStore.getState().open(activeThreadRef, "tasks");
+    }),
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,

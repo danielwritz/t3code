@@ -30,6 +30,7 @@ const RIGHT_PANEL_KINDS = [
   "terminal",
   "pull-request",
   "pull-requests",
+  "tasks",
   "subagents",
   "issue",
   "thread",
@@ -94,6 +95,7 @@ export type RightPanelSurface =
       detailTab?: PullRequestDetailTab;
     }
   | { id: "pull-requests"; kind: "pull-requests" }
+  | { id: "tasks"; kind: "tasks" }
   | { id: "subagents"; kind: "subagents" }
   /**
    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
@@ -354,6 +356,8 @@ const singletonSurface = (
       return { id: "files", kind };
     case "pull-requests":
       return { id: "pull-requests", kind };
+    case "tasks":
+      return { id: "tasks", kind };
     case "subagents":
       return { id: "subagents", kind };
     case "device":
@@ -1048,9 +1052,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               }));
             }
             const alreadyInSurfaces =
-              !activateExisting &&
               current.isOpen &&
-              current.surfaces.some((entry) => entry.id === "subagents");
+              (current.activeSurfaceId === "tasks" ||
+                (!activateExisting && current.surfaces.some((entry) => entry.id === "subagents")));
             opened =
               (state.userActionRevisionByThreadKey[threadKey] ?? 0) ===
                 expectedUserActionRevision && !alreadyInSurfaces;
@@ -1724,7 +1728,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
     }),
     {
       name: RIGHT_PANEL_STORAGE_KEY,
-      version: RIGHT_PANEL_STORAGE_VERSION,
+      // A stock build must migrate on rollback so it drops our Tasks tabs.
+      version: RIGHT_PANEL_STORAGE_VERSION + 10_000,
       storage: createJSONStorage(() =>
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
       ),

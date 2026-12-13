@@ -1,0 +1,262 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  ProviderDriverKind,
+  RuntimeRequestId,
+  ThreadId,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { describe, expect, it } from "vite-plus/test";
+import { useClosedViewStore } from "~/closedViewStore";
+import { makeThreadFixture } from "~/test-fixtures";
+import {
+  migratePersistedRightPanelState,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "~/rightPanelStore";
+import { deriveDuetTasks, extractDuetPreviewCard } from "./duetTasksPanel.logic";
+
+const parent = ThreadId.make("parent");
+const at = (second: number) => DateTime.makeUnsafe(second * 1000);
+const lineage = {
+  rootThreadId: parent,
+  parentThreadId: parent,
+  relationshipToParent: "fork",
+} as const;
+function child(
+  title: string,
+  overrides: Partial<OrchestrationV2ThreadShell> = {},
+): OrchestrationV2ThreadShell {
+  return {
+    ...makeThreadFixture({ id: ThreadId.make(title), title, lineage }).source,
+    status: "completed",
+    ...overrides,
+  };
+}
+const assistant = (text: string) => ({
+  role: "assistant" as const,
+  text,
+  id: MessageId.make("answer"),
+  updatedAt: at(1),
+});
+const agent: OrchestrationV2Subagent = {
+  id: NodeId.make("agent"),
+  threadId: parent,
+  runId: null,
+  parentNodeId: NodeId.make("root"),
+  origin: "app_owned",
+  createdBy: "agent",
+  driver: ProviderDriverKind.make("codex"),
+  providerInstanceId: child("child").providerInstanceId,
+  providerThreadId: null,
+  childThreadId: ThreadId.make("child"),
+  nativeTaskRef: null,
+  prompt: "Review",
+  title: "Worker",
+  model: null,
+  status: "running",
+  result: null,
+  startedAt: at(1),
+  completedAt: null,
+  updatedAt: at(2),
+};
+const base = { currentThreadId: parent, projection: null, shells: [], relationships: [] };
+
+describe("Duet tasks", () => {
+  it("merges child forks and side chats once with the projected agent and its descendants", () => {
+    const worker = child("child", {
+      status: "running",
+      lineage: { ...lineage, relationshipToParent: "subagent" },
+    });
+    const nested = child("nested", { lineage: { ...worker.lineage, parentThreadId: worker.id } });
+    const side = child("side", { lineage: { ...lineage, sideChat: true } });
+    const { important } = deriveDuetTasks({
+      ...base,
+      projection: { runs: [], subagents: [agent] },
+      shells: [worker, nested],
+      relationships: [
+        worker,
+        side,
+        child("fork"),
+        child("unrelated", { lineage: { ...lineage, parentThreadId: side.id } }),
+      ],
+    });
+    expect(important.map((t) => t.title).sort()).toEqual(["child", "fork", "nested", "side"]);
+    expect(important.find((t) => t.title === "child")?.stop).toEqual({
+      kind: "subagent",
+      input: { threadId: parent, subagentId: agent.id },
+    });
+  });
+
+  it("drops hidden and deleted children, including projected duplicates and empty side chats", () => {
+    const deleted = child("child", { deletedAt: at(3) });
+    expect(
+      deriveDuetTasks({
+        ...base,
+        projection: { runs: [], subagents: [agent] },
+        shells: [deleted],
+        relationships: [
+          deleted,
+          child("hidden"),
+          child("draft", { status: "idle", lineage: { ...lineage, sideChat: true } }),
+        ],
+        isThreadHidden: (id) => id === "hidden",
+      }),
+    ).toEqual({ important: [], resolved: [] });
+  });
+
+  it("keeps active requests ahead of review, and only offers safe actions", () => {
+    const { important } = deriveDuetTasks({
+      ...base,
+      relationships: [
+        child("busy", { status: "running" }),
+        child("done"),
+        child("queued", { status: "queued" }),
+        child("question", {
+          status: "running",
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("q"),
+            kind: "user_input",
+            createdAt: at(1),
+          },
+        }),
+        child("failed", { status: "failed" }),
+        child("waiting", { status: "waiting" }),
+      ],
+    });
+    expect(important.map((t) => [t.title, t.state, t.canSettle, t.stop?.kind])).toEqual([
+      ["question", "needs_input", false, undefined],
+      ["failed", "needs_input", true, undefined],
+      ["waiting", "needs_input", false, undefined],
+      ["done", "ready", true, undefined],
+      ["busy", "working", false, "thread"],
+      ["queued", "working", false, undefined],
+    ]);
+  });
+
+  it("filters both lists by title without resurrecting resolved work", () => {
+    const { important, resolved } = deriveDuetTasks({
+      ...base,
+      query: "  MaIl ",
+      relationships: [
+        child("check mail"),
+        child("other"),
+        child("MAIL sent", { settledAt: at(3) }),
+        child("Mail archive", { archivedAt: at(4) }),
+        child("mail stopped", { status: "cancelled" }),
+        child("not shown", { settledAt: at(5) }),
+      ],
+    });
+    expect(important.map((t) => t.title)).toEqual(["check mail"]);
+    expect(resolved.map((t) => [t.title, t.canReopen])).toEqual([
+      ["MAIL sent", true],
+      ["Mail archive", false],
+      ["mail stopped", false],
+    ]);
+  });
+
+  it("shows one card on the newest finished task with assistant output, never a user prompt", () => {
+    const { important, resolved } = deriveDuetTasks({
+      ...base,
+      relationships: [
+        child("older", { latestRunCompletedAt: at(2), latestVisibleMessage: assistant("old") }),
+        child("newer", { latestRunCompletedAt: at(3), latestVisibleMessage: assistant("new") }),
+        child("prompt", {
+          latestRunCompletedAt: at(4),
+          latestVisibleMessage: { ...assistant("private"), role: "user" },
+        }),
+        child("failed", { status: "failed", latestVisibleMessage: assistant("error") }),
+        child("settled", { settledAt: at(5), latestVisibleMessage: assistant("done") }),
+      ],
+    });
+    expect([...important, ...resolved].flatMap((task) => task.preview ?? [])).toEqual([
+      { heading: "newer", lines: ["new"] },
+    ]);
+  });
+
+  it("keeps linked results separate from local threads with the same id", () => {
+    const remoteChild = {
+      environmentId: EnvironmentId.make("boat"),
+      threadId: ThreadId.make("child"),
+      label: "Boat",
+      title: "Linked task",
+    };
+    const remote = {
+      ...agent,
+      remoteChild,
+      childThreadId: null,
+      status: "completed" as const,
+      result: "Finished",
+    };
+    const { important } = deriveDuetTasks({
+      ...base,
+      relationships: [child("child")],
+      projection: { runs: [], subagents: [remote] },
+    });
+    expect(important).toHaveLength(2);
+    expect(important.find((task) => task.remote)).toMatchObject({
+      remote: remoteChild,
+      title: "Linked task",
+      preview: { lines: ["Finished"] },
+      canSettle: false,
+    });
+  });
+
+  it("cleans markdown and clips long content to three lines", () => {
+    const card = extractDuetPreviewCard(
+      "Report",
+      "# **Brief**\n- [Orders](https://example.org)\n> `Next`\n" + "a".repeat(80) + "\nextra",
+    );
+    expect(card).toEqual({ heading: "Brief", lines: ["Orders", "Next", "a".repeat(41) + "…"] });
+    expect(extractDuetPreviewCard("Report", "---\n\n```")).toBeNull();
+  });
+});
+
+it("restores Tasks beside existing tabs, switches to it once and closes on a second click", async () => {
+  const ref = scopeThreadRef(EnvironmentId.make("local"), parent);
+  const store = useRightPanelStore.getState();
+  const read = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+  store.open(ref, "files");
+  const { storage, name, version } = useRightPanelStore.persist.getOptions();
+  const previous = await storage!.getItem(name!);
+  expect(version).not.toBe(17);
+  await storage!.setItem(name!, { ...previous!, version: 17 });
+  await useRightPanelStore.persist.rehydrate();
+  expect(read().activeSurfaceId).toBe("files");
+  store.toggle(ref, "tasks");
+  expect(
+    store.openProactive(
+      ref,
+      { kind: "subagents", key: "worker" },
+      store.getUserActionRevision(ref),
+      true,
+    ),
+  ).toBe(false);
+  const persisted = await storage!.getItem(name!);
+  useRightPanelStore.setState({ byThreadKey: {} });
+  await storage!.setItem(name!, persisted!);
+  await useRightPanelStore.persist.rehydrate();
+  expect(read()).toMatchObject({
+    isOpen: true,
+    activeSurfaceId: "tasks",
+    surfaces: [{ kind: "files" }, { kind: "tasks" }],
+  });
+  expect(
+    selectThreadRightPanelState(migratePersistedRightPanelState(persisted!.state).byThreadKey, ref),
+  ).toEqual(read());
+  store.toggle(ref, "tasks");
+  expect(read().isOpen).toBe(false);
+  store.toggle(ref, "tasks");
+  expect(read().surfaces).toHaveLength(2);
+  expect(read().isOpen).toBe(true);
+  store.closeSurface(ref, "tasks");
+  const closed = useClosedViewStore.persist.getOptions();
+  const saved = await closed.storage!.getItem(closed.name!);
+  await closed.storage!.setItem(closed.name!, { ...saved!, version: 3 });
+  await useClosedViewStore.persist.rehydrate();
+  expect(useClosedViewStore.getState().entries[0]).toMatchObject({ surface: { kind: "tasks" } });
+});

@@ -3,6 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { EyeIcon, PlugIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import { useDuetTasksBack } from "./DuetTasksContext";
 import { SubagentPaneHeader } from "./SideThreadPane";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -278,11 +279,13 @@ export function LinkedThreadPane(props: {
   readonly onOpenInMainView?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
 }) {
+  const backToTasks = useDuetTasksBack();
   const renderHeader =
-    props.onBackToSubagents || props.onOpenInMainView
+    backToTasks || props.onBackToSubagents || props.onOpenInMainView
       ? (title: string) => (
           <SubagentPaneHeader
             title={title}
+            onBackToTasks={backToTasks}
             onBackToSubagents={props.onBackToSubagents}
             onOpenInMainView={props.onOpenInMainView}
             onClose={props.onClose}

@@ -43,7 +43,7 @@ const STATUS_DOT_CLASS: Record<ScheduledTask["lastRunStatus"], string> = {
   failed: "bg-destructive",
 };
 
-function taskScheduleLine(
+export function taskScheduleLine(
   task: ScheduledTask,
   timestampFormat: TimestampFormat,
   timeZone: string | undefined,
