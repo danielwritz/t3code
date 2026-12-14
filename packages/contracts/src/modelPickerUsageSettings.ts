@@ -8,9 +8,3 @@ export const clientSettingsFields = {
   modelPickerUsageWeekly: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   modelPickerUsageSession: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 };
-
-/** Fields spread into `ClientSettingsPatch`. */
-export const clientSettingsPatchFields = {
-  modelPickerUsageWeekly: Schema.optionalKey(Schema.Boolean),
-  modelPickerUsageSession: Schema.optionalKey(Schema.Boolean),
-};

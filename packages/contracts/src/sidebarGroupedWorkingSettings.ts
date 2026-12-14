@@ -9,8 +9,3 @@ export const clientSettingsFields = {
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
 };
-
-/** Fields spread into `ClientSettingsPatch`. */
-export const clientSettingsPatchFields = {
-  sidebarWorkingShelfGrouped: Schema.optionalKey(Schema.Boolean),
-};
