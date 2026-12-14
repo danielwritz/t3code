@@ -487,7 +487,12 @@ export function VoiceModeRuntime(
       streamTokenRef.current += 1;
       activeLiveStreamRef.current?.cancel();
       activeLiveStreamRef.current = null;
-      utteranceTargetKeyRef.current = null;
+      // Keep utteranceTargetKeyRef pointing at the left thread until onUtterance/onSpeechCancel
+      // consumes it, so the in-progress speech is dropped instead of redirected to another thread.
+      useVoiceModeStore.getState().setMicState({
+        liveTranscript: "",
+        liveTranscriptTentative: "",
+      });
     }
     const active = activeDispatchRef.current;
     if (active && !(active.threadKey in sessions)) {
@@ -682,7 +687,7 @@ export function VoiceModeRuntime(
         const store = useVoiceModeStore.getState();
         const targetKey = store.micTargetKey;
         utteranceTargetKeyRef.current = targetKey;
-        if (store.settings.bargeInEnabled && (bargeIn || activeStreamingReplies.size > 0)) {
+        if (bargeIn && store.settings.bargeInEnabled) {
           driversRef.current.narrationQueue.stopAll();
         }
         // Defensively cancel any un-flushed previous stream before opening the next one.
@@ -768,8 +773,17 @@ export function VoiceModeRuntime(
         utteranceTargetKeyRef.current = null;
         const liveStream = activeLiveStreamRef.current;
         activeLiveStreamRef.current = null;
-        if (!targetKey) {
+        if (!targetKey || !(targetKey in store.sessions)) {
           liveStream?.cancel();
+          store.setMicState({
+            micPhase: activeDispatchRef.current
+              ? "processing"
+              : store.micMuted
+                ? "idle"
+                : "listening",
+            liveTranscript: "",
+            liveTranscriptTentative: "",
+          });
           return;
         }
         pendingUtterancesRef.current.push({ utterance, targetKey, liveStream });

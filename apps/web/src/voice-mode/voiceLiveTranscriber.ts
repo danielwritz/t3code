@@ -101,11 +101,22 @@ export function getCachedSpeechStatus(
     options?.signal ? { signal: options.signal } : undefined,
   );
   statusCache.set(prepared, probe);
-  probe.catch(() => {
-    if (statusCache.get(prepared) === probe) {
-      statusCache.delete(prepared);
-    }
-  });
+  probe.then(
+    (status) => {
+      if (
+        statusCache.get(prepared) === probe &&
+        status.supported &&
+        status.state === "missing-model"
+      ) {
+        statusCache.delete(prepared);
+      }
+    },
+    () => {
+      if (statusCache.get(prepared) === probe) {
+        statusCache.delete(prepared);
+      }
+    },
+  );
   return probe;
 }
 
