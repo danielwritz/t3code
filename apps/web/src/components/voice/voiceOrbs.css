@@ -75,6 +75,12 @@
   opacity: 0.22;
 }
 
+/* Ring around the orb that holds the mic, traced in the orb's own shape. */
+[data-voice-orb] [data-orb-part="ring"] {
+  fill: none;
+  stroke: color-mix(in srgb, var(--foreground) 32%, transparent);
+}
+
 /* Mask for the outer ink: keep everything except the disc. */
 [data-voice-orb] [data-orb-part="mask-keep"] {
   fill: #fff;

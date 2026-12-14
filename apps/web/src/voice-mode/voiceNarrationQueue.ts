@@ -14,7 +14,6 @@ import { msg } from "gt-react";
 
 import { getClientSettings } from "../hooks/useSettings";
 import { m } from "../i18n/messages";
-import { playbackLevels } from "../speech/playbackLevels";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 import { readPreparedConnection } from "../state/session";
 import {
@@ -24,6 +23,7 @@ import {
   type VoiceSpeakingKind,
   type VoiceTtsProvider,
 } from "./voiceModeStore";
+import { NEUTRAL_VOICE_TONE, playbackLevelsAndTone, quantizeVoiceTone } from "./voiceTone";
 
 export interface NarrationItem {
   readonly id: string;
@@ -57,7 +57,8 @@ export interface ResolvedTtsBackend {
 
 interface PreparedAudioHandle {
   readonly kind: "stream" | "system";
-  readonly play: (onLevel: (level: number) => void) => Promise<void>;
+  /** `tone` (0 deep … 1 bright) comes with the level when the player can measure it. */
+  readonly play: (onLevel: (level: number, tone?: number) => void) => Promise<void>;
   readonly stop: () => void;
 }
 
@@ -142,7 +143,7 @@ function defaultStreamPlayer(url: string, speed: number, volume: number): Prepar
     play: (onLevel) =>
       new Promise<void>((resolve, reject) => {
         settle = resolve;
-        stopLevels = playbackLevels(audio, onLevel);
+        stopLevels = playbackLevelsAndTone(audio, onLevel);
         audio.onended = () => {
           stopLevels?.();
           onLevel(0);
@@ -203,11 +204,15 @@ function defaultSystemPlayer(
           const match = synth.getVoices().find((v) => v.voiceURI === voice || v.name === voice);
           if (match) nextUtterance.voice = match;
         }
-        // System speech doesn't expose raw PCM levels; emit a calm speaking cadence pulse.
+        // System speech doesn't expose raw PCM levels; emit a calm speaking cadence pulse and a
+        // gently drifting tone so the orb's wave still breathes.
         let tick = 0;
         levelTimer = window.setInterval(() => {
           tick++;
-          onLevel(0.28 + 0.22 * Math.abs(Math.sin(tick * 0.7)));
+          onLevel(
+            0.28 + 0.22 * Math.abs(Math.sin(tick * 0.7)),
+            NEUTRAL_VOICE_TONE + 0.12 * Math.sin(tick * 0.13),
+          );
         }, 70);
         const cleanup = () => {
           if (levelTimer !== null) {
@@ -714,9 +719,16 @@ export class VoiceNarrationQueue {
           this.activeHandle = handle;
           // Whispers are unannounced, so the reply after one still announces its thread.
           if (!whisper) this.lastSpokenThreadKey = entry.item.threadKey;
-          await handle.play((level) => {
+          await handle.play((level, tone) => {
             if (this.activeEntry === entry) {
-              useVoiceModeStore.getState().setSpeakingState({ speakingLevel: level });
+              const store = useVoiceModeStore.getState();
+              const speakingTone =
+                tone === undefined ? store.speakingTone : quantizeVoiceTone(tone);
+              store.setSpeakingState(
+                speakingTone === store.speakingTone
+                  ? { speakingLevel: level }
+                  : { speakingLevel: level, speakingTone },
+              );
             }
           });
         } catch {

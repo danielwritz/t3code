@@ -26,6 +26,7 @@ import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
 import { ORB_CARD_WIDTH, ThreadVoiceCard, VoiceOrbPopover } from "./VoiceOrbPopover";
 import {
   CALL_DESK_ORB_KEY,
+  ORB_NEUTRAL_TONE,
   ORB_TALKING_LEVEL,
   assignThreadOrbPalettes,
   callDeskOrbView,
@@ -256,29 +257,32 @@ function VoiceOrbCluster() {
           <GripVerticalIcon aria-hidden className="size-3.5" />
         </button>
 
-        {callDeskShown ? (
-          <CallDeskOrb
-            crowded={orbKeys.length > 1}
-            expanded={shownKey === CALL_DESK_ORB_KEY}
-            pinned={pinnedKey === CALL_DESK_ORB_KEY}
-            onHoverIn={() => hoverIn(CALL_DESK_ORB_KEY)}
-            onHoverOut={hoverOut}
-            onToggle={() => toggleOrb(CALL_DESK_ORB_KEY)}
-          />
-        ) : null}
-        {sessionOrder.map((key) => (
-          <ThreadOrb
-            key={key}
-            threadKey={key}
-            palette={palettes[key] ?? "cyan"}
-            crowded={orbKeys.length > 1}
-            expanded={shownKey === key}
-            pinned={pinnedKey === key}
-            onHoverIn={() => hoverIn(key)}
-            onHoverOut={hoverOut}
-            onToggle={() => toggleOrb(key)}
-          />
-        ))}
+        {/* Generous gaps so the mouth tails that reach past each shape never crowd the next orb. */}
+        <div data-voice-orbs-row className="flex items-center gap-6 max-sm:gap-4">
+          {callDeskShown ? (
+            <CallDeskOrb
+              crowded={orbKeys.length > 1}
+              expanded={shownKey === CALL_DESK_ORB_KEY}
+              pinned={pinnedKey === CALL_DESK_ORB_KEY}
+              onHoverIn={() => hoverIn(CALL_DESK_ORB_KEY)}
+              onHoverOut={hoverOut}
+              onToggle={() => toggleOrb(CALL_DESK_ORB_KEY)}
+            />
+          ) : null}
+          {sessionOrder.map((key) => (
+            <ThreadOrb
+              key={key}
+              threadKey={key}
+              palette={palettes[key] ?? "cyan"}
+              crowded={orbKeys.length > 1}
+              expanded={shownKey === key}
+              pinned={pinnedKey === key}
+              onHoverIn={() => hoverIn(key)}
+              onHoverOut={hoverOut}
+              onToggle={() => toggleOrb(key)}
+            />
+          ))}
+        </div>
       </div>
 
       {/* Outside the row so they never change its width: the orbs stay centred while dragging. */}
@@ -382,6 +386,8 @@ function CallDeskOrb(props: OrbButtonProps) {
   const speakerMuted = useCallDeskStore((s) => s.speakerMuted);
   const micLevel = useCallDeskStore((s) => s.micLevel);
   const speakerLevel = useCallDeskStore((s) => s.speakerLevel);
+  const micTone = useCallDeskStore((s) => s.micTone);
+  const speakerTone = useCallDeskStore((s) => s.speakerTone);
   const offline = useCallDeskStore((s) => s.serverStatus === "offline");
   const hasError = useCallDeskStore((s) => s.error !== null);
   const status = useCallDeskStatusLabel();
@@ -403,6 +409,7 @@ function CallDeskOrb(props: OrbButtonProps) {
         state={view.state}
         badge={view.badge}
         level={phase === "speaking" ? speakerLevel : micLevel}
+        tone={phase === "speaking" ? speakerTone : micTone}
         highlighted={props.crowded && isCallLive(phase) && !micMuted}
       />
     </OrbButton>
@@ -424,6 +431,8 @@ function ThreadOrb(
   const speaking = useVoiceModeStore((s) => s.speakingThreadKey === props.threadKey);
   const whisper = useVoiceModeStore((s) => s.speakingKind === "whisper");
   const speakingLevel = useVoiceModeStore((s) => s.speakingLevel);
+  const speakingTone = useVoiceModeStore((s) => s.speakingTone);
+  const micTone = useVoiceModeStore((s) => s.micTone);
   const status = useThreadVoiceStatusLabel(props.threadKey);
   if (!session) return null;
   const view = threadOrbView({
@@ -450,6 +459,7 @@ function ThreadOrb(
         state={view.state}
         badge={view.badge}
         level={speaking ? speakingLevel : micTarget ? micLevel : 0}
+        tone={speaking ? speakingTone : micTarget ? micTone : ORB_NEUTRAL_TONE}
         highlighted={props.crowded && micTarget && !micMuted}
       />
     </OrbButton>

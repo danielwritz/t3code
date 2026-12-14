@@ -4,8 +4,11 @@ import { msg } from "gt-react";
 import { m } from "../i18n/messages";
 import { chooseRecordingMicrophone } from "../speech/browserMicrophones";
 import workletUrl from "../speech/pcmWorklet.ts?worker&url";
+import { NEUTRAL_VOICE_TONE, smoothVoiceTone, zeroCrossingTone } from "./voiceTone";
 
 const DEFAULT_OUTPUT_RATE = 16_000;
+/** The capture worklet hands over 16 kHz mono chunks. */
+const MIC_RATE = 16_000;
 /** A small cushion before the first chunk, so a late second chunk does not click. */
 const START_CUSHION_SECONDS = 0.06;
 
@@ -18,18 +21,27 @@ export interface CallDeskAudio {
   readonly setSpeakerMuted: (muted: boolean) => void;
   readonly isPlaying: () => boolean;
   readonly outputLevel: () => number;
+  /** 0 deep … 1 bright: the tone of what the desk is saying, read with `outputLevel`. */
+  readonly outputTone: () => number;
   readonly close: () => void;
 }
 
 export interface CallDeskAudioInput {
   readonly onChunk: (pcm16k: Float32Array) => void;
   readonly onMicLevel: (level: number) => void;
+  /** Raw tone reading (0 deep … 1 bright) per mic chunk, or -1 when the chunk is too quiet. */
+  readonly onMicTone?: (reading: number) => void;
   readonly onMicLost: () => void;
 }
 
 type SpeakerContext = Pick<
   AudioContext,
-  "currentTime" | "destination" | "createAnalyser" | "createBuffer" | "createBufferSource"
+  | "currentTime"
+  | "destination"
+  | "sampleRate"
+  | "createAnalyser"
+  | "createBuffer"
+  | "createBufferSource"
 >;
 
 export class CallDeskSpeaker {
@@ -41,6 +53,7 @@ export class CallDeskSpeaker {
   /** When queued audio runs out, in context time. Advances while muted so turn timing holds. */
   private queuedUntil = 0;
   private muted = false;
+  private lastTone = NEUTRAL_VOICE_TONE;
 
   constructor(context: SpeakerContext) {
     this.context = context;
@@ -84,11 +97,19 @@ export class CallDeskSpeaker {
     return this.queuedUntil > this.context.currentTime;
   }
 
+  /** Loudness of what is playing now; also refreshes `tone()` from the same samples. */
   level(): number {
     this.analyser.getFloatTimeDomainData(this.wave);
     let energy = 0;
     for (const sample of this.wave) energy += sample * sample;
+    const reading = zeroCrossingTone(this.wave, this.context.sampleRate || 48_000);
+    this.lastTone = smoothVoiceTone(this.lastTone, reading);
     return Math.min(1, Math.sqrt(energy / this.wave.length) * 4);
+  }
+
+  /** 0 deep … 1 bright, as of the last `level()` read. */
+  tone(): number {
+    return this.lastTone;
   }
 
   private silence(): void {
@@ -178,7 +199,10 @@ export async function openCallDeskAudio(input: CallDeskAudioInput): Promise<Call
   node.port.onmessage = ({ data }: MessageEvent<Float32Array | number | "stopped">) => {
     if (closed || data === "stopped") return;
     if (typeof data === "number") input.onMicLevel(data);
-    else input.onChunk(data);
+    else {
+      input.onMicTone?.(zeroCrossingTone(data, MIC_RATE));
+      input.onChunk(data);
+    }
   };
   for (const track of stream.getAudioTracks()) {
     track.addEventListener(
@@ -209,6 +233,7 @@ export async function openCallDeskAudio(input: CallDeskAudioInput): Promise<Call
     setSpeakerMuted: (muted) => speaker.setMuted(muted),
     isPlaying: () => speaker.isPlaying(),
     outputLevel: () => speaker.level(),
+    outputTone: () => speaker.tone(),
     close: () => {
       speaker.flush();
       close();

@@ -74,6 +74,8 @@ export interface VoiceModeState {
   readonly pttActive: boolean;
   readonly micPhase: VoiceMicPhase;
   readonly micLevel: number;
+  /** 0 deep/warm … 1 bright/crisp: the tone of the user's voice, for the orb's bars. */
+  readonly micTone: number;
   readonly micError: string | null;
   readonly liveTranscript: string;
   readonly liveTranscriptTentative: string;
@@ -81,6 +83,8 @@ export interface VoiceModeState {
   readonly speakingKind: VoiceSpeakingKind | null;
   readonly speakingCaption: string | null;
   readonly speakingLevel: number;
+  /** 0 deep/warm … 1 bright/crisp: the tone of the narration playing now, for the orb's wave. */
+  readonly speakingTone: number;
   readonly queuedSpeechCount: number;
   readonly effectiveTtsLabel: string | null;
   readonly dockCollapsed: boolean;
@@ -116,7 +120,12 @@ export interface VoiceModeState {
     patch: Partial<
       Pick<
         VoiceModeState,
-        "micPhase" | "micLevel" | "micError" | "liveTranscript" | "liveTranscriptTentative"
+        | "micPhase"
+        | "micLevel"
+        | "micTone"
+        | "micError"
+        | "liveTranscript"
+        | "liveTranscriptTentative"
       >
     >,
   ) => void;
@@ -128,6 +137,7 @@ export interface VoiceModeState {
         | "speakingKind"
         | "speakingCaption"
         | "speakingLevel"
+        | "speakingTone"
         | "queuedSpeechCount"
         | "effectiveTtsLabel"
       >
@@ -280,6 +290,7 @@ function createInitialRuntimeState() {
     pttActive: false,
     micPhase: "idle" as VoiceMicPhase,
     micLevel: 0,
+    micTone: 0.5,
     micError: null as string | null,
     liveTranscript: "",
     liveTranscriptTentative: "",
@@ -287,6 +298,7 @@ function createInitialRuntimeState() {
     speakingKind: null as VoiceSpeakingKind | null,
     speakingCaption: null as string | null,
     speakingLevel: 0,
+    speakingTone: 0.5,
     queuedSpeechCount: 0,
     effectiveTtsLabel: null as string | null,
     dockCollapsed: false,

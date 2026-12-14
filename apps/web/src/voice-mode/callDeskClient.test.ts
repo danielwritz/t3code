@@ -104,6 +104,7 @@ function setup(options: { readonly offline?: boolean } = {}) {
         setSpeakerMuted: () => {},
         isPlaying: () => audio.playing,
         outputLevel: () => 0.5,
+        outputTone: () => 0.8,
         close: () => {
           audio.closed = true;
         },

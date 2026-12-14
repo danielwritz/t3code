@@ -184,14 +184,27 @@ describe("Voice Mode UI indicators & mute controls", () => {
       expect(shown("user-speaking", "bars")).toBe(1);
       // Pause: the same 13 bars shrunk to dots.
       expect(Math.max(...bars("user-pause"))).toBeLessThan(0.3);
-      // Speaking: a continuous sine, clearly taller than a whisper; idle stays a flat line.
+      // Speaking: a continuous wave, clearly taller than a whisper; idle stays a hand-drawn line
+      // that only wobbles by a pencil's width.
       expect(wavePeak("speaking")).toBeGreaterThan(6);
       expect(shown("speaking", "wave")).toBe(1);
       expect(wavePeak("whisper")).toBeGreaterThan(1.2);
       expect(wavePeak("whisper")).toBeLessThan(wavePeak("speaking") / 1.8);
-      expect(wavePeak("idle")).toBeLessThan(0.05);
-      expect(wavePeak("working")).toBeLessThan(0.05);
+      expect(wavePeak("idle")).toBeLessThan(2.5);
+      expect(wavePeak("working")).toBeLessThan(2.5);
     });
+
+    // Even a resting line boils: its hand-drawn path changes as the 8 fps frames step.
+    const idleWave = orb("idle").querySelector("[data-orb-path=wave]")!;
+    const firstIdle = idleWave.getAttribute("d");
+    await vi.waitFor(() => expect(idleWave.getAttribute("d")).not.toBe(firstIdle), {
+      timeout: 1_000,
+    });
+
+    // Each palette draws its own shape: the speaking orb is a circle, the violet ones diamonds.
+    expect(orb("speaking").dataset.voiceOrbShape).toBe("circle");
+    expect(orb("idle").dataset.voiceOrbShape).toBe("diamond");
+    expect(orb("idle").querySelector("[data-orb-part=disc]")!.tagName.toLowerCase()).toBe("path");
 
     // Speaking deepens the fill; listening keeps the soft pastel.
     await vi.waitFor(() => {
@@ -420,6 +433,7 @@ function fakeCallDesk() {
       setSpeakerMuted: () => {},
       isPlaying: () => speaker.playing,
       outputLevel: () => speaker.level,
+      outputTone: () => 0.5,
       close: () => {},
     }),
   });

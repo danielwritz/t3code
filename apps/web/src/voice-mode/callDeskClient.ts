@@ -9,6 +9,7 @@ import { m } from "../i18n/messages";
 import { randomUUID } from "../lib/utils";
 import { openCallDeskAudio, type CallDeskAudio, type CallDeskAudioInput } from "./callDeskAudio";
 import { useVoiceModeStore } from "./voiceModeStore";
+import { NEUTRAL_VOICE_TONE, createVoiceToneTracker, quantizeVoiceTone } from "./voiceTone";
 
 export type CallDeskPhase = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "error";
 export type CallDeskServerStatus = "unknown" | "online" | "offline";
@@ -37,6 +38,10 @@ export interface CallDeskState {
   readonly announceFinished: boolean;
   readonly micLevel: number;
   readonly speakerLevel: number;
+  /** 0 deep … 1 bright: the caller's voice tone, for the orb's bars. */
+  readonly micTone: number;
+  /** 0 deep … 1 bright: the desk's voice tone, for the orb's wave. */
+  readonly speakerTone: number;
   readonly startedAt: number | null;
   readonly creditsRemaining: number | null;
   readonly creditsLimit: number | null;
@@ -149,6 +154,8 @@ function initialState(): CallDeskState {
     announceFinished: readAnnounceFinished(),
     micLevel: 0,
     speakerLevel: 0,
+    micTone: NEUTRAL_VOICE_TONE,
+    speakerTone: NEUTRAL_VOICE_TONE,
     startedAt: null,
     creditsRemaining: null,
     creditsLimit: null,
@@ -400,6 +407,7 @@ export async function startCall(): Promise<void> {
   };
   call = current;
   patch({ callPhase: "connecting", error: null });
+  const micTone = createVoiceToneTracker((tone) => patch({ micTone: tone }));
 
   const [audio, session] = await Promise.allSettled([
     drivers.openAudio({
@@ -411,6 +419,10 @@ export async function startCall(): Promise<void> {
       onMicLevel: (level) => {
         if (call !== current || useCallDeskStore.getState().micMuted) return;
         patch({ micLevel: Math.round(level * 50) / 50 });
+      },
+      onMicTone: (reading) => {
+        if (call !== current || useCallDeskStore.getState().micMuted) return;
+        micTone.push(reading);
       },
       onMicLost: () => {
         if (call !== current) return;
@@ -496,6 +508,8 @@ function endCall(failure: string | null): void {
     speakerMuted: false,
     micLevel: 0,
     speakerLevel: 0,
+    micTone: NEUTRAL_VOICE_TONE,
+    speakerTone: NEUTRAL_VOICE_TONE,
   });
 }
 
@@ -791,7 +805,12 @@ function tick(current: ActiveCall): void {
   const playing = current.audio?.isPlaying() ?? false;
   if (playing) current.deskHeardAt = Date.now();
   deliverAlerts(current);
-  patch({ speakerLevel: playing ? Math.round((current.audio?.outputLevel() ?? 0) * 50) / 50 : 0 });
+  const speakerLevel = playing ? Math.round((current.audio?.outputLevel() ?? 0) * 50) / 50 : 0;
+  // `outputTone` is refreshed by the `outputLevel` read just above.
+  const speakerTone = playing
+    ? quantizeVoiceTone(current.audio?.outputTone() ?? NEUTRAL_VOICE_TONE)
+    : useCallDeskStore.getState().speakerTone;
+  patch({ speakerLevel, speakerTone });
   syncPhase(current);
 }
 
