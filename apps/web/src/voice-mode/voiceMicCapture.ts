@@ -1,0 +1,376 @@
+// Fork-only: continuous hands-free VAD + Push-to-Talk 16 kHz PCM capture for Voice Mode.
+// Reuses T3's `pcmWorklet.ts` (16 kHz mono resampler + level meter) and microphone priority order.
+import { msg } from "gt-react";
+
+import { m } from "../i18n/messages";
+import { chooseRecordingMicrophone } from "../speech/browserMicrophones";
+import workletUrl from "../speech/pcmWorklet.ts?worker&url";
+import { requestMicrophone } from "../speech/requestMicrophone";
+import type { VoiceCaptureMode, VoiceVadSensitivity } from "./voiceModeStore";
+
+const SAMPLE_RATE = 16_000;
+/** Keep 400 ms of rolling pre-speech PCM so the first syllable is never clipped when VAD opens. */
+const PRE_ROLL_CHUNKS = 4;
+const MIN_UTTERANCE_SAMPLES = Math.round(SAMPLE_RATE * 0.28);
+const MAX_UTTERANCE_SAMPLES = SAMPLE_RATE * 90;
+
+export interface CapturedVoiceUtterance {
+  readonly pcm16k: Float32Array<ArrayBuffer>;
+  readonly sampleRate: number;
+  readonly durationMs: number;
+}
+
+export interface VadThresholds {
+  readonly speechStart: number;
+  readonly speechContinue: number;
+  readonly bargeInStart: number;
+}
+
+export function vadThresholdsFor(sensitivity: VoiceVadSensitivity): VadThresholds {
+  switch (sensitivity) {
+    case "high":
+      return { speechStart: 0.045, speechContinue: 0.025, bargeInStart: 0.14 };
+    case "low":
+      return { speechStart: 0.12, speechContinue: 0.065, bargeInStart: 0.24 };
+    case "normal":
+    default:
+      return { speechStart: 0.075, speechContinue: 0.04, bargeInStart: 0.18 };
+  }
+}
+
+export function concatFloat32Chunks(
+  chunks: ReadonlyArray<Float32Array>,
+): Float32Array<ArrayBuffer> {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const out = new Float32Array(new ArrayBuffer(total * 4));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+export function chunkRmsLevel(chunk: Float32Array): number {
+  if (chunk.length === 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < chunk.length; i++) {
+    const sample = chunk[i]!;
+    sumSq += sample * sample;
+  }
+  return Math.min(1, Math.sqrt(sumSq / chunk.length) * 4);
+}
+
+/**
+ * Pure VAD state machine (tested directly in unit tests).
+ * Takes 100 ms 16 kHz PCM chunks and returns completed utterances + barge-in events.
+ */
+export class VoiceActivityDetector {
+  private preRoll: Float32Array[] = [];
+  private speechChunks: Float32Array[] = [];
+  private speechSamples = 0;
+  private inSpeech = false;
+  private silenceMs = 0;
+  private bargeInFrames = 0;
+  private noiseFloor = 0.015;
+
+  reset(): void {
+    this.preRoll = [];
+    this.speechChunks = [];
+    this.speechSamples = 0;
+    this.inSpeech = false;
+    this.silenceMs = 0;
+    this.bargeInFrames = 0;
+  }
+
+  get isSpeaking(): boolean {
+    return this.inSpeech;
+  }
+
+  pushChunk(input: {
+    readonly chunk: Float32Array;
+    readonly sensitivity: VoiceVadSensitivity;
+    readonly silenceLimitMs: number;
+    readonly agentSpeaking: boolean;
+    readonly bargeInEnabled: boolean;
+  }): {
+    readonly level: number;
+    readonly speechStarted: boolean;
+    readonly bargeInTriggered: boolean;
+    readonly utterance: CapturedVoiceUtterance | null;
+  } {
+    const level = chunkRmsLevel(input.chunk);
+    const chunkMs = (input.chunk.length / SAMPLE_RATE) * 1000;
+    const thresholds = vadThresholdsFor(input.sensitivity);
+
+    if (!this.inSpeech) {
+      // Gently track room noise floor while idle.
+      if (level < thresholds.speechStart) {
+        this.noiseFloor = this.noiseFloor * 0.94 + level * 0.06;
+      }
+      const adaptiveStart = Math.max(thresholds.speechStart, this.noiseFloor * 2.4);
+
+      if (input.agentSpeaking) {
+        if (!input.bargeInEnabled) {
+          this.bargeInFrames = 0;
+          return { level, speechStarted: false, bargeInTriggered: false, utterance: null };
+        }
+        const bargeThreshold = Math.max(thresholds.bargeInStart, this.noiseFloor * 3.0);
+        if (level >= bargeThreshold) {
+          this.bargeInFrames++;
+          this.preRoll.push(input.chunk);
+          if (this.preRoll.length > PRE_ROLL_CHUNKS) this.preRoll.shift();
+          // Require ~200 ms sustained loud voice over playback to avoid speaker echo triggers.
+          if (this.bargeInFrames >= 2) {
+            this.inSpeech = true;
+            this.silenceMs = 0;
+            this.speechChunks = [...this.preRoll];
+            this.speechSamples = this.speechChunks.reduce((n, c) => n + c.length, 0);
+            this.preRoll = [];
+            this.bargeInFrames = 0;
+            return { level, speechStarted: true, bargeInTriggered: true, utterance: null };
+          }
+        } else {
+          this.bargeInFrames = 0;
+        }
+        return { level, speechStarted: false, bargeInTriggered: false, utterance: null };
+      }
+
+      this.preRoll.push(input.chunk);
+      if (this.preRoll.length > PRE_ROLL_CHUNKS) this.preRoll.shift();
+
+      if (level >= adaptiveStart) {
+        this.inSpeech = true;
+        this.silenceMs = 0;
+        this.speechChunks = [...this.preRoll];
+        this.speechSamples = this.speechChunks.reduce((n, c) => n + c.length, 0);
+        this.preRoll = [];
+        return { level, speechStarted: true, bargeInTriggered: false, utterance: null };
+      }
+      return { level, speechStarted: false, bargeInTriggered: false, utterance: null };
+    }
+
+    // Currently capturing speech.
+    this.speechChunks.push(input.chunk);
+    this.speechSamples += input.chunk.length;
+
+    const adaptiveContinue = Math.max(thresholds.speechContinue, this.noiseFloor * 1.6);
+    if (level >= adaptiveContinue) {
+      this.silenceMs = 0;
+    } else {
+      this.silenceMs += chunkMs;
+    }
+
+    if (this.silenceMs >= input.silenceLimitMs || this.speechSamples >= MAX_UTTERANCE_SAMPLES) {
+      const utterance = this.flush();
+      return { level, speechStarted: false, bargeInTriggered: false, utterance };
+    }
+
+    return { level, speechStarted: false, bargeInTriggered: false, utterance: null };
+  }
+
+  flush(): CapturedVoiceUtterance | null {
+    if (!this.inSpeech && this.speechChunks.length === 0) return null;
+    const chunks = this.speechChunks;
+    const samples = this.speechSamples;
+    this.inSpeech = false;
+    this.silenceMs = 0;
+    this.speechChunks = [];
+    this.speechSamples = 0;
+    this.bargeInFrames = 0;
+    if (samples < MIN_UTTERANCE_SAMPLES) return null;
+    const pcm16k = concatFloat32Chunks(chunks);
+    return {
+      pcm16k,
+      sampleRate: SAMPLE_RATE,
+      durationMs: Math.round((pcm16k.length / SAMPLE_RATE) * 1000),
+    };
+  }
+}
+
+export interface VoiceMicCaptureConfig {
+  readonly getCaptureMode: () => VoiceCaptureMode;
+  readonly isPttPressed: () => boolean;
+  readonly getSensitivity: () => VoiceVadSensitivity;
+  readonly getSilenceMs: () => number;
+  readonly isAgentSpeaking: () => boolean;
+  readonly isBargeInEnabled: () => boolean;
+  readonly onLevel: (level: number) => void;
+  readonly onSpeechStart: (bargeIn: boolean) => void;
+  readonly onUtterance: (utterance: CapturedVoiceUtterance) => void;
+  readonly onError: (message: string) => void;
+  readonly onReady: () => void;
+}
+
+/**
+ * Owns a single open microphone stream while Voice Mode is active and unmuted.
+ * Supports both hands-free VAD and instant-start Push-to-Talk.
+ */
+export class VoiceMicCapture {
+  private readonly config: VoiceMicCaptureConfig;
+  private readonly vad = new VoiceActivityDetector();
+  private pttChunks: Float32Array[] = [];
+  private wasPttPressed = false;
+  private stream: MediaStream | undefined;
+  private audioContext: AudioContext | undefined;
+  private worklet: AudioWorkletNode | undefined;
+  private abort: AbortController | undefined;
+  private running = false;
+
+  constructor(config: VoiceMicCaptureConfig) {
+    this.config = config;
+  }
+
+  isRunning(): boolean {
+    return this.running;
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    const abort = new AbortController();
+    this.abort = abort;
+    this.vad.reset();
+    this.pttChunks = [];
+    this.wasPttPressed = false;
+
+    try {
+      const micId = await chooseRecordingMicrophone();
+      if (abort.signal.aborted) return;
+      const media = await requestMicrophone(micId, abort.signal);
+      if (abort.signal.aborted) {
+        media.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      this.stream = media;
+
+      const context = new AudioContext();
+      this.audioContext = context;
+      await context.audioWorklet.addModule(workletUrl);
+      if (abort.signal.aborted) {
+        this.stop();
+        return;
+      }
+      const node = new AudioWorkletNode(context, "t3-pcm-capture", { channelCount: 1 });
+      this.worklet = node;
+
+      node.port.onmessage = ({ data }: MessageEvent<Float32Array | number | "stopped">) => {
+        if (abort.signal.aborted || !this.running) return;
+        if (data === "stopped") return;
+        if (typeof data === "number") {
+          this.config.onLevel(data);
+          return;
+        }
+        this.handlePcmChunk(data);
+      };
+
+      node.onprocessorerror = () => {
+        this.config.onError(m(msg("Microphone audio processor failed.")));
+      };
+
+      for (const track of media.getTracks()) {
+        track.addEventListener(
+          "ended",
+          () => {
+            if (this.running) {
+              this.config.onError(m(msg("Microphone disconnected.")));
+              this.stop();
+            }
+          },
+          { once: true },
+        );
+      }
+
+      context.createMediaStreamSource(media).connect(node);
+      node.connect(context.destination);
+      await context.resume();
+      if (abort.signal.aborted) {
+        this.stop();
+        return;
+      }
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
+      node.port.postMessage("start");
+      this.config.onReady();
+    } catch (error) {
+      if (!abort.signal.aborted) {
+        const message =
+          error instanceof Error ? error.message : "Could not open microphone for Voice Mode.";
+        this.config.onError(message);
+      }
+      this.stop();
+    }
+  }
+
+  /** Flushes any in-progress PTT capture when the user releases the push-to-talk control. */
+  flushPushToTalk(): void {
+    if (this.pttChunks.length === 0) {
+      this.wasPttPressed = false;
+      return;
+    }
+    const pcm16k = concatFloat32Chunks(this.pttChunks);
+    this.pttChunks = [];
+    this.wasPttPressed = false;
+    if (pcm16k.length < MIN_UTTERANCE_SAMPLES) return;
+    this.config.onUtterance({
+      pcm16k,
+      sampleRate: SAMPLE_RATE,
+      durationMs: Math.round((pcm16k.length / SAMPLE_RATE) * 1000),
+    });
+  }
+
+  stop(): void {
+    this.running = false;
+    this.abort?.abort();
+    this.abort = undefined;
+    try {
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
+      this.worklet?.port.postMessage("stop");
+    } catch {
+      // Already closed.
+    }
+    this.worklet?.disconnect();
+    this.worklet?.port.close();
+    this.worklet = undefined;
+    this.stream?.getTracks().forEach((track) => track.stop());
+    this.stream = undefined;
+    void this.audioContext?.close().catch(() => {});
+    this.audioContext = undefined;
+    this.vad.reset();
+    this.pttChunks = [];
+    this.wasPttPressed = false;
+    this.config.onLevel(0);
+  }
+
+  private handlePcmChunk(chunk: Float32Array): void {
+    const mode = this.config.getCaptureMode();
+    if (mode === "push-to-talk") {
+      const pressed = this.config.isPttPressed();
+      if (pressed) {
+        if (!this.wasPttPressed) {
+          this.wasPttPressed = true;
+          this.pttChunks = [];
+          this.config.onSpeechStart(this.config.isAgentSpeaking());
+        }
+        this.pttChunks.push(chunk);
+      } else if (this.wasPttPressed) {
+        this.flushPushToTalk();
+      }
+      return;
+    }
+
+    // Hands-free VAD mode.
+    const step = this.vad.pushChunk({
+      chunk,
+      sensitivity: this.config.getSensitivity(),
+      silenceLimitMs: this.config.getSilenceMs(),
+      agentSpeaking: this.config.isAgentSpeaking(),
+      bargeInEnabled: this.config.isBargeInEnabled(),
+    });
+    if (step.speechStarted) {
+      this.config.onSpeechStart(step.bargeInTriggered);
+    }
+    if (step.utterance) {
+      this.config.onUtterance(step.utterance);
+    }
+  }
+}
