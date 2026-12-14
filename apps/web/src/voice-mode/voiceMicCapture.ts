@@ -73,6 +73,7 @@ export class VoiceActivityDetector {
   private silenceMs = 0;
   private bargeInFrames = 0;
   private noiseFloor = 0.015;
+  private idleFrames = 0;
 
   reset(): void {
     this.preRoll = [];
@@ -81,6 +82,7 @@ export class VoiceActivityDetector {
     this.inSpeech = false;
     this.silenceMs = 0;
     this.bargeInFrames = 0;
+    this.idleFrames = 0;
   }
 
   get isSpeaking(): boolean {
@@ -97,6 +99,9 @@ export class VoiceActivityDetector {
     readonly level: number;
     readonly speechStarted: boolean;
     readonly bargeInTriggered: boolean;
+    readonly speechActive: boolean;
+    readonly speechCanceled: boolean;
+    readonly initialChunks: ReadonlyArray<Float32Array> | null;
     readonly utterance: CapturedVoiceUtterance | null;
   } {
     const level = chunkRmsLevel(input.chunk);
@@ -104,16 +109,26 @@ export class VoiceActivityDetector {
     const thresholds = vadThresholdsFor(input.sensitivity);
 
     if (!this.inSpeech) {
-      // Gently track room noise floor while idle.
+      // Calibrate room noise floor quickly over the first ~800 ms, then drift smoothly.
       if (level < thresholds.speechStart) {
-        this.noiseFloor = this.noiseFloor * 0.94 + level * 0.06;
+        const alpha = this.idleFrames < 8 ? 0.35 : 0.06;
+        this.noiseFloor = Math.min(0.18, this.noiseFloor * (1 - alpha) + level * alpha);
+        this.idleFrames++;
       }
       const adaptiveStart = Math.max(thresholds.speechStart, this.noiseFloor * 2.4);
 
       if (input.agentSpeaking) {
         if (!input.bargeInEnabled) {
           this.bargeInFrames = 0;
-          return { level, speechStarted: false, bargeInTriggered: false, utterance: null };
+          return {
+            level,
+            speechStarted: false,
+            bargeInTriggered: false,
+            speechActive: false,
+            speechCanceled: false,
+            initialChunks: null,
+            utterance: null,
+          };
         }
         const bargeThreshold = Math.max(thresholds.bargeInStart, this.noiseFloor * 3.0);
         if (level >= bargeThreshold) {
@@ -128,12 +143,28 @@ export class VoiceActivityDetector {
             this.speechSamples = this.speechChunks.reduce((n, c) => n + c.length, 0);
             this.preRoll = [];
             this.bargeInFrames = 0;
-            return { level, speechStarted: true, bargeInTriggered: true, utterance: null };
+            return {
+              level,
+              speechStarted: true,
+              bargeInTriggered: true,
+              speechActive: true,
+              speechCanceled: false,
+              initialChunks: [...this.speechChunks],
+              utterance: null,
+            };
           }
         } else {
           this.bargeInFrames = 0;
         }
-        return { level, speechStarted: false, bargeInTriggered: false, utterance: null };
+        return {
+          level,
+          speechStarted: false,
+          bargeInTriggered: false,
+          speechActive: false,
+          speechCanceled: false,
+          initialChunks: null,
+          utterance: null,
+        };
       }
 
       this.preRoll.push(input.chunk);
@@ -145,16 +176,32 @@ export class VoiceActivityDetector {
         this.speechChunks = [...this.preRoll];
         this.speechSamples = this.speechChunks.reduce((n, c) => n + c.length, 0);
         this.preRoll = [];
-        return { level, speechStarted: true, bargeInTriggered: false, utterance: null };
+        return {
+          level,
+          speechStarted: true,
+          bargeInTriggered: false,
+          speechActive: true,
+          speechCanceled: false,
+          initialChunks: [...this.speechChunks],
+          utterance: null,
+        };
       }
-      return { level, speechStarted: false, bargeInTriggered: false, utterance: null };
+      return {
+        level,
+        speechStarted: false,
+        bargeInTriggered: false,
+        speechActive: false,
+        speechCanceled: false,
+        initialChunks: null,
+        utterance: null,
+      };
     }
 
     // Currently capturing speech.
     this.speechChunks.push(input.chunk);
     this.speechSamples += input.chunk.length;
 
-    const adaptiveContinue = Math.max(thresholds.speechContinue, this.noiseFloor * 1.6);
+    const adaptiveContinue = Math.max(thresholds.speechContinue, this.noiseFloor * 1.8);
     if (level >= adaptiveContinue) {
       this.silenceMs = 0;
     } else {
@@ -163,10 +210,26 @@ export class VoiceActivityDetector {
 
     if (this.silenceMs >= input.silenceLimitMs || this.speechSamples >= MAX_UTTERANCE_SAMPLES) {
       const utterance = this.flush();
-      return { level, speechStarted: false, bargeInTriggered: false, utterance };
+      return {
+        level,
+        speechStarted: false,
+        bargeInTriggered: false,
+        speechActive: false,
+        speechCanceled: utterance === null,
+        initialChunks: null,
+        utterance,
+      };
     }
 
-    return { level, speechStarted: false, bargeInTriggered: false, utterance: null };
+    return {
+      level,
+      speechStarted: false,
+      bargeInTriggered: false,
+      speechActive: true,
+      speechCanceled: false,
+      initialChunks: null,
+      utterance: null,
+    };
   }
 
   flush(): CapturedVoiceUtterance | null {
@@ -196,7 +259,9 @@ export interface VoiceMicCaptureConfig {
   readonly isAgentSpeaking: () => boolean;
   readonly isBargeInEnabled: () => boolean;
   readonly onLevel: (level: number) => void;
-  readonly onSpeechStart: (bargeIn: boolean) => void;
+  readonly onSpeechStart: (bargeIn: boolean, initialChunks?: ReadonlyArray<Float32Array>) => void;
+  readonly onSpeechChunk?: (chunk: Float32Array) => void;
+  readonly onSpeechCancel?: () => void;
   readonly onUtterance: (utterance: CapturedVoiceUtterance) => void;
   readonly onError: (message: string) => void;
   readonly onReady: () => void;
@@ -304,13 +369,19 @@ export class VoiceMicCapture {
   /** Flushes any in-progress PTT capture when the user releases the push-to-talk control. */
   flushPushToTalk(): void {
     if (this.pttChunks.length === 0) {
-      this.wasPttPressed = false;
+      if (this.wasPttPressed) {
+        this.wasPttPressed = false;
+        this.config.onSpeechCancel?.();
+      }
       return;
     }
     const pcm16k = concatFloat32Chunks(this.pttChunks);
     this.pttChunks = [];
     this.wasPttPressed = false;
-    if (pcm16k.length < MIN_UTTERANCE_SAMPLES) return;
+    if (pcm16k.length < MIN_UTTERANCE_SAMPLES) {
+      this.config.onSpeechCancel?.();
+      return;
+    }
     this.config.onUtterance({
       pcm16k,
       sampleRate: SAMPLE_RATE,
@@ -319,6 +390,7 @@ export class VoiceMicCapture {
   }
 
   stop(): void {
+    const hadOpenCapture = this.vad.isSpeaking || this.wasPttPressed;
     this.running = false;
     this.abort?.abort();
     this.abort = undefined;
@@ -338,6 +410,9 @@ export class VoiceMicCapture {
     this.vad.reset();
     this.pttChunks = [];
     this.wasPttPressed = false;
+    if (hadOpenCapture) {
+      this.config.onSpeechCancel?.();
+    }
     this.config.onLevel(0);
   }
 
@@ -348,10 +423,12 @@ export class VoiceMicCapture {
       if (pressed) {
         if (!this.wasPttPressed) {
           this.wasPttPressed = true;
-          this.pttChunks = [];
-          this.config.onSpeechStart(this.config.isAgentSpeaking());
+          this.pttChunks = [chunk];
+          this.config.onSpeechStart(this.config.isAgentSpeaking(), [chunk]);
+          return;
         }
         this.pttChunks.push(chunk);
+        this.config.onSpeechChunk?.(chunk);
       } else if (this.wasPttPressed) {
         this.flushPushToTalk();
       }
@@ -367,7 +444,12 @@ export class VoiceMicCapture {
       bargeInEnabled: this.config.isBargeInEnabled(),
     });
     if (step.speechStarted) {
-      this.config.onSpeechStart(step.bargeInTriggered);
+      this.config.onSpeechStart(step.bargeInTriggered, step.initialChunks ?? [chunk]);
+    } else if (step.speechActive || step.utterance) {
+      this.config.onSpeechChunk?.(chunk);
+    }
+    if (step.speechCanceled) {
+      this.config.onSpeechCancel?.();
     }
     if (step.utterance) {
       this.config.onUtterance(step.utterance);

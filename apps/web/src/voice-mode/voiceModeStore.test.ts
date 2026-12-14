@@ -66,6 +66,6 @@ describe("useVoiceModeStore", () => {
   it("clamps speed and silenceMs settings safely", () => {
     useVoiceModeStore.getState().updateSettings({ ttsSpeed: 5, silenceMs: 50 });
     expect(useVoiceModeStore.getState().settings.ttsSpeed).toBe(1.5);
-    expect(useVoiceModeStore.getState().settings.silenceMs).toBe(450);
+    expect(useVoiceModeStore.getState().settings.silenceMs).toBe(400);
   });
 });

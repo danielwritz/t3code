@@ -391,4 +391,77 @@ describe("VoiceModeRuntime regressions", () => {
       expect.objectContaining({ text: "Got it, switching gears right away." }),
     );
   });
+
+  it("prewarms local speech on join, streams live partial transcripts while speaking, and cancels on short-click abort", async () => {
+    using harness = createTestHarness();
+    const prewarmSpy = vi.fn();
+    const feedSpy = vi.fn();
+    const cancelSpy = vi.fn();
+    let partialCallback:
+      | ((text: { readonly committed: string; readonly tentative: string }) => void)
+      | null = null;
+    const fakeHandle = {
+      feed: (pcm: Float32Array) => feedSpy(pcm[0]),
+      finish: async () => ({ text: "deploy the fix", routeLabel: "Live Local STT" }),
+      cancel: () => cancelSpy(),
+      closed: Promise.resolve(),
+    };
+
+    const streamingDrivers: Partial<VoiceRuntimeDrivers> = {
+      ...harness.drivers,
+      readConnection: () => ({ httpBaseUrl: "http://127.0.0.1:3773" }) as never,
+      prewarmSpeech: prewarmSpy,
+      createLiveSpeechStream: (input) => {
+        partialCallback = input.onPartial;
+        return fakeHandle;
+      },
+    };
+
+    harness.dispatchSpy.mockImplementation(
+      async (
+        _utterance: unknown,
+        context: { readonly liveStream?: { readonly finish: () => Promise<unknown> } },
+      ) => {
+        expect(context.liveStream).toBe(fakeHandle);
+        return { route: "local-stt", transcript: "deploy the fix", routeLabel: "Live Local STT" };
+      },
+    );
+
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using _screen = await render(<VoiceModeRuntime drivers={streamingDrivers} />);
+
+    // Prewarm runs immediately on join so the local GPU model is loaded before first speech.
+    expect(prewarmSpy).toHaveBeenCalledTimes(1);
+
+    // Speech starts with pre-roll chunks -> live stream opens and receives pre-roll + live chunks.
+    const preRoll = new Float32Array([7]);
+    const liveChunk = new Float32Array([8]);
+    await act(async () => {
+      harness.getMicConfig()!.onSpeechStart(false, [preRoll]);
+      harness.getMicConfig()!.onSpeechChunk?.(liveChunk);
+      partialCallback?.({ committed: "deploy", tentative: "the" });
+    });
+    expect(feedSpy).toHaveBeenNthCalledWith(1, 7);
+    expect(feedSpy).toHaveBeenNthCalledWith(2, 8);
+    expect(useVoiceModeStore.getState().liveTranscript).toBe("deploy");
+    expect(useVoiceModeStore.getState().liveTranscriptTentative).toBe("the");
+
+    // End of speech hands the live stream to dispatchUtterance.
+    await act(async () => {
+      harness.getMicConfig()!.onUtterance(makeUtterance(9));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(harness.dispatchSpy).toHaveBeenCalledTimes(1);
+    expect(useVoiceModeStore.getState().liveTranscript).toBe("deploy the fix");
+    expect(useVoiceModeStore.getState().liveTranscriptTentative).toBe("");
+
+    // Short false trigger cancels cleanly and closes the server stream without leaking.
+    await act(async () => {
+      harness.getMicConfig()!.onSpeechStart(false, [preRoll]);
+      harness.getMicConfig()!.onSpeechCancel?.();
+    });
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(useVoiceModeStore.getState().liveTranscript).toBe("");
+  });
 });
