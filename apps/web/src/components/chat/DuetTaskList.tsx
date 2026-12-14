@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { ChevronRightIcon, CircleCheckIcon, CloudIcon } from "lucide-react";
+import { ChevronRightIcon, CircleCheckIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
@@ -127,7 +127,7 @@ export function DuetTaskList({
               type="button"
               onClick={open}
               className={cn(
-                "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-start transition-colors outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+                "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-start transition-colors outline-none group-hover/task-row:bg-accent/60 group-has-[[data-task-actions]_:focus-visible]/task-row:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
                 done ? "py-1.5 text-muted-foreground" : "py-2",
               )}
             >
@@ -160,9 +160,11 @@ export function DuetTaskList({
     );
   return (
     <>
-      <h2 className="mt-6 flex h-7 items-center px-2 text-xs font-medium text-muted-foreground">
-        <T>Important</T>
-      </h2>
+      {(important.length > 0 || !searching) && (
+        <h2 className="mt-6 flex h-7 items-center px-2 text-xs font-medium text-muted-foreground">
+          <T>Important</T>
+        </h2>
+      )}
       {important.length > 0 ? (
         <ul className="flex flex-col gap-1">{important.map(renderRow)}</ul>
       ) : (
@@ -181,12 +183,12 @@ export function DuetTaskList({
               </p>
             ) : (
               <>
-                <CloudIcon aria-hidden className="size-6 text-muted-foreground/60" />
+                <CircleCheckIcon aria-hidden className="size-6 text-muted-foreground/60" />
                 <p className="mt-2 text-sm font-medium text-foreground">
                   <T>All quiet</T>
                 </p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  <T>Nothing pressing right now.</T>
+                  <T>Nothing needs you right now.</T>
                 </p>
               </>
             )}

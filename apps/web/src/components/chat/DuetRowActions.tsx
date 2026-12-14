@@ -3,9 +3,9 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { CheckIcon, SquareIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useThreadActions } from "~/hooks/useThreadActions";
+import { cn } from "~/lib/utils";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
@@ -15,10 +15,19 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import type { DuetTask } from "./duetTasksPanel.logic";
 
-export function DuetRowActions({ children }: { children: ReactNode }) {
+export function DuetRowActions({ children, dense }: { children: ReactNode; dense?: boolean }) {
   return (
-    <div className="pointer-events-none absolute end-1 top-1.5 flex items-center gap-2 rounded-e-md bg-background py-0.5 pe-0.5 ps-4 opacity-0 transition-opacity [mask-image:linear-gradient(to_right,transparent,black_1rem)] group-hover/task-row:pointer-events-auto group-hover/task-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
-      <span aria-hidden className="pointer-events-none absolute inset-0 bg-accent/60" />
+    <div
+      data-task-actions
+      className={cn(
+        "group/task-actions pointer-events-none absolute end-1 flex items-center gap-2 rounded-e-md bg-background py-0.5 pe-0.5 ps-4 opacity-0 transition-opacity [mask-image:linear-gradient(to_right,transparent,black_1rem)] group-hover/task-row:pointer-events-auto group-hover/task-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
+        dense ? "top-0.5" : "top-1",
+      )}
+    >
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-0 bg-accent/60 opacity-0 group-hover/task-row:opacity-100 group-has-[:focus-visible]/task-actions:opacity-100"
+      />
       {children}
     </div>
   );
@@ -61,7 +70,7 @@ export function useDuetRowAction(environmentId: EnvironmentId) {
     if (!(task.stop?.kind === "workflow" ? canStopWorkflow : canOperate)) return null;
     if (!task.stop && !task.canSettle && !task.canReopen) return null;
     return (
-      <DuetRowActions>
+      <DuetRowActions dense={task.state === "resolved"}>
         <Button
           variant={task.stop ? "ghost-destructive" : "ghost"}
           size="xs"
@@ -71,17 +80,11 @@ export function useDuetRowAction(environmentId: EnvironmentId) {
           {busy === task.key ? (
             <Spinner size="xs" />
           ) : task.stop ? (
-            <>
-              <SquareIcon className="size-3 fill-current" />
-              <T>Stop</T>
-            </>
+            <T>Stop</T>
           ) : task.canReopen ? (
             <T>Reopen</T>
           ) : (
-            <>
-              <CheckIcon />
-              <T>Settle</T>
-            </>
+            <T>Settle</T>
           )}
         </Button>
       </DuetRowActions>

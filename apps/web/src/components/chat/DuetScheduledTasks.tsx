@@ -73,11 +73,6 @@ export function DuetScheduledTasks({
   const tasks = all ? [...bound, ...matches.filter((task) => task.threadId !== threadId)] : bound;
   return (
     <>
-      <div className="mb-2 flex justify-end px-2 text-xs">
-        <InlineButton tone="muted" aria-pressed={all} onClick={() => setAll(!all)}>
-          {all ? gt`Show this thread only` : gt`Show all in this environment`}
-        </InlineButton>
-      </div>
       {error ? (
         <p role="alert" className="px-2 py-8 text-center text-xs text-muted-foreground">
           {error}
@@ -87,17 +82,21 @@ export function DuetScheduledTasks({
           <Spinner size="sm" />
           <T>Loading…</T>
         </div>
+      ) : tasks.length === 0 && query.trim() ? (
+        <p className="py-8 text-center text-xs text-muted-foreground">
+          <T>No tasks match</T>
+        </p>
       ) : tasks.length === 0 ? (
         <div className="flex flex-col items-center gap-2 py-12 text-sm font-medium">
           <CalendarClockIcon aria-hidden className="size-6 text-muted-foreground/60" />
-          {query.trim() ? gt`No tasks match` : gt`Nothing scheduled`}
+          <T>Nothing scheduled</T>
         </div>
       ) : (
         <ul className="flex flex-col gap-1">
           {tasks.map((task) => (
             <li
               key={task.id}
-              className="group/task-row relative flex items-start gap-2.5 rounded-lg px-2 py-2 hover:bg-accent/60"
+              className="group/task-row relative flex items-start gap-2.5 rounded-lg px-2 py-2 transition-colors hover:bg-accent/60 has-[:focus-visible]:bg-accent/60"
             >
               <span className="relative mt-0.5 shrink-0">
                 <ClockIcon
@@ -158,7 +157,10 @@ export function DuetScheduledTasks({
           ))}
         </ul>
       )}
-      <div className="mt-3 px-2 text-xs">
+      <div className="mt-3 flex flex-col items-start gap-1 px-2 text-xs">
+        <InlineButton tone="muted" aria-pressed={all} onClick={() => setAll(!all)}>
+          {all ? gt`Show this thread only` : gt`Show all in this environment`}
+        </InlineButton>
         <InlineButton
           tone="muted"
           onClick={() =>

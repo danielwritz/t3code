@@ -139,6 +139,7 @@ export function DuetTasksPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
                 size="icon-xs"
                 aria-label={gt`Search tasks`}
                 aria-pressed={query !== null}
+                data-pressed={query !== null ? "" : undefined}
                 onClick={() => setQuery(query === null ? "" : null)}
               >
                 <SearchIcon />

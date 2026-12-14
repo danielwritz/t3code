@@ -58,13 +58,9 @@ export function useDuetTasksMenu() {
 
 function TaskActivity({ threadRef }: { threadRef: ScopedThreadRef }) {
   const { important } = useDuetTasks(threadRef);
-  const waiting = important.some((task) => task.state === "needs_input");
-  if (!waiting && !important.some((task) => task.state === "working")) return null;
+  if (!important.some((task) => task.state === "needs_input")) return null;
   return (
-    <span
-      aria-hidden
-      className={`absolute -top-0.5 -right-0.5 size-1.5 rounded-full ${waiting ? "bg-warning" : "bg-info"}`}
-    />
+    <span aria-hidden className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-warning" />
   );
 }
 
