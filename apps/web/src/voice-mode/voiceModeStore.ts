@@ -152,7 +152,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   ttsVoice: "",
   ttsSpeed: 1.05,
   vadSensitivity: "normal",
-  silenceMs: 650,
+  silenceMs: 1_150,
   bargeInEnabled: true,
   proactiveAnnouncements: true,
   conciseVoiceHint: true,
@@ -166,8 +166,14 @@ function clampSpeed(value: unknown): number {
   return Math.max(0.7, Math.min(1.5, Math.round(num * 100) / 100));
 }
 
+/** The old default split mid-thought pauses into several clips; no preset picks it any more. */
+const LEGACY_DEFAULT_SILENCE_MS = 650;
+
 function clampSilenceMs(value: unknown): number {
-  const num = typeof value === "number" && Number.isFinite(value) ? value : 650;
+  const num =
+    typeof value === "number" && Number.isFinite(value) && value !== LEGACY_DEFAULT_SILENCE_MS
+      ? value
+      : DEFAULT_VOICE_MODE_SETTINGS.silenceMs;
   return Math.max(400, Math.min(2_500, Math.round(num)));
 }
 

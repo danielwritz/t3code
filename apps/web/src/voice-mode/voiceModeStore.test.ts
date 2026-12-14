@@ -1,7 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
-import { useVoiceModeStore } from "./voiceModeStore";
+import { DEFAULT_VOICE_MODE_SETTINGS, useVoiceModeStore } from "./voiceModeStore";
 
 const envId = "env-local" as EnvironmentId;
 const refA = scopeThreadRef(envId, "thread-a" as ThreadId);
@@ -67,5 +67,13 @@ describe("useVoiceModeStore", () => {
     useVoiceModeStore.getState().updateSettings({ ttsSpeed: 5, silenceMs: 50 });
     expect(useVoiceModeStore.getState().settings.ttsSpeed).toBe(1.5);
     expect(useVoiceModeStore.getState().settings.silenceMs).toBe(400);
+  });
+
+  it("waits 1.15s of silence by default and moves the old 0.65s default up", () => {
+    expect(DEFAULT_VOICE_MODE_SETTINGS.silenceMs).toBe(1_150);
+    useVoiceModeStore.getState().updateSettings({ silenceMs: 650 });
+    expect(useVoiceModeStore.getState().settings.silenceMs).toBe(1_150);
+    useVoiceModeStore.getState().updateSettings({ silenceMs: 700 });
+    expect(useVoiceModeStore.getState().settings.silenceMs).toBe(700);
   });
 });

@@ -1,22 +1,24 @@
-// Fork-only: the native Call Desk. A floating drawer for the live phone call and the Hub board.
-// While it is closed, a pill keeps a live call in sight.
+// Fork-only: the Call Desk card that rises from the Call Desk orb: the live phone call,
+// its transcript, a note box, and the Hub board.
 import { useGT } from "gt-react";
 import {
   CheckIcon,
   CopyIcon,
-  MinusIcon,
+  MicIcon,
+  MicOffIcon,
   PhoneCallIcon,
   PhoneOffIcon,
   Volume2Icon,
   VolumeXIcon,
-  XIcon,
 } from "lucide-react";
 import { useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useNowSecond } from "../../hooks/useNowSecond";
 import {
   CALL_DESK_START_COMMAND,
   creditMinutes,
+  formatCallDuration,
   hangUp,
   isCallLive,
   noteTyping,
@@ -24,8 +26,8 @@ import {
   sendTestAlert,
   sendTypedNote,
   setAnnounceFinished,
-  setDrawerOpen,
   startCall,
+  toggleMicMuted,
   toggleSpeakerMuted,
   useCallDeskStore,
 } from "../../voice-mode/callDeskClient";
@@ -33,25 +35,10 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
-import { CallDeskBoard, CallDeskThreadOpener, CallDeskTranscript } from "./CallDeskPanels";
-import { CallDeskPill, CallMicButton, CallTimer, CallWaveform } from "./CallDeskPill";
+import { CallDeskBoard, CallDeskTranscript } from "./CallDeskPanels";
+import { OrbCardHeader } from "./VoiceOrbPopover";
 
-export function CallDeskDrawer(props: { readonly hidden?: boolean }) {
-  const drawerOpen = useCallDeskStore((s) => s.drawerOpen);
-  const callPhase = useCallDeskStore((s) => s.callPhase);
-  return (
-    <>
-      <CallDeskThreadOpener />
-      {drawerOpen && !props.hidden ? (
-        <CallDeskPanel />
-      ) : callPhase === "idle" ? null : (
-        <CallDeskPill />
-      )}
-    </>
-  );
-}
-
-function useStatusLabel(): string {
+export function useCallDeskStatusLabel(): string {
   const gt = useGT();
   const phase = useCallDeskStore((s) => s.callPhase);
   const micMuted = useCallDeskStore((s) => s.micMuted);
@@ -65,63 +52,76 @@ function useStatusLabel(): string {
       return gt`Thinking`;
     case "listening":
       return micMuted ? gt`Mic muted` : gt`Listening`;
+    case "error":
+      return gt`Call failed`;
     default:
       return offline ? gt`Offline` : gt`Ready`;
   }
 }
 
-function CallDeskPanel() {
+export function CallTimer({ startedAt }: { readonly startedAt: number }) {
+  const now = useNowSecond();
+  return <span className="tabular-nums">{formatCallDuration(now - startedAt)}</span>;
+}
+
+export function CallDeskCard(props: {
+  readonly pinned: boolean;
+  readonly onTogglePin: () => void;
+  readonly onClose: () => void;
+}) {
   const gt = useGT();
   const phase = useCallDeskStore((s) => s.callPhase);
   const offline = useCallDeskStore((s) => s.serverStatus === "offline");
   const credits = useCallDeskStore((s) => s.creditsRemaining);
   const creditsLimit = useCallDeskStore((s) => s.creditsLimit);
+  const startedAt = useCallDeskStore((s) => s.startedAt);
   const error = useCallDeskStore((s) => s.error);
-  const status = useStatusLabel();
+  const status = useCallDeskStatusLabel();
   const live = isCallLive(phase);
   const creditsLow = credits !== null && creditsLimit !== null && credits < creditsLimit * 0.1;
   return (
-    <section
-      aria-label={gt`Call Desk`}
-      data-call-desk="drawer"
-      className="fixed right-3 bottom-3 z-110 flex max-h-[80vh] w-[min(26rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-2xl bg-popover text-popover-foreground shadow-xl ring-1 ring-border max-sm:right-2 max-sm:bottom-2 [-webkit-app-region:no-drag]"
-    >
-      <header className="flex shrink-0 items-center gap-2 px-4 pt-3 pb-2">
-        <h2 className="text-sm font-semibold">{gt`Call Desk`}</h2>
+    <>
+      <OrbCardHeader
+        title={<h2 className="truncate text-sm font-semibold">{gt`Call Desk`}</h2>}
+        pinned={props.pinned}
+        onTogglePin={props.onTogglePin}
+        closeLabel={live ? gt`Minimize Call Desk` : gt`Close Call Desk`}
+        onClose={props.onClose}
+      >
         <Badge
           data-call-desk-status
-          variant={live ? "success" : offline ? "warning" : "secondary"}
+          variant={
+            live ? "success" : offline ? "warning" : phase === "error" ? "error" : "secondary"
+          }
           aria-live="polite"
         >
           {status}
         </Badge>
+        {startedAt === null ? null : (
+          <span className="text-xs text-muted-foreground">
+            <CallTimer startedAt={startedAt} />
+          </span>
+        )}
         <span className="flex-1" />
         {credits === null ? null : (
           <Badge variant={creditsLow ? "warning" : "outline"}>
             {gt`~${{ minutes: creditMinutes(credits) }} min`}
           </Badge>
         )}
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={live ? gt`Minimize Call Desk` : gt`Close Call Desk`}
-          onClick={() => setDrawerOpen(false)}
-        >
-          {live ? <MinusIcon /> : <XIcon />}
-        </Button>
-      </header>
-      {offline ? <OfflineBanner /> : null}
-      {error && !(offline && !live) ? (
-        <p role="alert" className="px-4 pb-2 text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
-      <CallControls />
-      <CallDeskTranscript />
-      {live && phase !== "connecting" ? <NoteForm /> : null}
-      <CallDeskBoard />
-    </section>
+      </OrbCardHeader>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        {offline ? <OfflineBanner /> : null}
+        {error && !(offline && !live) ? (
+          <p role="alert" className="px-4 pb-2 text-xs text-destructive">
+            {error}
+          </p>
+        ) : null}
+        <CallControls />
+        <CallDeskTranscript />
+        {live && phase !== "connecting" ? <NoteForm /> : null}
+        <CallDeskBoard />
+      </div>
+    </>
   );
 }
 
@@ -158,6 +158,7 @@ function CallControls() {
   const phase = useCallDeskStore((s) => s.callPhase);
   const offline = useCallDeskStore((s) => s.serverStatus === "offline");
   const startedAt = useCallDeskStore((s) => s.startedAt);
+  const micMuted = useCallDeskStore((s) => s.micMuted);
   const speakerMuted = useCallDeskStore((s) => s.speakerMuted);
   const announceFinished = useCallDeskStore((s) => s.announceFinished);
   const live = isCallLive(phase);
@@ -177,7 +178,16 @@ function CallControls() {
         )}
         {startedAt === null ? null : (
           <>
-            <CallMicButton />
+            <Button
+              type="button"
+              size="icon-xs"
+              variant={micMuted ? "destructive" : "ghost"}
+              aria-label={micMuted ? gt`Unmute call microphone` : gt`Mute call microphone`}
+              aria-pressed={micMuted}
+              onClick={toggleMicMuted}
+            >
+              {micMuted ? <MicOffIcon /> : <MicIcon />}
+            </Button>
             <Button
               type="button"
               size="icon-xs"
@@ -188,10 +198,6 @@ function CallControls() {
             >
               {speakerMuted ? <VolumeXIcon /> : <Volume2Icon />}
             </Button>
-            <CallWaveform />
-            <span className="text-xs text-muted-foreground">
-              <CallTimer startedAt={startedAt} />
-            </span>
           </>
         )}
       </div>

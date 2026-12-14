@@ -1,4 +1,4 @@
-// Fork-only: the Call Desk drawer's live transcript and Hub board.
+// Fork-only: the Call Desk card's live transcript and Hub board.
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
@@ -32,7 +32,7 @@ export function CallDeskTranscript() {
   }
   return (
     // The reversed column keeps the newest line in view until the user scrolls up.
-    <div className="flex min-h-28 flex-1 flex-col-reverse overflow-y-auto px-4 py-2">
+    <div className="flex max-h-44 min-h-20 shrink-0 flex-col-reverse overflow-y-auto px-4 py-2">
       <ol role="log" aria-label={gt`Call transcript`} className="flex flex-col gap-2">
         {lines.map((line) => (
           <TranscriptLine key={line.id} line={line} />
@@ -91,7 +91,7 @@ export function CallDeskBoard() {
   return (
     <section
       aria-label={gt`Hub board`}
-      className="flex max-h-56 min-h-24 shrink-0 flex-col border-t border-border"
+      className="flex min-h-24 shrink-0 flex-col border-t border-border"
     >
       <div className="flex items-center justify-between gap-2 px-4 py-2">
         <span className="text-xs font-medium">{gt`Hub board`}</span>
@@ -130,7 +130,7 @@ export function CallDeskBoard() {
   );
 }
 
-/** Opens a thread in this window. On a phone the drawer covers the thread, so it minimizes. */
+/** Opens a thread in this window. On a phone the card covers the thread, so it unpins. */
 function useOpenThreadInApp(): (threadId: string) => boolean {
   const navigate = useNavigate();
   const environmentId = usePrimaryEnvironmentId();

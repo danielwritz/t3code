@@ -1,6 +1,6 @@
 // Fork-only: thread header button that starts/leaves live Voice Mode on a thread
 // and shows unmistakable live voice status (speaking, listening, muted, watching), next to the
-// button that opens the Call Desk.
+// button that opens and pins the Call Desk orb's card.
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
@@ -19,6 +19,32 @@ import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { VoiceEqualizerGlyph } from "./VoiceEqualizerGlyph";
 
+/** One word for a thread's live voice state, shared by the header button and its orb. */
+export function useThreadVoiceStatusLabel(threadKey: string): string {
+  const gt = useGT();
+  const session = useVoiceModeStore((s) => s.sessions[threadKey]);
+  const isMicTarget = useVoiceModeStore((s) => s.micTargetKey === threadKey);
+  const micMuted = useVoiceModeStore((s) => s.micMuted);
+  const speakerMuted = useVoiceModeStore((s) => s.speakerMuted);
+  const speakingHere = useVoiceModeStore((s) => s.speakingThreadKey === threadKey);
+  const whispering = useVoiceModeStore((s) => s.speakingKind === "whisper");
+  if (!session) return gt`Voice`;
+  if (speakingHere) return whispering ? gt`Whispering` : gt`Speaking`;
+  if (session.muted || speakerMuted) return gt`Muted`;
+  switch (session.phase) {
+    case "capturing":
+      return gt`Hearing you`;
+    case "sending":
+    case "thinking":
+      return gt`Thinking`;
+    case "needs-input":
+      return gt`Needs input`;
+    default:
+      if (!isMicTarget) return gt`Watching`;
+      return micMuted ? gt`Mic muted` : gt`Listening`;
+  }
+}
+
 export const ThreadVoiceCallButton = memo(function ThreadVoiceCallButton(props: {
   readonly threadRef: ScopedThreadRef;
   readonly threadTitle: string;
@@ -35,26 +61,7 @@ export const ThreadVoiceCallButton = memo(function ThreadVoiceCallButton(props: 
   const active = session !== undefined;
   const muted = active && (session.muted || speakerMuted);
   const phase = session?.phase ?? null;
-
-  const statusLabel = !active
-    ? gt`Voice`
-    : isSpeaking
-      ? gt`Speaking`
-      : muted
-        ? gt`Muted`
-        : phase === "capturing"
-          ? gt`Hearing you`
-          : phase === "sending"
-            ? gt`Sending`
-            : phase === "thinking"
-              ? gt`Thinking`
-              : phase === "needs-input"
-                ? gt`Needs input`
-                : isMicTarget
-                  ? micMuted
-                    ? gt`Mic muted`
-                    : gt`On call`
-                  : gt`Watching`;
+  const statusLabel = useThreadVoiceStatusLabel(key);
 
   const tooltip = !active
     ? gt`Start live voice mode on this thread`
@@ -129,7 +136,7 @@ function CallDeskButton() {
           type="button"
           data-call-desk-button={live ? "live" : "idle"}
           aria-expanded={drawerOpen}
-          aria-label={live ? gt`Call Desk (on a call)` : gt`Call Desk`}
+          aria-label={live ? gt`Call Desk (call live)` : gt`Call Desk`}
           onClick={() => setDrawerOpen(!drawerOpen)}
           className={cn(
             "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:h-6 [-webkit-app-region:no-drag]",
@@ -150,7 +157,7 @@ function CallDeskButton() {
         ) : null}
         <PhoneCallIcon aria-hidden className="relative size-3.5" />
       </span>
-      <span className="max-sm:hidden">{live ? gt`On call` : gt`Call Desk`}</span>
+      <span className="max-sm:hidden">{live ? gt`Call live` : gt`Call Desk`}</span>
     </SharedTooltipTrigger>
   );
 }

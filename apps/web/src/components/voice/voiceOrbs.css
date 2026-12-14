@@ -1,0 +1,124 @@
+/* Fork-only: colours and motion for the floating Voice Orbs (VoiceOrbGlyph).
+   Each orb has a soft pastel fill, a deeper speaking fill, and a dark ink for its mouth.
+   Keyed by data attributes so components stay free of raw colour classes. */
+
+[data-voice-orb] {
+  --voice-orb-soft: #f2c5b4;
+  --voice-orb-deep: #e27858;
+  --voice-orb-ink: #24130d;
+}
+
+[data-voice-orb-palette="peach"] {
+  --voice-orb-soft: #f2c5b4;
+  --voice-orb-deep: #e27858;
+  --voice-orb-ink: #24130d;
+}
+
+[data-voice-orb-palette="cyan"] {
+  --voice-orb-soft: #b3e0ec;
+  --voice-orb-deep: #3aa3be;
+  --voice-orb-ink: #0a222a;
+}
+
+[data-voice-orb-palette="violet"] {
+  --voice-orb-soft: #cec1f0;
+  --voice-orb-deep: #8b6ce8;
+  --voice-orb-ink: #18112f;
+}
+
+[data-voice-orb-palette="amber"] {
+  --voice-orb-soft: #f4d89b;
+  --voice-orb-deep: #e39d34;
+  --voice-orb-ink: #271805;
+}
+
+[data-voice-orb-palette="mint"] {
+  --voice-orb-soft: #b2e3cc;
+  --voice-orb-deep: #38a878;
+  --voice-orb-ink: #082419;
+}
+
+[data-voice-orb-palette="rose"] {
+  --voice-orb-soft: #f0bed0;
+  --voice-orb-deep: #db5f8d;
+  --voice-orb-ink: #2b0c19;
+}
+
+[data-voice-orb] [data-orb-part="disc"] {
+  fill: var(--voice-orb-soft);
+  transition:
+    fill 420ms ease,
+    opacity 320ms ease;
+}
+
+[data-voice-orb-state="speaking"] [data-orb-part="disc"] {
+  fill: var(--voice-orb-deep);
+}
+
+/* Muted greys the colour out instead of fading it, so it never turns muddy on a dark canvas. */
+[data-voice-orb-state="muted"] [data-orb-part="disc"] {
+  fill: color-mix(in srgb, var(--voice-orb-soft) 45%, var(--muted-foreground));
+}
+
+[data-voice-orb] [data-orb-part="glow"] {
+  fill: var(--voice-orb-deep);
+  opacity: 0;
+  filter: blur(4px);
+  transition: opacity 420ms ease;
+}
+
+[data-voice-orb-state="whisper"] [data-orb-part="glow"] {
+  opacity: 0.45;
+}
+
+[data-voice-orb-state="speaking"] [data-orb-part="glow"] {
+  opacity: 0.22;
+}
+
+/* Mask for the outer ink: keep everything except the disc. */
+[data-voice-orb] [data-orb-part="mask-keep"] {
+  fill: #fff;
+}
+
+[data-voice-orb] [data-orb-part="mask-cut"] {
+  fill: #000;
+}
+
+/* The mouth is drawn twice: dark ink over the disc, theme ink where it pokes past the edge. */
+[data-voice-orb] [data-orb-part="ink-in"] {
+  stroke: var(--voice-orb-ink);
+}
+
+[data-voice-orb] [data-orb-part="ink-out"] {
+  stroke: var(--foreground);
+}
+
+[data-voice-orb-state="whisper"] [data-orb-part="mouth"] {
+  opacity: 0.62;
+}
+
+[data-voice-orb-state="muted"] [data-orb-part="mouth"] {
+  opacity: 0.45;
+}
+
+[data-voice-orb-state="working"] [data-orb-part="disc"] {
+  animation: voice-orb-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes voice-orb-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.62;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-voice-orb] [data-orb-part="disc"],
+  [data-voice-orb] [data-orb-part="glow"] {
+    transition: none;
+    animation: none;
+  }
+}
