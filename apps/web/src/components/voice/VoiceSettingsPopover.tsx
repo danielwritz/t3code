@@ -116,8 +116,9 @@ export function VoiceSettingsPopover(props: {
         if (!abort.signal.aborted) {
           setCatalogState({ provider: effectiveCatalogProvider, data: result });
           if (effectiveCatalogProvider === "local") {
-            const installed = result.models.some((m) => m.install?.state === "installed");
-            voiceNarrationQueue.setEnvironmentCapabilities({ localModelInstalled: installed });
+            voiceNarrationQueue.setEnvironmentCapabilities({ localCatalog: result });
+          } else {
+            voiceNarrationQueue.setEnvironmentCapabilities({ elevenLabsCatalog: result });
           }
         }
       },

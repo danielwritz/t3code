@@ -1,6 +1,6 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, SpeechSynthesisCatalog, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useVoiceModeStore } from "./voiceModeStore";
@@ -163,5 +163,64 @@ describe("VoiceNarrationQueue", () => {
     ).toBe(false);
     // Caption is still preserved for visual reading even while muted.
     expect(useVoiceModeStore.getState().sessions[keyA]?.lastCaption).toBe("Muted.");
+  });
+
+  it("picks the installed local model under Auto and avoids double-applying speed when provider already applies it", async () => {
+    const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+    useVoiceModeStore.getState().updateSettings({ ttsProvider: "auto", ttsSpeed: 1.5 });
+
+    const synthModels: string[] = [];
+    const playbackRates: number[] = [];
+
+    const localCatalog: SpeechSynthesisCatalog = {
+      defaultModel: "kokoro-82m",
+      apiKeyProvider: null,
+      supportsModelSelection: true,
+      supportsVoiceSelection: true,
+      speedAppliedByProvider: false,
+      models: [
+        {
+          id: "kokoro-82m",
+          name: "Kokoro",
+          voices: ["af_heart"],
+          speedAppliedByProvider: true,
+          install: { state: "downloadable", size: 100 },
+        },
+        {
+          id: "pocket-tts-small",
+          name: "Pocket TTS",
+          voices: ["default"],
+          speedAppliedByProvider: true,
+          install: { state: "installed", size: 100 },
+        },
+      ],
+    };
+
+    const queue = new VoiceNarrationQueue({
+      resolveConnection: () => fakeConnection,
+      startStreamSynthesis: async (_prep, _provider, payload) => {
+        synthModels.push(payload.model);
+        return { url: "stream://local-1" };
+      },
+      createStreamPlayer: (_url, rate) => {
+        playbackRates.push(rate);
+        return { kind: "stream", play: async () => {}, stop: () => {} };
+      },
+    });
+    queue.setEnvironmentCapabilities({ localCatalog });
+
+    queue.enqueue({
+      threadKey: keyA,
+      threadTitle: "Hub",
+      environmentId: envId,
+      text: "Speed check.",
+    });
+
+    await vi.waitFor(() => {
+      expect(playbackRates.length).toBe(1);
+    });
+    // Must pick the actually-installed non-first model and NOT double-multiply speed!
+    expect(synthModels).toEqual(["pocket-tts-small"]);
+    expect(playbackRates).toEqual([1]);
   });
 });

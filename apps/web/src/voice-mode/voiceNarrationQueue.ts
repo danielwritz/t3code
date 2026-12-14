@@ -4,7 +4,12 @@
 // multi-thread speaker switch chimes, and immediate barge-in cancellation.
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { startSpeechSynthesis } from "@t3tools/client-runtime/voice-input";
-import type { EnvironmentId, SpeechSynthesisProvider } from "@t3tools/contracts";
+import {
+  speechSpeedAppliedByProvider,
+  type EnvironmentId,
+  type SpeechSynthesisCatalog,
+  type SpeechSynthesisProvider,
+} from "@t3tools/contracts";
 import { msg } from "gt-react";
 
 import { getClientSettings } from "../hooks/useSettings";
@@ -249,6 +254,7 @@ export function resolveTtsBackend(input: {
   readonly perThreadVoiceId?: string;
   readonly elevenLabsKeyAvailable: boolean;
   readonly localModelInstalled: boolean;
+  readonly installedLocalModelId?: string;
   readonly resolveConnection: (environmentId: EnvironmentId) => PreparedConnection | null;
 }): ResolvedTtsBackend {
   const clientSettings = getClientSettings();
@@ -307,7 +313,11 @@ export function resolveTtsBackend(input: {
   }
 
   if (chosen === "local") {
-    const model = input.preferredModel || (readAloud?.provider === "local" ? readAloud.model : "");
+    const model =
+      input.preferredModel ||
+      (readAloud?.provider === "local" && readAloud.model
+        ? readAloud.model
+        : (input.installedLocalModelId ?? ""));
     const voice =
       input.perThreadVoiceId ||
       input.preferredVoice ||
@@ -346,21 +356,60 @@ export class VoiceNarrationQueue {
   private lastSpokenThreadKey: string | null = null;
   private elevenLabsKeyAvailable = false;
   private localModelInstalled = false;
+  private installedLocalModelId = "";
+  private catalogs: Partial<Record<"local" | "elevenlabs", SpeechSynthesisCatalog>> = {};
+  private stopListeners = new Set<(threadKey: string | null) => void>();
   private nextId = 1;
 
   constructor(drivers: Partial<NarrationQueueDrivers> = {}) {
     this.drivers = { ...DEFAULT_DRIVERS, ...drivers };
   }
 
+  /** Subscribe to explicit stop/barge-in events (`null` means all threads stopped). */
+  onStop(listener: (threadKey: string | null) => void): () => void {
+    this.stopListeners.add(listener);
+    return () => {
+      this.stopListeners.delete(listener);
+    };
+  }
+
+  private notifyStopped(threadKey: string | null): void {
+    for (const listener of this.stopListeners) {
+      listener(threadKey);
+    }
+  }
+
   setEnvironmentCapabilities(caps: {
     readonly elevenLabsKeyAvailable?: boolean;
     readonly localModelInstalled?: boolean;
+    readonly installedLocalModelId?: string;
+    readonly localCatalog?: SpeechSynthesisCatalog | null;
+    readonly elevenLabsCatalog?: SpeechSynthesisCatalog | null;
   }): void {
     if (caps.elevenLabsKeyAvailable !== undefined) {
       this.elevenLabsKeyAvailable = caps.elevenLabsKeyAvailable;
     }
+    if (caps.localCatalog !== undefined) {
+      if (caps.localCatalog) {
+        this.catalogs.local = caps.localCatalog;
+        const installedModel = caps.localCatalog.models.find(
+          (model) => model.install?.state === "installed",
+        );
+        this.localModelInstalled = installedModel !== undefined;
+        this.installedLocalModelId = installedModel?.id ?? "";
+      } else {
+        delete this.catalogs.local;
+      }
+    }
+    if (caps.elevenLabsCatalog !== undefined) {
+      if (caps.elevenLabsCatalog) this.catalogs.elevenlabs = caps.elevenLabsCatalog;
+      else delete this.catalogs.elevenlabs;
+    }
     if (caps.localModelInstalled !== undefined) {
       this.localModelInstalled = caps.localModelInstalled;
+    }
+    if (caps.installedLocalModelId !== undefined) {
+      this.installedLocalModelId = caps.installedLocalModelId;
     }
   }
 
@@ -391,6 +440,7 @@ export class VoiceNarrationQueue {
       ...(threadVoice ? { perThreadVoiceId: threadVoice } : {}),
       elevenLabsKeyAvailable: this.elevenLabsKeyAvailable,
       localModelInstalled: this.localModelInstalled,
+      ...(this.installedLocalModelId ? { installedLocalModelId: this.installedLocalModelId } : {}),
       resolveConnection: this.drivers.resolveConnection,
     });
 
@@ -449,6 +499,7 @@ export class VoiceNarrationQueue {
       speakingLevel: 0,
       queuedSpeechCount: 0,
     });
+    this.notifyStopped(null);
   }
 
   /** Cancels queued and active speech for one specific thread (e.g. per-thread mute or leave). */
@@ -466,6 +517,7 @@ export class VoiceNarrationQueue {
       this.activeEntry = null;
     }
     this.syncCounts();
+    this.notifyStopped(threadKey);
   }
 
   private syncCounts(): void {
@@ -500,7 +552,10 @@ export class VoiceNarrationQueue {
           },
           abort.signal,
         );
-        return this.drivers.createStreamPlayer(started.url, backend.speed);
+        const catalog = this.catalogs[backend.provider];
+        const playbackRate =
+          catalog && speechSpeedAppliedByProvider(catalog, backend.model) ? 1 : backend.speed;
+        return this.drivers.createStreamPlayer(started.url, playbackRate);
       } catch (error) {
         if (abort.signal.aborted) throw error;
         // Graceful instant fallback to System voice so the user never gets stuck in silence.

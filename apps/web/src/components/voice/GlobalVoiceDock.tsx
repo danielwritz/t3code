@@ -108,13 +108,13 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
 
   return (
     <>
-      <VoiceModeRuntime />
+      <VoiceModeRuntime {...(props.hidden !== undefined ? { paused: props.hidden } : {})} />
       {props.hidden || activeSessions.length === 0 ? null : dockCollapsed ? (
         <div
           data-voice-dock="collapsed"
           role="region"
           aria-label={gt`Voice mode`}
-          className="fixed right-4 bottom-4 z-100 flex items-center gap-1.5 rounded-full bg-popover/95 px-2.5 py-1.5 shadow-lg ring-1 ring-border backdrop-blur-md [-webkit-app-region:no-drag]"
+          className="fixed right-4 bottom-4 z-100 flex items-center gap-1.5 rounded-full bg-popover/95 px-2.5 py-1.5 shadow-lg ring-1 ring-border backdrop-blur-md max-sm:right-2 max-sm:bottom-32 [-webkit-app-region:no-drag]"
         >
           <span
             className={cn(
@@ -166,7 +166,7 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
         <section
           data-voice-dock="expanded"
           aria-label={gt`Live voice mode`}
-          className="fixed right-3 bottom-3 z-100 flex w-[min(18.5rem,calc(100vw-1rem))] flex-col gap-2 rounded-2xl bg-popover/96 p-2.5 shadow-xl ring-1 ring-border backdrop-blur-md max-sm:inset-x-2 max-sm:right-2 max-sm:bottom-2 max-sm:w-auto [-webkit-app-region:no-drag]"
+          className="fixed right-3 bottom-3 z-100 flex w-[min(18.5rem,calc(100vw-1rem))] flex-col gap-2 rounded-2xl bg-popover/96 p-2.5 shadow-xl ring-1 ring-border backdrop-blur-md max-sm:inset-x-2 max-sm:right-2 max-sm:bottom-32 max-sm:w-auto [-webkit-app-region:no-drag]"
         >
           {/* Multi-thread active calls strip */}
           <div className="flex flex-wrap items-center gap-1" data-voice-thread-chips>
