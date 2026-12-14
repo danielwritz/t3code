@@ -14,7 +14,6 @@ import { LayersIcon, ListChecksIcon, EllipsisIcon } from "lucide-react";
 import { useState, type ComponentProps } from "react";
 import { SidebarThreadHeader } from "./SidebarThreadHeader";
 import type { useDuetEmptyGroups } from "./DuetGroupControls";
-import { useComposerDraftStore } from "~/composerDraftStore";
 import { useHandleNewThread } from "~/hooks/useHandleNewThread";
 import { getLocalStorageItem } from "~/hooks/useLocalStorage";
 import { useScratchProject } from "~/hooks/useScratchProject";
@@ -31,7 +30,10 @@ import { threadEnvironment, threadFamilies } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import {
+  everythingDraftOptions,
+  everythingDraftTarget,
   everythingKey,
+  everythingPromotionTarget,
   everythingSchema,
   matchesEverything,
   useEverythingThread,
@@ -59,7 +61,7 @@ export function useSidebarDrafts(...args: Parameters<typeof useDraftRows>) {
 export function useDuetHideEverything(threads: readonly EnvironmentThreadShell[]) {
   const [saved] = useEverythingThread();
   return saved
-    ? threads.filter((t) => t.environmentId !== saved.environmentId || t.id !== saved.threadId)
+    ? threads.filter((t) => !matchesEverything(saved, scopeThreadRef(t.environmentId, t.id)))
     : threads;
 }
 
@@ -74,6 +76,8 @@ function Missing({ saved }: { saved: EverythingPointer }) {
     return null;
   return <T>Thread was archived or removed</T>;
 }
+
+let showedProjectFallback = false;
 
 function useEverythingActions() {
   const gt = useGT();
@@ -108,19 +112,18 @@ function useEverythingActions() {
     if (saved?.autoSettleSetByUs) void follow(saved, true);
     if (next && !next.draftId) void keep(next);
   };
-  const promote = (ref: EverythingPointer) => {
+  const promote = (shell: EnvironmentThreadShell) => {
     // Claim the draft before dispatch: Strict Mode and another mounted sidebar can see the same shell.
-    if (
-      !ref.draftId ||
-      getLocalStorageItem(everythingKey, everythingSchema)?.draftId !== ref.draftId
-    )
-      return;
-    const target = scopeThreadRef(ref.environmentId, ref.threadId);
+    const target = everythingPromotionTarget(
+      getLocalStorageItem(everythingKey, everythingSchema),
+      scopeThreadRef(shell.environmentId, shell.id),
+    );
+    if (!target) return;
     save(target);
     void keep(target);
     void update({
-      environmentId: ref.environmentId,
-      input: { threadId: ref.threadId, title: gt`Everything` },
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId, title: gt`Everything` },
     }).then((result) => {
       if (result._tag === "Failure")
         toastManager.add({ type: "error", title: gt`Failed to rename thread` });
@@ -138,9 +141,16 @@ function useEverythingActions() {
         pick(true);
         return;
       }
-      const opened = await handleNewThread(dest);
+      const opened = await handleNewThread(dest, everythingDraftOptions);
       if (opened) {
         change({ environmentId: dest.environmentId, ...opened });
+        if (!env && !showedProjectFallback) {
+          showedProjectFallback = true;
+          toastManager.add({
+            type: "info",
+            title: gt`“No project” is unavailable here. Everything opened in your default project.`,
+          });
+        }
         setOpenMobile(false);
       }
     } finally {
@@ -148,10 +158,15 @@ function useEverythingActions() {
     }
   };
   const visit = (ref: EverythingPointer) => {
+    const target: EverythingPointer | null =
+      ref.draftId && readThreadShell(ref)
+        ? scopeThreadRef(ref.environmentId, ref.threadId)
+        : everythingDraftTarget(ref);
+    if (!target) return void start();
     setOpenMobile(false);
-    if (ref.draftId && !readThreadShell(ref))
-      void navigate({ to: "/draft/$draftId", params: { draftId: ref.draftId } });
-    else void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
+    if (target.draftId)
+      void navigate({ to: "/draft/$draftId", params: { draftId: target.draftId } });
+    else void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(target) });
   };
   const picker = picking ? (
     <Picker
@@ -263,11 +278,8 @@ function DuetTopNav() {
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebarMobile();
   const connected = useConnectedEnvironmentIds();
-  const draft = useComposerDraftStore((s) =>
-    saved?.draftId ? s.getDraftSession(saved.draftId) : null,
-  );
   const offline = saved && !connected.includes(saved.environmentId);
-  const unavailable = !!saved && !draft && !shell;
+  const unavailable = !!saved && !saved.draftId && !shell;
   useOpenThreadFamily(saved, unavailable && !offline);
   return (
     <div className="mb-1 flex flex-col gap-0.5">
@@ -278,7 +290,7 @@ function DuetTopNav() {
           onClick={() =>
             !saved
               ? void start()
-              : offline || unavailable || shell?.archivedAt
+              : (offline && !saved.draftId) || unavailable || shell?.archivedAt
                 ? choose()
                 : visit(saved)
           }
@@ -319,7 +331,7 @@ function DuetTopNav() {
           ref={
             saved.draftId && shell
               ? (node) => {
-                  if (node) promote(saved);
+                  if (node) promote(shell);
                 }
               : undefined
           }
