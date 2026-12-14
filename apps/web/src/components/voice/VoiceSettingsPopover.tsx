@@ -1,0 +1,542 @@
+// Fork-only: inline Voice Mode settings popover (input route, VAD/PTT, TTS engine/model/voice,
+// per-thread voice assignment, ElevenLabs key setup, and live voice audition).
+import { getCloudSpeechKeys, getSpeechSynthesisModels } from "@t3tools/client-runtime/voice-input";
+import {
+  EMPTY_SPEECH_SYNTHESIS_CATALOG,
+  type EnvironmentId,
+  type SpeechSynthesisCatalog,
+} from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import { useGT } from "gt-react";
+import { KeyRoundIcon, PlayIcon, SlidersHorizontalIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
+import { useEnvironment } from "../../state/environments";
+import { usePreparedConnection } from "../../state/session";
+import {
+  DEFAULT_ELEVENLABS_VOICE_MODEL,
+  useVoiceModeStore,
+  type VoiceCaptureMode,
+  type VoiceInputMode,
+  type VoiceTtsProvider,
+  type VoiceVadSensitivity,
+} from "../../voice-mode/voiceModeStore";
+import { voiceNarrationQueue } from "../../voice-mode/voiceNarrationQueue";
+import { ReadAloudKeyDialog } from "../settings/ReadAloudKeyDialog";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Separator } from "../ui/separator";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Switch } from "../ui/switch";
+
+const SPEEDS = [0.75, 1, 1.05, 1.25, 1.5] as const;
+
+export function VoiceSettingsPopover(props: {
+  readonly environmentId: EnvironmentId;
+  readonly activeThreadKey: string | null;
+  readonly activeThreadTitle: string | null;
+  readonly directAudioSupported: boolean;
+  readonly directAudioLabel: string | null;
+}) {
+  const gt = useGT();
+  const silencePresets = [
+    { ms: 500, label: gt`Fast (0.5s)` },
+    { ms: 650, label: gt`Normal (0.65s)` },
+    { ms: 1100, label: gt`Relaxed (1.1s)` },
+  ] as const;
+  const settings = useVoiceModeStore((s) => s.settings);
+  const updateSettings = useVoiceModeStore((s) => s.updateSettings);
+  const setThreadVoice = useVoiceModeStore((s) => s.setThreadVoice);
+
+  const [open, setOpen] = useState(false);
+  const [keyDialogOpen, setKeyDialogOpen] = useState(false);
+  const [elevenLabsConfigured, setElevenLabsConfigured] = useState<boolean | null>(null);
+  const [catalogState, setCatalogState] = useState<{
+    readonly provider: "local" | "elevenlabs";
+    readonly data: SpeechSynthesisCatalog;
+  } | null>(null);
+  const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
+
+  const environment = useEnvironment(props.environmentId);
+  const prepared = Option.getOrNull(usePreparedConnection(props.environmentId));
+
+  const effectiveCatalogProvider =
+    settings.ttsProvider === "elevenlabs" || settings.ttsProvider === "local"
+      ? settings.ttsProvider
+      : settings.ttsProvider === "auto" && elevenLabsConfigured
+        ? "elevenlabs"
+        : settings.ttsProvider === "auto"
+          ? "local"
+          : null;
+
+  const catalog =
+    effectiveCatalogProvider && catalogState?.provider === effectiveCatalogProvider
+      ? catalogState.data
+      : EMPTY_SPEECH_SYNTHESIS_CATALOG;
+
+  // Load system voices when popover opens.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads browser speechSynthesis voices when settings popover opens
+  useEffect(() => {
+    if (!open || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const refresh = () => setSystemVoices(window.speechSynthesis.getVoices());
+    refresh();
+    window.speechSynthesis.addEventListener("voiceschanged", refresh);
+    return () => window.speechSynthesis.removeEventListener("voiceschanged", refresh);
+  }, [open]);
+
+  // Check ElevenLabs key presence when popover opens.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches stock T3 speech key status while settings popover is open
+  useEffect(() => {
+    if (!open || !prepared) return;
+    const abort = new AbortController();
+    void runEnvironmentSpeech(getCloudSpeechKeys(prepared), { signal: abort.signal }).then(
+      (keys) => {
+        if (!abort.signal.aborted) {
+          const configured = keys.elevenlabs === true;
+          setElevenLabsConfigured(configured);
+          voiceNarrationQueue.setEnvironmentCapabilities({ elevenLabsKeyAvailable: configured });
+        }
+      },
+      () => {},
+    );
+    return () => abort.abort();
+  }, [open, prepared]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads speech model and voice list from T3 server when provider changes
+  useEffect(() => {
+    if (!open || !prepared || !effectiveCatalogProvider) return;
+    const abort = new AbortController();
+    void runEnvironmentSpeech(getSpeechSynthesisModels(prepared, effectiveCatalogProvider), {
+      signal: abort.signal,
+    }).then(
+      (result) => {
+        if (!abort.signal.aborted) {
+          setCatalogState({ provider: effectiveCatalogProvider, data: result });
+          if (effectiveCatalogProvider === "local") {
+            voiceNarrationQueue.setEnvironmentCapabilities({ localCatalog: result });
+          } else {
+            voiceNarrationQueue.setEnvironmentCapabilities({ elevenLabsCatalog: result });
+          }
+        }
+      },
+      () => {
+        if (!abort.signal.aborted) {
+          setCatalogState({
+            provider: effectiveCatalogProvider,
+            data: EMPTY_SPEECH_SYNTHESIS_CATALOG,
+          });
+        }
+      },
+    );
+    return () => abort.abort();
+  }, [open, prepared, effectiveCatalogProvider]);
+
+  const activeModelId =
+    settings.ttsModel ||
+    (effectiveCatalogProvider === "elevenlabs"
+      ? DEFAULT_ELEVENLABS_VOICE_MODEL
+      : catalog.defaultModel);
+  const activeModelEntry =
+    catalog.models.find((entry) => entry.id === activeModelId) ?? catalog.models[0];
+
+  const availableVoices: ReadonlyArray<{ readonly id: string; readonly name: string }> =
+    settings.ttsProvider === "system" || !effectiveCatalogProvider
+      ? systemVoices.map((v) => ({ id: v.voiceURI, name: v.name }))
+      : (activeModelEntry?.voices ?? []).map((id) => ({
+          id,
+          name: activeModelEntry?.voiceNames?.[id] ?? id,
+        }));
+
+  const currentThreadVoice = props.activeThreadKey
+    ? (settings.perThreadVoice[props.activeThreadKey]?.voiceId ?? "__default__")
+    : "__default__";
+
+  const inputModeLabels: Record<VoiceInputMode, string> = {
+    auto: gt`Auto (Direct on Neon/Astra, T3 STT else)`,
+    "direct-audio": gt`Direct provider audio (Neon / Astra)`,
+    stt: gt`Transcript (T3 Local / Cloud STT)`,
+  };
+  const captureModeLabels: Record<VoiceCaptureMode, string> = {
+    "hands-free": gt`Hands-free`,
+    "push-to-talk": gt`Push to talk`,
+  };
+  const sensitivityLabels: Record<VoiceVadSensitivity, string> = {
+    high: gt`High (quiet room)`,
+    normal: gt`Normal`,
+    low: gt`Low (noisy room)`,
+  };
+  const ttsProviderLabels: Record<VoiceTtsProvider, string> = {
+    auto: gt`Auto (best ready)`,
+    local: gt`Local TTS (free)`,
+    elevenlabs: gt`ElevenLabs`,
+    system: gt`System voice`,
+  };
+  const silenceLabel =
+    silencePresets.find((preset) => preset.ms === settings.silenceMs)?.label ??
+    `${(settings.silenceMs / 1000).toFixed(2)}s`;
+  const activeVoiceLabel = settings.ttsVoice
+    ? (availableVoices.find((v) => v.id === settings.ttsVoice)?.name ?? settings.ttsVoice)
+    : gt`Default voice`;
+  const currentThreadVoiceLabel =
+    currentThreadVoice === "__default__"
+      ? gt`Use default voice`
+      : (availableVoices.find((v) => v.id === currentThreadVoice)?.name ??
+        (props.activeThreadKey
+          ? settings.perThreadVoice[props.activeThreadKey]?.voiceName
+          : undefined) ??
+        currentThreadVoice);
+
+  const handleAudition = () => {
+    if (!props.activeThreadKey) return;
+    voiceNarrationQueue.enqueue({
+      threadKey: props.activeThreadKey,
+      threadTitle: props.activeThreadTitle ?? gt`Voice`,
+      environmentId: props.environmentId,
+      text: gt`Voice mode is connected and ready.`,
+      priority: "high",
+      announceSpeaker: false,
+    });
+  };
+
+  return (
+    <>
+      <Popover open={open} onOpenChange={setOpen}>
+        <SharedTooltipTrigger
+          render={
+            <PopoverTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`Voice mode settings`}
+                  data-voice-settings-trigger
+                />
+              }
+            />
+          }
+          label={gt`Voice mode settings`}
+        >
+          <SlidersHorizontalIcon aria-hidden className="size-3.5" />
+        </SharedTooltipTrigger>
+
+        <PopoverPopup
+          side="top"
+          align="end"
+          width="md"
+          padding="compact"
+          className="max-h-[75vh] overflow-y-auto"
+        >
+          <div className="grid gap-3 px-1 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-foreground">{gt`Voice mode settings`}</span>
+              {props.activeThreadKey ? (
+                <Button type="button" size="micro" variant="outline" onClick={handleAudition}>
+                  <PlayIcon aria-hidden className="size-2.5 fill-current" />
+                  {gt`Test voice`}
+                </Button>
+              ) : null}
+            </div>
+
+            {/* Voice input route */}
+            <div className="grid gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">{gt`Voice input`}</span>
+                {props.directAudioSupported ? (
+                  <Badge variant="success" size="sm">
+                    {props.directAudioLabel ?? gt`Direct audio`}
+                  </Badge>
+                ) : (
+                  <Badge variant="secondary" size="sm">
+                    {gt`T3 transcription`}
+                  </Badge>
+                )}
+              </div>
+              <Select
+                value={settings.inputMode}
+                onValueChange={(value) => {
+                  if (value) updateSettings({ inputMode: value as VoiceInputMode });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Voice input route`}>
+                  <SelectValue>{inputModeLabels[settings.inputMode]}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="auto">{inputModeLabels.auto}</SelectItem>
+                  <SelectItem value="direct-audio">{inputModeLabels["direct-audio"]}</SelectItem>
+                  <SelectItem value="stt">{inputModeLabels.stt}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+
+            {/* Capture mode & VAD */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="grid min-w-0 gap-1">
+                <span className="text-muted-foreground">{gt`Mic mode`}</span>
+                <Select
+                  value={settings.captureMode}
+                  onValueChange={(value) => {
+                    if (value) updateSettings({ captureMode: value as VoiceCaptureMode });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Mic capture mode`}>
+                    <SelectValue>{captureModeLabels[settings.captureMode]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="hands-free">{captureModeLabels["hands-free"]}</SelectItem>
+                    <SelectItem value="push-to-talk">
+                      {captureModeLabels["push-to-talk"]}
+                    </SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+              <div className="grid min-w-0 gap-1">
+                <span className="text-muted-foreground">{gt`Pause before send`}</span>
+                <Select
+                  value={String(settings.silenceMs)}
+                  onValueChange={(value) => {
+                    if (value) updateSettings({ silenceMs: Number(value) });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Pause before send`}>
+                    <SelectValue>{silenceLabel}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {silencePresets.map((preset) => (
+                      <SelectItem key={preset.ms} value={String(preset.ms)}>
+                        {preset.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            </div>
+
+            {settings.captureMode === "hands-free" ? (
+              <div className="grid gap-1">
+                <span className="text-muted-foreground">{gt`Mic sensitivity`}</span>
+                <Select
+                  value={settings.vadSensitivity}
+                  onValueChange={(value) => {
+                    if (value) updateSettings({ vadSensitivity: value as VoiceVadSensitivity });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Mic sensitivity`}>
+                    <SelectValue>{sensitivityLabels[settings.vadSensitivity]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="high">{sensitivityLabels.high}</SelectItem>
+                    <SelectItem value="normal">{sensitivityLabels.normal}</SelectItem>
+                    <SelectItem value="low">{sensitivityLabels.low}</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            ) : null}
+
+            <Separator />
+
+            {/* Narration TTS engine */}
+            <div className="grid gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">{gt`Narration voice`}</span>
+                {environment ? (
+                  <Button
+                    type="button"
+                    size="micro"
+                    variant="ghost-muted"
+                    onClick={() => setKeyDialogOpen(true)}
+                  >
+                    <KeyRoundIcon aria-hidden className="size-3" />
+                    {elevenLabsConfigured ? gt`ElevenLabs key` : gt`Add ElevenLabs key`}
+                  </Button>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <Select
+                  value={settings.ttsProvider}
+                  onValueChange={(value) => {
+                    if (value) {
+                      updateSettings({
+                        ttsProvider: value as VoiceTtsProvider,
+                        ttsModel: "",
+                        ttsVoice: "",
+                      });
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Narration engine`}>
+                    <SelectValue>{ttsProviderLabels[settings.ttsProvider]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="auto">{ttsProviderLabels.auto}</SelectItem>
+                    <SelectItem value="local">{ttsProviderLabels.local}</SelectItem>
+                    <SelectItem value="elevenlabs">{ttsProviderLabels.elevenlabs}</SelectItem>
+                    <SelectItem value="system">{ttsProviderLabels.system}</SelectItem>
+                  </SelectPopup>
+                </Select>
+
+                <Select
+                  value={String(settings.ttsSpeed)}
+                  onValueChange={(value) => {
+                    if (value) updateSettings({ ttsSpeed: Number(value) });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Narration speed`}>
+                    <SelectValue>{settings.ttsSpeed}×</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {SPEEDS.map((speed) => (
+                      <SelectItem key={speed} value={String(speed)}>
+                        {speed}×
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+
+              {catalog.models.length > 0 ? (
+                <Select
+                  value={activeModelId || catalog.models[0]!.id}
+                  onValueChange={(value) => {
+                    if (value) updateSettings({ ttsModel: value });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Narration model`}>
+                    <SelectValue>{activeModelEntry?.name ?? activeModelId}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {catalog.models.map((entry) => (
+                      <SelectItem key={entry.id} value={entry.id}>
+                        {entry.name}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              ) : null}
+
+              {availableVoices.length > 0 ? (
+                <Select
+                  value={settings.ttsVoice || "__auto__"}
+                  onValueChange={(value) => {
+                    if (value) {
+                      updateSettings({ ttsVoice: value === "__auto__" ? "" : value });
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Default voice`}>
+                    <SelectValue>{activeVoiceLabel}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="__auto__">{gt`Default voice`}</SelectItem>
+                    {availableVoices.slice(0, 40).map((voice) => (
+                      <SelectItem key={voice.id} value={voice.id}>
+                        {voice.name}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              ) : null}
+
+              {props.activeThreadKey && availableVoices.length > 0 ? (
+                <div className="grid gap-1 pt-0.5">
+                  <span className="truncate text-muted-foreground">
+                    {gt`Voice for "${{ title: props.activeThreadTitle ?? gt`this thread` }}"`}
+                  </span>
+                  <Select
+                    value={currentThreadVoice}
+                    onValueChange={(value) => {
+                      if (!props.activeThreadKey || !value) return;
+                      if (value === "__default__") {
+                        setThreadVoice(props.activeThreadKey, null);
+                      } else {
+                        const match = availableVoices.find((v) => v.id === value);
+                        setThreadVoice(props.activeThreadKey, {
+                          voiceId: value,
+                          ...(match ? { voiceName: match.name } : {}),
+                        });
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt`Voice for current thread`}>
+                      <SelectValue>{currentThreadVoiceLabel}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value="__default__">{gt`Use default voice`}</SelectItem>
+                      {availableVoices.slice(0, 40).map((voice) => (
+                        <SelectItem key={voice.id} value={voice.id}>
+                          {voice.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              ) : null}
+            </div>
+
+            <Separator />
+
+            {/* Behavior toggles */}
+            <div className="grid gap-2">
+              <ToggleRow
+                label={gt`Speak up when background work is ready`}
+                checked={settings.proactiveAnnouncements}
+                onCheckedChange={(checked) => updateSettings({ proactiveAnnouncements: checked })}
+              />
+              <ToggleRow
+                label={gt`Whisper thinking aloud while agent thinks`}
+                checked={settings.whisperThinking}
+                onCheckedChange={(checked) => updateSettings({ whisperThinking: checked })}
+              />
+              <ToggleRow
+                label={gt`Interrupt agent when I start talking`}
+                checked={settings.bargeInEnabled}
+                onCheckedChange={(checked) => updateSettings({ bargeInEnabled: checked })}
+              />
+              <ToggleRow
+                label={gt`Ask agents for concise spoken replies`}
+                checked={settings.conciseVoiceHint}
+                onCheckedChange={(checked) => updateSettings({ conciseVoiceHint: checked })}
+              />
+              <ToggleRow
+                label={gt`Soft chimes on speaker switch`}
+                checked={settings.speakerChimes}
+                onCheckedChange={(checked) => updateSettings({ speakerChimes: checked })}
+              />
+            </div>
+          </div>
+        </PopoverPopup>
+      </Popover>
+
+      {keyDialogOpen && environment ? (
+        <ReadAloudKeyDialog
+          environment={environment}
+          provider="elevenlabs"
+          active={elevenLabsConfigured === true}
+          onEnable={() => {
+            setElevenLabsConfigured(true);
+            voiceNarrationQueue.setEnvironmentCapabilities({ elevenLabsKeyAvailable: true });
+            updateSettings({ ttsProvider: "elevenlabs" });
+          }}
+          close={() => setKeyDialogOpen(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function ToggleRow(props: {
+  readonly label: string;
+  readonly checked: boolean;
+  readonly onCheckedChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="flex cursor-pointer items-center justify-between gap-2 text-foreground">
+      <span className="min-w-0 leading-snug">{props.label}</span>
+      <Switch checked={props.checked} onCheckedChange={props.onCheckedChange} />
+    </label>
+  );
+}

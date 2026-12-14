@@ -8,8 +8,3 @@ import * as Schema from "effect/Schema";
 export const clientSettingsFields = {
   sidebarActiveWaitAge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 };
-
-/** Fields spread into `ClientSettingsPatch`. */
-export const clientSettingsPatchFields = {
-  sidebarActiveWaitAge: Schema.optionalKey(Schema.Boolean),
-};

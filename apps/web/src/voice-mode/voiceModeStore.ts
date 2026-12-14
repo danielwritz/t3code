@@ -1,0 +1,556 @@
+// Fork-only: Zustand store for multi-thread live Voice Mode state and persisted settings.
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import { create } from "zustand";
+
+export type VoiceInputMode = "auto" | "direct-audio" | "stt";
+export type VoiceCaptureMode = "hands-free" | "push-to-talk";
+export type VoiceTtsProvider = "auto" | "local" | "elevenlabs" | "system";
+export type VoiceVadSensitivity = "low" | "normal" | "high";
+
+export type VoiceThreadPhase =
+  | "listening"
+  | "watching"
+  | "capturing"
+  | "sending"
+  | "thinking"
+  | "speaking"
+  | "needs-input"
+  | "error";
+
+export type VoiceMicPhase =
+  | "idle"
+  | "starting"
+  | "listening"
+  | "speech-detected"
+  | "processing"
+  | "error";
+
+/** What the narrator is saying: a real reply or alert, or a hushed read of the agent's thinking. */
+export type VoiceSpeakingKind = "reply" | "whisper";
+
+export interface VoiceThreadVoiceAssignment {
+  readonly voiceId: string;
+  readonly voiceName?: string;
+}
+
+export interface VoiceModeSettings {
+  readonly inputMode: VoiceInputMode;
+  readonly captureMode: VoiceCaptureMode;
+  readonly ttsProvider: VoiceTtsProvider;
+  readonly ttsModel: string;
+  readonly ttsVoice: string;
+  readonly ttsSpeed: number;
+  readonly vadSensitivity: VoiceVadSensitivity;
+  readonly silenceMs: number;
+  readonly bargeInEnabled: boolean;
+  readonly proactiveAnnouncements: boolean;
+  readonly conciseVoiceHint: boolean;
+  readonly speakerChimes: boolean;
+  readonly whisperThinking: boolean;
+  readonly perThreadVoice: Readonly<Record<string, VoiceThreadVoiceAssignment>>;
+}
+
+export interface VoiceThreadSession {
+  readonly threadKey: string;
+  readonly threadRef: ScopedThreadRef;
+  readonly title: string;
+  readonly muted: boolean;
+  readonly phase: VoiceThreadPhase;
+  readonly joinedAt: number;
+  readonly lastCaption: string | null;
+  readonly lastError: string | null;
+  readonly inputRouteLabel: string | null;
+  readonly directAudioSupported: boolean;
+}
+
+export interface VoiceModeState {
+  readonly settings: VoiceModeSettings;
+  readonly sessions: Readonly<Record<string, VoiceThreadSession>>;
+  readonly sessionOrder: ReadonlyArray<string>;
+  readonly micTargetKey: string | null;
+  readonly micMuted: boolean;
+  readonly speakerMuted: boolean;
+  readonly pttActive: boolean;
+  readonly micPhase: VoiceMicPhase;
+  readonly micLevel: number;
+  readonly micError: string | null;
+  readonly liveTranscript: string;
+  readonly liveTranscriptTentative: string;
+  readonly speakingThreadKey: string | null;
+  readonly speakingKind: VoiceSpeakingKind | null;
+  readonly speakingCaption: string | null;
+  readonly speakingLevel: number;
+  readonly queuedSpeechCount: number;
+  readonly effectiveTtsLabel: string | null;
+  readonly dockCollapsed: boolean;
+
+  joinThread: (input: {
+    readonly threadRef: ScopedThreadRef;
+    readonly title: string;
+    readonly focusMic?: boolean;
+  }) => string;
+  leaveThread: (threadKey: string) => void;
+  toggleThread: (input: { readonly threadRef: ScopedThreadRef; readonly title: string }) => boolean;
+  leaveAll: () => void;
+  setMicTarget: (threadKey: string | null) => void;
+  toggleMicMuted: () => void;
+  setMicMuted: (muted: boolean) => void;
+  toggleSpeakerMuted: () => void;
+  setSpeakerMuted: (muted: boolean) => void;
+  setPttActive: (active: boolean) => void;
+  toggleThreadMuted: (threadKey: string) => void;
+  setThreadMuted: (threadKey: string, muted: boolean) => void;
+  setThreadVoice: (threadKey: string, assignment: VoiceThreadVoiceAssignment | null) => void;
+  updateSettings: (patch: Partial<VoiceModeSettings>) => void;
+  patchSession: (
+    threadKey: string,
+    patch: Partial<
+      Pick<
+        VoiceThreadSession,
+        "title" | "phase" | "lastCaption" | "lastError" | "inputRouteLabel" | "directAudioSupported"
+      >
+    >,
+  ) => void;
+  setMicState: (
+    patch: Partial<
+      Pick<
+        VoiceModeState,
+        "micPhase" | "micLevel" | "micError" | "liveTranscript" | "liveTranscriptTentative"
+      >
+    >,
+  ) => void;
+  setSpeakingState: (
+    patch: Partial<
+      Pick<
+        VoiceModeState,
+        | "speakingThreadKey"
+        | "speakingKind"
+        | "speakingCaption"
+        | "speakingLevel"
+        | "queuedSpeechCount"
+        | "effectiveTtsLabel"
+      >
+    >,
+  ) => void;
+  setDockCollapsed: (collapsed: boolean) => void;
+  resetAllForTests: () => void;
+}
+
+const STORAGE_KEY = "t3code:voice-mode-settings:v1";
+
+/** Default ElevenLabs model: empirically fastest TTFB (~195 ms) with v4 voice quality. */
+export const DEFAULT_ELEVENLABS_VOICE_MODEL = "eleven_v4_turbo";
+/** Eric: smooth, natural conversational premade voice present on ElevenLabs accounts. */
+export const DEFAULT_ELEVENLABS_VOICE_ID = "cjVigY5qzO86Huf0OWal";
+
+export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
+  inputMode: "auto",
+  captureMode: "hands-free",
+  ttsProvider: "auto",
+  ttsModel: "",
+  ttsVoice: "",
+  ttsSpeed: 1.05,
+  vadSensitivity: "normal",
+  silenceMs: 650,
+  bargeInEnabled: true,
+  proactiveAnnouncements: true,
+  conciseVoiceHint: true,
+  speakerChimes: true,
+  whisperThinking: true,
+  perThreadVoice: {},
+};
+
+function clampSpeed(value: unknown): number {
+  const num = typeof value === "number" && Number.isFinite(value) ? value : 1.05;
+  return Math.max(0.7, Math.min(1.5, Math.round(num * 100) / 100));
+}
+
+function clampSilenceMs(value: unknown): number {
+  const num = typeof value === "number" && Number.isFinite(value) ? value : 650;
+  return Math.max(400, Math.min(2_500, Math.round(num)));
+}
+
+function sanitizeSettings(raw: unknown): VoiceModeSettings {
+  if (!raw || typeof raw !== "object") return DEFAULT_VOICE_MODE_SETTINGS;
+  const obj = raw as Record<string, unknown>;
+  const inputMode =
+    obj.inputMode === "auto" || obj.inputMode === "direct-audio" || obj.inputMode === "stt"
+      ? obj.inputMode
+      : DEFAULT_VOICE_MODE_SETTINGS.inputMode;
+  const captureMode =
+    obj.captureMode === "hands-free" || obj.captureMode === "push-to-talk"
+      ? obj.captureMode
+      : DEFAULT_VOICE_MODE_SETTINGS.captureMode;
+  const ttsProvider =
+    obj.ttsProvider === "auto" ||
+    obj.ttsProvider === "local" ||
+    obj.ttsProvider === "elevenlabs" ||
+    obj.ttsProvider === "system"
+      ? obj.ttsProvider
+      : DEFAULT_VOICE_MODE_SETTINGS.ttsProvider;
+  const vadSensitivity =
+    obj.vadSensitivity === "low" || obj.vadSensitivity === "normal" || obj.vadSensitivity === "high"
+      ? obj.vadSensitivity
+      : DEFAULT_VOICE_MODE_SETTINGS.vadSensitivity;
+
+  const perThreadVoice: Record<string, VoiceThreadVoiceAssignment> = {};
+  if (obj.perThreadVoice && typeof obj.perThreadVoice === "object") {
+    for (const [k, v] of Object.entries(obj.perThreadVoice as Record<string, unknown>)) {
+      if (
+        v &&
+        typeof v === "object" &&
+        typeof (v as Record<string, unknown>).voiceId === "string"
+      ) {
+        const entry = v as Record<string, unknown>;
+        perThreadVoice[k] = {
+          voiceId: entry.voiceId as string,
+          ...(typeof entry.voiceName === "string" ? { voiceName: entry.voiceName } : {}),
+        };
+      }
+    }
+  }
+
+  return {
+    inputMode,
+    captureMode,
+    ttsProvider,
+    ttsModel: typeof obj.ttsModel === "string" ? obj.ttsModel : "",
+    ttsVoice: typeof obj.ttsVoice === "string" ? obj.ttsVoice : "",
+    ttsSpeed: clampSpeed(obj.ttsSpeed),
+    vadSensitivity,
+    silenceMs: clampSilenceMs(obj.silenceMs),
+    bargeInEnabled:
+      typeof obj.bargeInEnabled === "boolean"
+        ? obj.bargeInEnabled
+        : DEFAULT_VOICE_MODE_SETTINGS.bargeInEnabled,
+    proactiveAnnouncements:
+      typeof obj.proactiveAnnouncements === "boolean"
+        ? obj.proactiveAnnouncements
+        : DEFAULT_VOICE_MODE_SETTINGS.proactiveAnnouncements,
+    conciseVoiceHint:
+      typeof obj.conciseVoiceHint === "boolean"
+        ? obj.conciseVoiceHint
+        : DEFAULT_VOICE_MODE_SETTINGS.conciseVoiceHint,
+    speakerChimes:
+      typeof obj.speakerChimes === "boolean"
+        ? obj.speakerChimes
+        : DEFAULT_VOICE_MODE_SETTINGS.speakerChimes,
+    whisperThinking:
+      typeof obj.whisperThinking === "boolean"
+        ? obj.whisperThinking
+        : DEFAULT_VOICE_MODE_SETTINGS.whisperThinking,
+    perThreadVoice,
+  };
+}
+
+function loadSettings(): VoiceModeSettings {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return DEFAULT_VOICE_MODE_SETTINGS;
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return DEFAULT_VOICE_MODE_SETTINGS;
+    return sanitizeSettings(JSON.parse(raw));
+  } catch {
+    return DEFAULT_VOICE_MODE_SETTINGS;
+  }
+}
+
+function saveSettings(settings: VoiceModeSettings): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Storage quota or private browsing; keep in memory.
+  }
+}
+
+function createInitialRuntimeState() {
+  return {
+    sessions: {} as Readonly<Record<string, VoiceThreadSession>>,
+    sessionOrder: [] as ReadonlyArray<string>,
+    micTargetKey: null as string | null,
+    micMuted: false,
+    speakerMuted: false,
+    pttActive: false,
+    micPhase: "idle" as VoiceMicPhase,
+    micLevel: 0,
+    micError: null as string | null,
+    liveTranscript: "",
+    liveTranscriptTentative: "",
+    speakingThreadKey: null as string | null,
+    speakingKind: null as VoiceSpeakingKind | null,
+    speakingCaption: null as string | null,
+    speakingLevel: 0,
+    queuedSpeechCount: 0,
+    effectiveTtsLabel: null as string | null,
+    dockCollapsed: false,
+  };
+}
+
+export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
+  settings: loadSettings(),
+  ...createInitialRuntimeState(),
+
+  joinThread: ({ threadRef, title, focusMic = true }) => {
+    const key = scopedThreadKey(threadRef);
+    set((state) => {
+      const existing = state.sessions[key];
+      const nextMicTarget = focusMic || state.micTargetKey === null ? key : state.micTargetKey;
+      const nextSession: VoiceThreadSession = existing
+        ? { ...existing, title }
+        : {
+            threadKey: key,
+            threadRef,
+            title,
+            muted: false,
+            phase: nextMicTarget === key ? "listening" : "watching",
+            joinedAt: Date.now(),
+            lastCaption: null,
+            lastError: null,
+            inputRouteLabel: null,
+            directAudioSupported: false,
+          };
+      const nextOrder = state.sessionOrder.includes(key)
+        ? state.sessionOrder
+        : [...state.sessionOrder, key];
+
+      const nextSessions: Record<string, VoiceThreadSession> = {
+        ...state.sessions,
+        [key]: nextSession,
+      };
+      // Update listening/watching role when mic target shifts.
+      for (const id of nextOrder) {
+        const s = nextSessions[id];
+        if (!s) continue;
+        if (s.phase === "listening" && id !== nextMicTarget) {
+          nextSessions[id] = { ...s, phase: "watching" };
+        } else if (s.phase === "watching" && id === nextMicTarget) {
+          nextSessions[id] = { ...s, phase: "listening" };
+        }
+      }
+
+      return {
+        sessions: nextSessions,
+        sessionOrder: nextOrder,
+        micTargetKey: nextMicTarget,
+        dockCollapsed: false,
+      };
+    });
+    return key;
+  },
+
+  leaveThread: (threadKey) => {
+    set((state) => {
+      if (!(threadKey in state.sessions)) return state;
+      const nextSessions = { ...state.sessions };
+      delete nextSessions[threadKey];
+      const nextOrder = state.sessionOrder.filter((id) => id !== threadKey);
+      const nextMicTarget =
+        state.micTargetKey === threadKey
+          ? (nextOrder[nextOrder.length - 1] ?? null)
+          : state.micTargetKey;
+
+      if (nextMicTarget && nextSessions[nextMicTarget]?.phase === "watching") {
+        nextSessions[nextMicTarget] = {
+          ...nextSessions[nextMicTarget]!,
+          phase: "listening",
+        };
+      }
+
+      return {
+        sessions: nextSessions,
+        sessionOrder: nextOrder,
+        micTargetKey: nextMicTarget,
+        ...(nextOrder.length === 0
+          ? {
+              micPhase: "idle" as const,
+              micLevel: 0,
+              micError: null,
+              liveTranscript: "",
+              liveTranscriptTentative: "",
+              pttActive: false,
+              speakingThreadKey: null,
+              speakingKind: null,
+              speakingCaption: null,
+              speakingLevel: 0,
+              queuedSpeechCount: 0,
+            }
+          : {}),
+      };
+    });
+  },
+
+  toggleThread: ({ threadRef, title }) => {
+    const key = scopedThreadKey(threadRef);
+    const active = key in get().sessions;
+    if (active) {
+      get().leaveThread(key);
+      return false;
+    }
+    get().joinThread({ threadRef, title, focusMic: true });
+    return true;
+  },
+
+  leaveAll: () => {
+    set(() => createInitialRuntimeState());
+  },
+
+  setMicTarget: (threadKey) => {
+    set((state) => {
+      if (threadKey !== null && !(threadKey in state.sessions)) return state;
+      const nextSessions = { ...state.sessions };
+      for (const id of state.sessionOrder) {
+        const s = nextSessions[id];
+        if (!s) continue;
+        if (s.phase === "listening" && id !== threadKey) {
+          nextSessions[id] = { ...s, phase: "watching" };
+        } else if (s.phase === "watching" && id === threadKey) {
+          nextSessions[id] = { ...s, phase: "listening" };
+        }
+      }
+      return { sessions: nextSessions, micTargetKey: threadKey };
+    });
+  },
+
+  toggleMicMuted: () => {
+    set((state) => ({
+      micMuted: !state.micMuted,
+      ...(!state.micMuted
+        ? { micLevel: 0, pttActive: false, liveTranscript: "", liveTranscriptTentative: "" }
+        : {}),
+    }));
+  },
+
+  setMicMuted: (muted) => {
+    set(() => ({
+      micMuted: muted,
+      ...(muted
+        ? { micLevel: 0, pttActive: false, liveTranscript: "", liveTranscriptTentative: "" }
+        : {}),
+    }));
+  },
+
+  toggleSpeakerMuted: () => {
+    set((state) => ({ speakerMuted: !state.speakerMuted }));
+  },
+
+  setSpeakerMuted: (muted) => {
+    set(() => ({ speakerMuted: muted }));
+  },
+
+  setPttActive: (active) => {
+    set(() => ({ pttActive: active }));
+  },
+
+  toggleThreadMuted: (threadKey) => {
+    set((state) => {
+      const current = state.sessions[threadKey];
+      if (!current) return state;
+      return {
+        sessions: {
+          ...state.sessions,
+          [threadKey]: { ...current, muted: !current.muted },
+        },
+      };
+    });
+  },
+
+  setThreadMuted: (threadKey, muted) => {
+    set((state) => {
+      const current = state.sessions[threadKey];
+      if (!current || current.muted === muted) return state;
+      return {
+        sessions: {
+          ...state.sessions,
+          [threadKey]: { ...current, muted },
+        },
+      };
+    });
+  },
+
+  setThreadVoice: (threadKey, assignment) => {
+    set((state) => {
+      const nextPerThread = { ...state.settings.perThreadVoice };
+      if (assignment === null || !assignment.voiceId) {
+        delete nextPerThread[threadKey];
+      } else {
+        nextPerThread[threadKey] = assignment;
+      }
+      const nextSettings: VoiceModeSettings = {
+        ...state.settings,
+        perThreadVoice: nextPerThread,
+      };
+      saveSettings(nextSettings);
+      return { settings: nextSettings };
+    });
+  },
+
+  updateSettings: (patch) => {
+    set((state) => {
+      const nextSettings = sanitizeSettings({ ...state.settings, ...patch });
+      saveSettings(nextSettings);
+      return { settings: nextSettings };
+    });
+  },
+
+  patchSession: (threadKey, patch) => {
+    set((state) => {
+      const current = state.sessions[threadKey];
+      if (!current) return state;
+      const updated = { ...current, ...patch };
+      if (
+        updated.title === current.title &&
+        updated.phase === current.phase &&
+        updated.lastCaption === current.lastCaption &&
+        updated.lastError === current.lastError &&
+        updated.inputRouteLabel === current.inputRouteLabel &&
+        updated.directAudioSupported === current.directAudioSupported
+      ) {
+        return state;
+      }
+      return {
+        sessions: {
+          ...state.sessions,
+          [threadKey]: updated,
+        },
+      };
+    });
+  },
+
+  setMicState: (patch) => {
+    set((state) => {
+      let changed = false;
+      for (const [key, value] of Object.entries(patch)) {
+        if (state[key as keyof VoiceModeState] !== value) {
+          changed = true;
+          break;
+        }
+      }
+      return changed ? patch : state;
+    });
+  },
+
+  setSpeakingState: (patch) => {
+    set((state) => {
+      let changed = false;
+      for (const [key, value] of Object.entries(patch)) {
+        if (state[key as keyof VoiceModeState] !== value) {
+          changed = true;
+          break;
+        }
+      }
+      return changed ? patch : state;
+    });
+  },
+
+  setDockCollapsed: (collapsed) => {
+    set(() => ({ dockCollapsed: collapsed }));
+  },
+
+  resetAllForTests: () => {
+    set(() => ({
+      settings: DEFAULT_VOICE_MODE_SETTINGS,
+      ...createInitialRuntimeState(),
+    }));
+  },
+}));

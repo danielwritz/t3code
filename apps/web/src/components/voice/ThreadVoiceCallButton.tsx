@@ -1,0 +1,108 @@
+// Fork-only: thread header button that starts/leaves live Voice Mode on a thread
+// and shows unmistakable live voice status (speaking, listening, muted, watching).
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import { useGT } from "gt-react";
+import { AudioLinesIcon, HeadphonesIcon, MicOffIcon, VolumeXIcon } from "lucide-react";
+import { memo } from "react";
+
+import { cn } from "~/lib/utils";
+import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { VoiceEqualizerGlyph } from "./VoiceEqualizerGlyph";
+
+export const ThreadVoiceCallButton = memo(function ThreadVoiceCallButton(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly threadTitle: string;
+}) {
+  const gt = useGT();
+  const key = scopedThreadKey(props.threadRef);
+  const session = useVoiceModeStore((s) => s.sessions[key]);
+  const isMicTarget = useVoiceModeStore((s) => s.micTargetKey === key);
+  const micMuted = useVoiceModeStore((s) => s.micMuted);
+  const speakerMuted = useVoiceModeStore((s) => s.speakerMuted);
+  const isSpeaking = useVoiceModeStore((s) => s.speakingThreadKey === key);
+  const toggleThread = useVoiceModeStore((s) => s.toggleThread);
+
+  const active = session !== undefined;
+  const muted = active && (session.muted || speakerMuted);
+  const phase = session?.phase ?? null;
+
+  const statusLabel = !active
+    ? gt`Voice`
+    : isSpeaking
+      ? gt`Speaking`
+      : muted
+        ? gt`Muted`
+        : phase === "capturing"
+          ? gt`Hearing you`
+          : phase === "sending"
+            ? gt`Sending`
+            : phase === "thinking"
+              ? gt`Thinking`
+              : phase === "needs-input"
+                ? gt`Needs input`
+                : isMicTarget
+                  ? micMuted
+                    ? gt`Mic muted`
+                    : gt`On call`
+                  : gt`Watching`;
+
+  const tooltip = !active
+    ? gt`Start live voice mode on this thread`
+    : gt`Leave voice mode on this thread`;
+
+  return (
+    <SharedTooltipTrigger
+      render={
+        <button
+          type="button"
+          data-voice-call-button={
+            active ? (isSpeaking ? "speaking" : muted ? "muted" : "active") : "idle"
+          }
+          aria-pressed={active}
+          aria-label={
+            active ? gt`Leave voice mode (${{ status: statusLabel }})` : gt`Start voice mode`
+          }
+          onClick={() => toggleThread({ threadRef: props.threadRef, title: props.threadTitle })}
+          className={cn(
+            "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-sm:mr-3 sm:h-6 [-webkit-app-region:no-drag]",
+            !active && "text-muted-foreground hover:bg-accent hover:text-foreground",
+            active &&
+              !muted &&
+              phase !== "needs-input" &&
+              "bg-success/12 text-success-foreground ring-1 ring-inset ring-success/30 hover:bg-success/20",
+            active &&
+              phase === "needs-input" &&
+              "bg-warning-surface text-warning-foreground ring-1 ring-inset ring-warning/35 hover:bg-warning/20",
+            active &&
+              muted &&
+              "bg-muted text-muted-foreground ring-1 ring-inset ring-border hover:bg-muted/80",
+          )}
+        />
+      }
+      label={tooltip}
+    >
+      {!active ? (
+        <HeadphonesIcon aria-hidden className="size-3.5 shrink-0" />
+      ) : isSpeaking ? (
+        <VoiceEqualizerGlyph active className="shrink-0" />
+      ) : muted ? (
+        <VolumeXIcon aria-hidden className="size-3.5 shrink-0" />
+      ) : isMicTarget && micMuted ? (
+        <MicOffIcon aria-hidden className="size-3.5 shrink-0" />
+      ) : (
+        <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center">
+          {isMicTarget ? (
+            <span
+              aria-hidden
+              className="absolute inline-flex size-2.5 animate-ping rounded-full bg-success/50 motion-reduce:hidden"
+            />
+          ) : null}
+          <AudioLinesIcon aria-hidden className="relative size-3.5" />
+        </span>
+      )}
+      <span className="max-sm:hidden">{statusLabel}</span>
+    </SharedTooltipTrigger>
+  );
+});
