@@ -61,6 +61,7 @@ function GroupNewThreadButton({ outline, newThreadDestinations, onNewThread }: G
   const trigger = (
     <Button
       data-sidebar-action-for={outline.id}
+      data-duet-group-new-thread=""
       variant="ghost-muted"
       size="icon-xs"
       aria-label={label}
@@ -72,32 +73,28 @@ function GroupNewThreadButton({ outline, newThreadDestinations, onNewThread }: G
       <PlusIcon />
     </Button>
   );
-  return (
-    <div className="shrink-0 opacity-0 focus-within:opacity-100 has-[[data-popup-open]]:opacity-100 pointer-coarse:opacity-100 [li:hover>&]:opacity-100 [li:focus-within>&]:opacity-100">
-      {places.length === 1 ? (
-        <SharedTooltipTrigger
-          label={label}
-          side={isMobile ? "top" : "right"}
-          sideOffset={isMobile ? 6 : 36}
-          render={trigger}
-        />
-      ) : (
-        <Menu>
-          <MenuTrigger render={trigger} />
-          <MenuPopup align="end">
-            {places.map(({ projectRef, projectLabel, environmentLabel }) => (
-              <MenuItem
-                key={`${projectRef.environmentId}:${projectRef.projectId}`}
-                onClick={() => onNewThread(projectRef)}
-              >
-                {projectLabel}
-                {environmentLabel && <MenuItemDetail>{environmentLabel}</MenuItemDetail>}
-              </MenuItem>
-            ))}
-          </MenuPopup>
-        </Menu>
-      )}
-    </div>
+  return places.length === 1 ? (
+    <SharedTooltipTrigger
+      label={label}
+      side={isMobile ? "top" : "right"}
+      sideOffset={isMobile ? 6 : 36}
+      render={trigger}
+    />
+  ) : (
+    <Menu>
+      <MenuTrigger render={trigger} />
+      <MenuPopup align="end">
+        {places.map(({ projectRef, projectLabel, environmentLabel }) => (
+          <MenuItem
+            key={`${projectRef.environmentId}:${projectRef.projectId}`}
+            onClick={() => onNewThread(projectRef)}
+          >
+            {projectLabel}
+            {environmentLabel && <MenuItemDetail>{environmentLabel}</MenuItemDetail>}
+          </MenuItem>
+        ))}
+      </MenuPopup>
+    </Menu>
   );
 }
 

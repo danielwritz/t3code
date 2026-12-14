@@ -338,6 +338,9 @@ export function SidebarThreadGroup(props: {
         <span
           className={cn(
             "min-w-3 text-center text-xs font-normal text-secondary-label tabular-nums not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
+            // Keep badges clear of +. On touch screens the count stays beside both actions.
+            "group-has-[[data-duet-group-new-thread]]/thread-group:not-any-pointer-coarse:ms-8 group-has-[[data-duet-group-new-thread]]/thread-group:any-pointer-coarse:me-8",
+            "not-any-pointer-coarse:group-has-[[data-duet-group-new-thread][data-popup-open]]/thread-group:opacity-0",
             menuOpen && "not-any-pointer-coarse:opacity-0",
           )}
         >
@@ -345,7 +348,6 @@ export function SidebarThreadGroup(props: {
           {props.outline.partial ? "+" : null}
         </span>
       </button>
-      <DuetGroupNewThreadButton {...props} />
       <Menu
         open={menuOpen}
         onOpenChange={(open) => {
@@ -359,10 +361,12 @@ export function SidebarThreadGroup(props: {
         {/* Sits over the count, which hides while this shows. The open menu takes the hover. */}
         <span
           className={cn(
-            "absolute top-1 right-0.5 bottom-0 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100 sm:right-1",
+            "absolute top-1 right-0.5 bottom-0 flex items-center gap-0.5 opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100 sm:right-1",
+            "has-[[data-duet-group-new-thread][data-popup-open]]:opacity-100 has-[[data-duet-group-new-thread]]:[&_button]:after:min-w-0",
             menuOpen && "opacity-100",
           )}
         >
+          <DuetGroupNewThreadButton {...props} />
           <MenuTrigger
             render={
               <Button
