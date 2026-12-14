@@ -13,10 +13,10 @@ import {
 } from "~/composerDraftStore";
 import { createNewThreadHandler } from "~/hooks/useHandleNewThread";
 import {
-  everythingDraftOptions,
   everythingDraftTarget,
   everythingPromotionTarget,
   matchesEverything,
+  startEverythingDraft,
 } from "./duetEverything";
 
 const env = EnvironmentId.make("local");
@@ -24,17 +24,15 @@ const dest = scopeProjectRef(env, ProjectId.make("default"));
 const store = useComposerDraftStore.getState();
 
 function setup() {
-  const state = { matches: [{ params: {} }] };
+  const state: { matches: { params: { draftId?: DraftId } }[] } = { matches: [{ params: {} }] };
   const handleNewThread = createNewThreadHandler({
     state,
     navigate: async ({ params }: { params: { draftId: DraftId } }) => {
       state.matches = [{ params }];
     },
   } as unknown as AnyRouter);
-  const start = async () => {
-    const opened = await handleNewThread(dest, everythingDraftOptions);
-    return { environmentId: env, ...opened! };
-  };
+  const start = async () =>
+    (await startEverythingDraft(dest, state.matches[0]?.params.draftId ?? null, handleNewThread))!;
   return { handleNewThread, start };
 }
 
@@ -79,12 +77,18 @@ describe("Everything drafts", () => {
     expect(everythingDraftTarget(saved)).toEqual(everythingRef);
   });
 
-  it("starts fresh even on a blank Everything draft and detects discard before visiting", async () => {
+  it("keeps the open blank Everything draft in place and starts fresh after typing or discard", async () => {
     const { start } = setup();
     const model = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" };
     store.setStickyModelSelection(model);
     const first = await start();
+    const original = store.getDraftSession(first.draftId);
+    expect(await start()).toEqual(first);
+    expect(store.getDraftSession(first.draftId)).toBe(original);
+    expect(store.getDraftSessionByLogicalProjectKey(scopedProjectKey(dest))).toBeNull();
+    store.setPrompt(first.draftId, "Keep this");
     const next = await start();
+    expect(store.getComposerDraft(first.draftId)?.prompt).toBe("Keep this");
     expect(next.draftId).not.toBe(first.draftId);
     expect(next.threadId).not.toBe(first.threadId);
     const composer = store.getComposerDraft(next.draftId);

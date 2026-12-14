@@ -1,11 +1,11 @@
 import { useAtomMount } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
 import { T, useMessages } from "gt-react";
 import { useQuietThreadShells } from "~/state/entities";
 import { threadFamilies } from "~/state/threads";
 import { DuetRows } from "./DuetTaskList";
+import { openDuetTask } from "./DuetTasksContext";
 import {
   deriveEverythingTasks,
   familyLimit,
@@ -60,13 +60,8 @@ export function DuetEverythingTasks({
   threadRef: ScopedThreadRef;
   query: string;
 }) {
-  const navigate = useNavigate();
   const queue = useEverythingQueue(threadRef, query);
   return (
-    <EverythingRows
-      queue={queue}
-      query={query}
-      select={(task) => void navigate({ to: "/tasks", search: { task: task.key } })}
-    />
+    <EverythingRows queue={queue} query={query} select={(task) => openDuetTask(threadRef, task)} />
   );
 }

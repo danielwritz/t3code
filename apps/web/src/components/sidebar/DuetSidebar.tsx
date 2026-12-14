@@ -30,12 +30,12 @@ import { threadEnvironment, threadFamilies } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import {
-  everythingDraftOptions,
   everythingDraftTarget,
   everythingKey,
   everythingPromotionTarget,
   everythingSchema,
   matchesEverything,
+  startEverythingDraft,
   useEverythingThread,
   type EverythingPointer,
 } from "../chat/duetEverything";
@@ -86,7 +86,7 @@ function useEverythingActions() {
   const update = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
-  const { handleNewThread, defaultProjectRef } = useHandleNewThread();
+  const { handleNewThread, defaultProjectRef, routeDraftId } = useHandleNewThread();
   const scratch = useScratchProject();
   const primary = usePrimaryEnvironmentId();
   const { setOpenMobile } = useSidebarMobile();
@@ -141,9 +141,9 @@ function useEverythingActions() {
         pick(true);
         return;
       }
-      const opened = await handleNewThread(dest, everythingDraftOptions);
+      const opened = await startEverythingDraft(dest, routeDraftId, handleNewThread);
       if (opened) {
-        change({ environmentId: dest.environmentId, ...opened });
+        change(opened);
         if (!env && !showedProjectFallback) {
           showedProjectFallback = true;
           toastManager.add({

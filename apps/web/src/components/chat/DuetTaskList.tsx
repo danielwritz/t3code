@@ -11,13 +11,13 @@ import { ChevronRightIcon, CircleCheckIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
-import { useRightPanelStore } from "~/rightPanelStore";
 import { threadFamilies } from "~/state/threads";
 import { useOpenThreadFamily } from "../ThreadRouteView";
 import { InlineButton } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { useDuetRowAction } from "./DuetRowActions";
+import { openDuetTask } from "./DuetTasksContext";
 import type { DuetTask } from "./duetTasksPanel.logic";
 import { useDuetTasks } from "./useDuetTasks";
 
@@ -185,17 +185,7 @@ export function DuetRows({
     const ref = task.context?.ref ?? threadRef!;
     const open = () => {
       if (select) return select(task);
-      if (!threadRef) return;
-      const { environmentId } = threadRef;
-      const panel = useRightPanelStore.getState();
-      if (task.remote)
-        panel.openLinkedThread(threadRef, {
-          ...task.remote,
-          viaEnvironmentId: environmentId,
-          title: task.title,
-        });
-      else if (task.threadId) panel.openThread(threadRef, task.threadId);
-      else panel.open(threadRef, "subagents");
+      if (threadRef) openDuetTask(threadRef, task);
     };
     const done = task.state === "resolved";
     return (

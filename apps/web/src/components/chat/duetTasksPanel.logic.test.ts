@@ -15,9 +15,11 @@ import { useClosedViewStore } from "~/closedViewStore";
 import { makeThreadFixture } from "~/test-fixtures";
 import {
   migratePersistedRightPanelState,
+  selectActiveRightPanelSurface,
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "~/rightPanelStore";
+import { backToDuetTasks, openDuetTask } from "./DuetTasksContext";
 import {
   deriveDuetTasks,
   deriveEverythingTasks,
@@ -204,12 +206,27 @@ describe("Duet tasks", () => {
       projection: { runs: [], subagents: [remote] },
     });
     expect(important).toHaveLength(2);
-    expect(important.find((task) => task.remote)).toMatchObject({
+    const linked = important.find((task) => task.remote)!;
+    expect(linked).toMatchObject({
       remote: remoteChild,
       title: "Linked task",
       preview: { lines: ["Finished"] },
       canSettle: false,
     });
+    const host = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("everything"));
+    useRightPanelStore.getState().open(host, "tasks");
+    openDuetTask(host, linked);
+    expect(
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, host),
+    ).toMatchObject({
+      kind: "linked-thread",
+      viaEnvironmentId: host.environmentId,
+      ...remoteChild,
+    });
+    backToDuetTasks(host);
+    expect(
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, host)?.kind,
+    ).toBe("tasks");
   });
 
   it("cleans markdown and clips long content to three lines", () => {
@@ -307,6 +324,43 @@ describe("Everything queue", () => {
     delegatedFrom: { ...owner, title: root.title },
     source: child("Remote"),
   };
+  it("opens another parent's Ready card and linked row in Everything and goes directly back to Tasks", () => {
+    const host = scopeThreadRef(owner.environmentId, ThreadId.make("everything"));
+    const ready = {
+      ...worker,
+      source: child("Check", {
+        latestVisibleMessage: assistant("Done"),
+        latestRunCompletedAt: at(9),
+      }),
+    };
+    const { important } = deriveEverythingTasks([root, ready, remote], host, "");
+    const active = (ref = host) =>
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, ref);
+    const panel = useRightPanelStore.getState();
+    panel.open(owner, "files");
+    panel.open(host, "tasks");
+    const card = important.find((task) => task.preview)!;
+    expect(card.context?.owner).toEqual(owner);
+    openDuetTask(host, card);
+    expect(active()).toMatchObject({ kind: "thread", threadId: worker.id });
+    backToDuetTasks(host);
+    expect(active()?.kind).toBe("tasks");
+
+    openDuetTask(
+      host,
+      important.find((task) => task.context?.ref.environmentId === remoteEnv)!,
+    );
+    expect(active()).toMatchObject({
+      kind: "linked-thread",
+      viaEnvironmentId: host.environmentId,
+      environmentId: remoteEnv,
+      threadId: remote.id,
+      title: "Remote",
+    });
+    backToDuetTasks(host);
+    expect(active()?.kind).toBe("tasks");
+    expect(active(owner)?.kind).toBe("files");
+  });
   it("walks to the listed owner, excludes forks, drafts and workflow steps, and scopes identical ids", () => {
     const nested = { ...worker, lineage: { ...worker.lineage, parentThreadId: side.id } };
     const fork = makeThreadFixture({ id: ThreadId.make("fork"), lineage });
