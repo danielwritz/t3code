@@ -53,6 +53,7 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
   const liveTranscript = useVoiceModeStore((s) => s.liveTranscript);
   const liveTranscriptTentative = useVoiceModeStore((s) => s.liveTranscriptTentative);
   const speakingThreadKey = useVoiceModeStore((s) => s.speakingThreadKey);
+  const speakingKind = useVoiceModeStore((s) => s.speakingKind);
   const speakingCaption = useVoiceModeStore((s) => s.speakingCaption);
   const speakingLevel = useVoiceModeStore((s) => s.speakingLevel);
   const effectiveTtsLabel = useVoiceModeStore((s) => s.effectiveTtsLabel);
@@ -74,13 +75,16 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
 
   const micSession = micTargetKey ? sessions[micTargetKey] : activeSessions[0];
   const isSpeaking = speakingThreadKey !== null;
+  const isWhispering = isSpeaking && speakingKind === "whisper";
   const activeLevel = isSpeaking ? speakingLevel : micMuted ? 0 : micLevel;
 
   const canAddShownThread =
     shownThreadRef !== null && shownThreadKey !== null && !(shownThreadKey in sessions);
 
   const statusText = isSpeaking
-    ? gt`Speaking`
+    ? isWhispering
+      ? gt`Thinking aloud`
+      : gt`Speaking`
     : micPhase === "error"
       ? gt`Mic error`
       : micPhase === "processing"
@@ -110,6 +114,7 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
     (isLiveCapturing ? null : speakingCaption || liveTranscript || micSession?.lastCaption || null);
 
   const isErrorCaption = Boolean(micError || micSession?.lastError);
+  const isWhisperCaption = isWhispering && !isErrorCaption && Boolean(speakingCaption);
 
   return (
     <>
@@ -326,9 +331,11 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
           ) : caption ? (
             <p
               data-voice-caption
+              data-voice-whisper={isWhisperCaption ? "true" : undefined}
               className={cn(
                 "line-clamp-2 px-1 text-xs leading-snug",
                 isErrorCaption ? "text-destructive" : "text-muted-foreground",
+                isWhisperCaption && "italic",
               )}
             >
               {caption}

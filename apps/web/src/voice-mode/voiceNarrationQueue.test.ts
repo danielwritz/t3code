@@ -223,4 +223,162 @@ describe("VoiceNarrationQueue", () => {
     expect(synthModels).toEqual(["pocket-tts-small"]);
     expect(playbackRates).toEqual([1]);
   });
+
+  describe("whispered thinking", () => {
+    interface FakePlay {
+      readonly text: string;
+      readonly rate: number;
+      readonly volume: number;
+      stopped: boolean;
+      readonly finish: () => void;
+    }
+
+    function createWhisperQueue() {
+      const synthesized: string[] = [];
+      const plays: FakePlay[] = [];
+      const chimes: string[] = [];
+      const stops: Array<string | null> = [];
+      const queue = new VoiceNarrationQueue({
+        resolveConnection: () => fakeConnection,
+        playChime: (tone) => chimes.push(tone),
+        startStreamSynthesis: async (_prep, _provider, payload) => {
+          synthesized.push(payload.text);
+          return { url: payload.text };
+        },
+        createStreamPlayer: (url, rate, volume) => {
+          let finish: () => void = () => {};
+          const done = new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          const play: FakePlay = { text: url, rate, volume, stopped: false, finish };
+          return {
+            kind: "stream",
+            play: () => {
+              plays.push(play);
+              return done;
+            },
+            stop: () => {
+              play.stopped = true;
+              finish();
+            },
+          };
+        },
+      });
+      queue.onStop((threadKey) => stops.push(threadKey));
+      const say = (threadKey: string, text: string, kind?: "reply" | "whisper") =>
+        queue.enqueue({
+          threadKey,
+          threadTitle: "Hub",
+          environmentId: envId,
+          text,
+          ...(kind ? { kind } : {}),
+        });
+      return { queue, synthesized, plays, chimes, stops, say };
+    }
+
+    it("plays whispers hushed and slightly faster, keeps only the newest waiting thought, and never synthesizes dropped ones", async () => {
+      const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "elevenlabs", ttsSpeed: 1 });
+      const { queue, synthesized, plays, say } = createWhisperQueue();
+
+      expect(say(keyA, "Thought one.", "whisper")).toBe(true);
+      await vi.waitFor(() => expect(plays).toHaveLength(1));
+      expect(plays[0]).toMatchObject({ text: "Thought one.", rate: 1.15, volume: 0.32 });
+      expect(useVoiceModeStore.getState().speakingKind).toBe("whisper");
+      // A thought must never linger as the thread's last spoken reply.
+      expect(useVoiceModeStore.getState().sessions[keyA]?.lastCaption).toBeNull();
+
+      say(keyA, "Thought two.", "whisper");
+      say(keyA, "Thought three.", "whisper");
+      expect(useVoiceModeStore.getState().queuedSpeechCount).toBe(1);
+
+      plays[0]!.finish();
+      await vi.waitFor(() => expect(plays).toHaveLength(2));
+      expect(plays[1]!.text).toBe("Thought three.");
+      expect(synthesized).toEqual(["Thought one.", "Thought three."]);
+
+      plays[1]!.finish();
+      await vi.waitFor(() => expect(queue.isSpeaking()).toBe(false));
+      await vi.waitFor(() => expect(useVoiceModeStore.getState().speakingKind).toBeNull());
+    });
+
+    it("cuts whispers for one thread without firing onStop, then plays the reply at full volume", async () => {
+      const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+      const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Vanguard" });
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "elevenlabs", ttsSpeed: 1 });
+      const { queue, plays, stops, say } = createWhisperQueue();
+
+      say(keyA, "Thought one.", "whisper");
+      await vi.waitFor(() => expect(plays).toHaveLength(1));
+      say(keyA, "Thought two.", "whisper");
+
+      queue.stopWhispersForThread(keyB);
+      expect(plays[0]!.stopped).toBe(false);
+
+      queue.stopWhispersForThread(keyA);
+      expect(plays[0]!.stopped).toBe(true);
+      expect(queue.isSpeaking()).toBe(false);
+      expect(useVoiceModeStore.getState()).toMatchObject({
+        speakingThreadKey: null,
+        speakingKind: null,
+        queuedSpeechCount: 0,
+      });
+
+      say(keyA, "Here is the answer.");
+      await vi.waitFor(() => expect(plays).toHaveLength(2));
+      expect(plays[1]).toMatchObject({ text: "Here is the answer.", rate: 1, volume: 1 });
+      expect(useVoiceModeStore.getState().speakingKind).toBe("reply");
+
+      // A reply is never preempted by later thinking, and stopping whispers leaves it alone.
+      expect(say(keyA, "Late thought.", "whisper")).toBe(false);
+      queue.stopWhispersForThread(keyA);
+      expect(plays[1]!.stopped).toBe(false);
+      expect(stops).toEqual([]);
+    });
+
+    it("lets another thread's reply cut in at once, still announced as a speaker change", async () => {
+      const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+      const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Vanguard" });
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "elevenlabs", ttsSpeed: 1 });
+      const { plays, chimes, say } = createWhisperQueue();
+
+      say(keyA, "Reply from A.");
+      await vi.waitFor(() => expect(plays).toHaveLength(1));
+      plays[0]!.finish();
+
+      await vi.waitFor(() => expect(useVoiceModeStore.getState().speakingKind).toBeNull());
+      say(keyB, "Thought from B.", "whisper");
+      await vi.waitFor(() => expect(plays).toHaveLength(2));
+      expect(plays[1]!.text).toBe("Thought from B.");
+      expect(chimes).toEqual([]);
+
+      say(keyB, "Reply from B.");
+      await vi.waitFor(() => expect(plays).toHaveLength(3));
+      expect(plays[1]!.stopped).toBe(true);
+      expect(plays[2]!.text).toBe("In Hub: Reply from B.");
+      expect(chimes).toEqual(["switch"]);
+    });
+
+    it("hushes the System voice too", async () => {
+      const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "system", ttsSpeed: 1.5 });
+      const calls: Array<{ readonly rate: number; readonly volume: number }> = [];
+      const queue = new VoiceNarrationQueue({
+        createSystemPlayer: (_text, _voice, rate, _language, volume) => {
+          calls.push({ rate, volume });
+          return { kind: "system", play: async () => {}, stop: () => {} };
+        },
+      });
+      queue.enqueue({
+        threadKey: keyA,
+        threadTitle: "Hub",
+        environmentId: envId,
+        text: "Quiet thought.",
+        kind: "whisper",
+      });
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      expect(calls[0]!.volume).toBe(0.32);
+      expect(calls[0]!.rate).toBeCloseTo(1.725);
+    });
+  });
 });

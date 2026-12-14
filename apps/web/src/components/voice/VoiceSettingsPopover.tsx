@@ -487,6 +487,11 @@ export function VoiceSettingsPopover(props: {
                 onCheckedChange={(checked) => updateSettings({ proactiveAnnouncements: checked })}
               />
               <ToggleRow
+                label={gt`Whisper thinking aloud while agent thinks`}
+                checked={settings.whisperThinking}
+                onCheckedChange={(checked) => updateSettings({ whisperThinking: checked })}
+              />
+              <ToggleRow
                 label={gt`Interrupt agent when I start talking`}
                 checked={settings.bargeInEnabled}
                 onCheckedChange={(checked) => updateSettings({ bargeInEnabled: checked })}

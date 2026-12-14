@@ -21,6 +21,7 @@ import {
   DEFAULT_ELEVENLABS_VOICE_ID,
   DEFAULT_ELEVENLABS_VOICE_MODEL,
   useVoiceModeStore,
+  type VoiceSpeakingKind,
   type VoiceTtsProvider,
 } from "./voiceModeStore";
 
@@ -33,7 +34,16 @@ export interface NarrationItem {
   readonly priority?: "normal" | "high";
   /** Announces speaker switch when multiple voice threads are active. */
   readonly announceSpeaker?: boolean;
+  /** `whisper` is hushed live thinking that always yields to a `reply`. Defaults to `reply`. */
+  readonly kind?: VoiceSpeakingKind;
 }
+
+const WHISPER_VOLUME = 0.32;
+const WHISPER_RATE_MULTIPLIER = 1.15;
+const MAX_PLAYBACK_RATE = 2;
+
+const isWhisper = (entry: QueuedEntry | null | undefined): boolean =>
+  entry?.item.kind === "whisper";
 
 export interface ResolvedTtsBackend {
   readonly provider: "local" | "elevenlabs" | "system";
@@ -72,12 +82,13 @@ export interface NarrationQueueDrivers {
     },
     signal: AbortSignal,
   ) => Promise<{ readonly url: string }>;
-  readonly createStreamPlayer: (url: string, speed: number) => PreparedAudioHandle;
+  readonly createStreamPlayer: (url: string, speed: number, volume: number) => PreparedAudioHandle;
   readonly createSystemPlayer: (
     text: string,
     voice: string,
     speed: number,
     language: string,
+    volume: number,
   ) => PreparedAudioHandle;
   readonly playChime: (tone: "switch" | "alert" | "ready") => void;
   readonly resolveConnection: (environmentId: EnvironmentId) => PreparedConnection | null;
@@ -116,12 +127,13 @@ export function playSoftVoiceChime(tone: "switch" | "alert" | "ready"): void {
   }
 }
 
-function defaultStreamPlayer(url: string, speed: number): PreparedAudioHandle {
+function defaultStreamPlayer(url: string, speed: number, volume: number): PreparedAudioHandle {
   const audio = new Audio();
   audio.crossOrigin = "anonymous";
   audio.src = url;
   audio.defaultPlaybackRate = speed;
   audio.playbackRate = speed;
+  audio.volume = volume;
   let stopLevels: (() => void) | null = null;
   let settle: (() => void) | null = null;
 
@@ -166,6 +178,7 @@ function defaultSystemPlayer(
   voice: string,
   speed: number,
   language: string,
+  volume: number,
 ): PreparedAudioHandle {
   let done: (() => void) | null = null;
   let utterance: SpeechSynthesisUtterance | null = null;
@@ -184,6 +197,7 @@ function defaultSystemPlayer(
         const nextUtterance = new SpeechSynthesisUtterance(text);
         utterance = nextUtterance;
         nextUtterance.rate = speed;
+        nextUtterance.volume = volume;
         if (language && language !== "auto") nextUtterance.lang = language;
         if (voice) {
           const match = synth.getVoices().find((v) => v.voiceURI === voice || v.name === voice);
@@ -423,10 +437,24 @@ export class VoiceNarrationQueue {
     if (!session) return false;
     const text = input.text.trim();
     if (!text) return false;
+    const whisper = input.kind === "whisper";
 
     // Always update the thread's latest caption even when muted so captions stay helpful.
-    store.patchSession(input.threadKey, { lastCaption: text });
+    // Thinking is excluded: this caption outlives playback and would read as a real reply.
+    if (!whisper) store.patchSession(input.threadKey, { lastCaption: text });
     if (store.speakerMuted || session.muted) return false;
+
+    if (whisper) {
+      const replyPending = [this.activeEntry, ...this.queue].some(
+        (entry) => entry?.item.threadKey === input.threadKey && !isWhisper(entry),
+      );
+      if (replyPending) return false;
+      // Only the newest thought may wait, so whispers never lag behind the agent.
+      this.dropQueuedWhispers(input.threadKey);
+    } else {
+      // A real reply never waits behind a whisper, whichever thread is whispering.
+      this.cutWhispers(null);
+    }
 
     const multiActive = store.sessionOrder.length > 1;
     const threadVoice = store.settings.perThreadVoice[input.threadKey]?.voiceId;
@@ -444,6 +472,7 @@ export class VoiceNarrationQueue {
       resolveConnection: this.drivers.resolveConnection,
     });
 
+    // No whisper can be active or queued here when `input` is a reply, so these are all replies.
     const speakerChanged =
       multiActive &&
       (this.lastSpokenThreadKey !== null || this.activeEntry !== null || this.queue.length > 0) &&
@@ -452,7 +481,7 @@ export class VoiceNarrationQueue {
         this.lastSpokenThreadKey) !== input.threadKey;
 
     const shouldPrefixSpeaker =
-      (input.announceSpeaker ?? speakerChanged) && multiActive && !threadVoice;
+      !whisper && (input.announceSpeaker ?? speakerChanged) && multiActive && !threadVoice;
     const shortTitle = input.threadTitle
       .replace(/^[^\p{L}\p{N}]+/u, "")
       .trim()
@@ -467,7 +496,7 @@ export class VoiceNarrationQueue {
       preparedPromise: null,
     };
 
-    if (input.priority === "high") {
+    if (input.priority === "high" && !whisper) {
       this.queue.unshift(entry);
     } else {
       this.queue.push(entry);
@@ -495,6 +524,7 @@ export class VoiceNarrationQueue {
     }
     useVoiceModeStore.getState().setSpeakingState({
       speakingThreadKey: null,
+      speakingKind: null,
       speakingCaption: null,
       speakingLevel: 0,
       queuedSpeechCount: 0,
@@ -520,6 +550,43 @@ export class VoiceNarrationQueue {
     this.notifyStopped(threadKey);
   }
 
+  /**
+   * Cuts off this thread's whispers so its real reply can start at once. Unlike `stopThread` this
+   * never fires `onStop`, which would mark the reply that is about to speak as interrupted.
+   */
+  stopWhispersForThread(threadKey: string): void {
+    this.cutWhispers(threadKey);
+  }
+
+  /** Drops queued whispers for `threadKey`, or for every thread when `null`. */
+  private dropQueuedWhispers(threadKey: string | null): void {
+    this.queue = this.queue.filter((entry) => {
+      if (!isWhisper(entry) || (threadKey !== null && entry.item.threadKey !== threadKey)) {
+        return true;
+      }
+      entry.abort.abort();
+      return false;
+    });
+    this.syncCounts();
+  }
+
+  private cutWhispers(threadKey: string | null): void {
+    this.dropQueuedWhispers(threadKey);
+    const active = this.activeEntry;
+    if (!active || !isWhisper(active)) return;
+    if (threadKey !== null && active.item.threadKey !== threadKey) return;
+    active.abort.abort();
+    this.activeHandle?.stop();
+    this.activeHandle = null;
+    this.activeEntry = null;
+    useVoiceModeStore.getState().setSpeakingState({
+      speakingThreadKey: null,
+      speakingKind: null,
+      speakingCaption: null,
+      speakingLevel: 0,
+    });
+  }
+
   private syncCounts(): void {
     useVoiceModeStore.getState().setSpeakingState({
       queuedSpeechCount: this.queue.length,
@@ -531,12 +598,17 @@ export class VoiceNarrationQueue {
 
     const run = async (): Promise<PreparedAudioHandle> => {
       const { backend, effectiveText, abort } = entry;
+      const whisper = isWhisper(entry);
+      const volume = whisper ? WHISPER_VOLUME : 1;
+      const rateFor = (speed: number) =>
+        whisper ? Math.min(MAX_PLAYBACK_RATE, speed * WHISPER_RATE_MULTIPLIER) : speed;
       if (backend.provider === "system" || !backend.prepared) {
         return this.drivers.createSystemPlayer(
           effectiveText,
           backend.voice,
-          backend.speed,
+          rateFor(backend.speed),
           backend.language,
+          volume,
         );
       }
       try {
@@ -555,7 +627,7 @@ export class VoiceNarrationQueue {
         const catalog = this.catalogs[backend.provider];
         const playbackRate =
           catalog && speechSpeedAppliedByProvider(catalog, backend.model) ? 1 : backend.speed;
-        return this.drivers.createStreamPlayer(started.url, playbackRate);
+        return this.drivers.createStreamPlayer(started.url, rateFor(playbackRate), volume);
       } catch (error) {
         if (abort.signal.aborted) throw error;
         // Graceful instant fallback to System voice so the user never gets stuck in silence.
@@ -563,7 +635,13 @@ export class VoiceNarrationQueue {
         useVoiceModeStore.getState().patchSession(entry.item.threadKey, {
           lastError: `${backend.label} fell back to System voice: ${reason}`,
         });
-        return this.drivers.createSystemPlayer(effectiveText, "", backend.speed, backend.language);
+        return this.drivers.createSystemPlayer(
+          effectiveText,
+          "",
+          rateFor(backend.speed),
+          backend.language,
+          volume,
+        );
       }
     };
 
@@ -573,10 +651,13 @@ export class VoiceNarrationQueue {
     return entry.preparedPromise;
   }
 
-  /** Pre-synthesizes the next 1 queued sentence in parallel while current audio plays. */
+  /**
+   * Pre-synthesizes the next 1 queued sentence in parallel while current audio plays. A waiting
+   * whisper is skipped: a newer thought usually replaces it, which would waste paid synthesis.
+   */
   private prefetchLookahead(): void {
     const next = this.queue[0];
-    if (next && !next.preparedPromise && !next.abort.signal.aborted) {
+    if (next && !isWhisper(next) && !next.preparedPromise && !next.abort.signal.aborted) {
       void this.prepareEntry(next);
     }
   }
@@ -596,10 +677,12 @@ export class VoiceNarrationQueue {
         }
 
         this.activeEntry = entry;
+        const whisper = isWhisper(entry);
         // Start lookahead synthesis for the next sentence immediately!
         this.prefetchLookahead();
 
         if (
+          !whisper &&
           store.settings.speakerChimes &&
           store.sessionOrder.length > 1 &&
           this.lastSpokenThreadKey !== null &&
@@ -610,10 +693,12 @@ export class VoiceNarrationQueue {
 
         store.setSpeakingState({
           speakingThreadKey: entry.item.threadKey,
+          speakingKind: whisper ? "whisper" : "reply",
           speakingCaption: entry.item.text,
           effectiveTtsLabel: entry.backend.label,
         });
-        store.patchSession(entry.item.threadKey, { phase: "speaking" });
+        // A whispering thread is still thinking, so its phase stays as it is.
+        if (!whisper) store.patchSession(entry.item.threadKey, { phase: "speaking" });
 
         try {
           const handle = await this.prepareEntry(entry);
@@ -627,7 +712,8 @@ export class VoiceNarrationQueue {
             continue;
           }
           this.activeHandle = handle;
-          this.lastSpokenThreadKey = entry.item.threadKey;
+          // Whispers are unannounced, so the reply after one still announces its thread.
+          if (!whisper) this.lastSpokenThreadKey = entry.item.threadKey;
           await handle.play((level) => {
             if (this.activeEntry === entry) {
               useVoiceModeStore.getState().setSpeakingState({ speakingLevel: level });
@@ -659,6 +745,7 @@ export class VoiceNarrationQueue {
       if (this.activeEntry === null) {
         useVoiceModeStore.getState().setSpeakingState({
           speakingThreadKey: null,
+          speakingKind: null,
           speakingCaption: null,
           speakingLevel: 0,
           queuedSpeechCount: this.queue.length,
