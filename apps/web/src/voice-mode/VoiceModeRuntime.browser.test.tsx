@@ -391,4 +391,140 @@ describe("VoiceModeRuntime regressions", () => {
       expect.objectContaining({ text: "Got it, switching gears right away." }),
     );
   });
+
+  it("prewarms local speech on join, streams live partial transcripts while speaking, and cancels on short-click abort", async () => {
+    using harness = createTestHarness();
+    const prewarmSpy = vi.fn();
+    const feedSpy = vi.fn();
+    const cancelSpy = vi.fn();
+    let partialCallback:
+      | ((text: { readonly committed: string; readonly tentative: string }) => void)
+      | null = null;
+    const fakeHandle = {
+      feed: (pcm: Float32Array) => feedSpy(pcm[0]),
+      finish: async () => ({ text: "deploy the fix", routeLabel: "Live Local STT" }),
+      cancel: () => cancelSpy(),
+      closed: Promise.resolve(),
+    };
+
+    const streamingDrivers: Partial<VoiceRuntimeDrivers> = {
+      ...harness.drivers,
+      readConnection: () => ({ httpBaseUrl: "http://127.0.0.1:3773" }) as never,
+      prewarmSpeech: prewarmSpy,
+      createLiveSpeechStream: (input) => {
+        partialCallback = input.onPartial;
+        return fakeHandle;
+      },
+    };
+
+    harness.dispatchSpy.mockImplementation(
+      async (
+        _utterance: unknown,
+        context: { readonly liveStream?: { readonly finish: () => Promise<unknown> } },
+      ) => {
+        expect(context.liveStream).toBe(fakeHandle);
+        return { route: "local-stt", transcript: "deploy the fix", routeLabel: "Live Local STT" };
+      },
+    );
+
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using _screen = await render(<VoiceModeRuntime drivers={streamingDrivers} />);
+
+    // Prewarm runs immediately on join so the local GPU model is loaded before first speech.
+    expect(prewarmSpy).toHaveBeenCalledTimes(1);
+
+    // Speech starts with pre-roll chunks -> live stream opens and receives pre-roll + live chunks.
+    const preRoll = new Float32Array([7]);
+    const liveChunk = new Float32Array([8]);
+    await act(async () => {
+      harness.getMicConfig()!.onSpeechStart(false, [preRoll]);
+      harness.getMicConfig()!.onSpeechChunk?.(liveChunk);
+      partialCallback?.({ committed: "deploy", tentative: "the" });
+    });
+    expect(feedSpy).toHaveBeenNthCalledWith(1, 7);
+    expect(feedSpy).toHaveBeenNthCalledWith(2, 8);
+    expect(useVoiceModeStore.getState().liveTranscript).toBe("deploy");
+    expect(useVoiceModeStore.getState().liveTranscriptTentative).toBe("the");
+
+    // End of speech hands the live stream to dispatchUtterance.
+    await act(async () => {
+      harness.getMicConfig()!.onUtterance(makeUtterance(9));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(harness.dispatchSpy).toHaveBeenCalledTimes(1);
+    expect(useVoiceModeStore.getState().liveTranscript).toBe("deploy the fix");
+    expect(useVoiceModeStore.getState().liveTranscriptTentative).toBe("");
+
+    // Short false trigger cancels cleanly and closes the server stream without leaking.
+    await act(async () => {
+      harness.getMicConfig()!.onSpeechStart(false, [preRoll]);
+      harness.getMicConfig()!.onSpeechCancel?.();
+    });
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(useVoiceModeStore.getState().liveTranscript).toBe("");
+  });
+
+  it("drops an in-progress utterance when leaving its thread in a multi-thread call instead of redirecting it to another thread", async () => {
+    using harness = createTestHarness();
+    const cancelSpy = vi.fn();
+    const dispatchedTargets: string[] = [];
+
+    const streamingDrivers: Partial<VoiceRuntimeDrivers> = {
+      ...harness.drivers,
+      readConnection: () => ({ httpBaseUrl: "http://127.0.0.1:3773" }) as never,
+      prewarmSpeech: () => {},
+      createLiveSpeechStream: () => ({
+        feed: () => {},
+        finish: async () => ({ text: "next message", routeLabel: "Live Local STT" }),
+        cancel: () => cancelSpy(),
+        closed: Promise.resolve(),
+      }),
+    };
+
+    harness.dispatchSpy.mockImplementation(
+      async (
+        _utterance: unknown,
+        context: { readonly threadRef: { readonly threadId: string } },
+      ) => {
+        dispatchedTargets.push(context.threadRef.threadId);
+        return { route: "local-stt", transcript: "next message", routeLabel: "Live Local STT" };
+      },
+    );
+
+    // Two threads active: Thread B joined first, then Thread A focused for mic.
+    useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Thread B" });
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A", focusMic: true });
+    await using _screen = await render(<VoiceModeRuntime drivers={streamingDrivers} />);
+
+    // User starts speaking to Thread A, then clicks Leave on Thread A mid-utterance.
+    await act(async () => {
+      harness.getMicConfig()!.onSpeechStart(false, [new Float32Array([1])]);
+      harness.getMicConfig()!.onSpeechChunk?.(new Float32Array([2]));
+    });
+    await act(async () => {
+      useVoiceModeStore.getState().leaveThread(keyA);
+    });
+    // Live stream for Thread A is cancelled immediately, and micTarget shifts to Thread B.
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(useVoiceModeStore.getState().micTargetKey).toBe(scopedThreadKey(refB));
+
+    // When the abandoned utterance ends (after silence hang-time or extra speech), it MUST NOT go to Thread B.
+    await act(async () => {
+      harness.getMicConfig()!.onUtterance(makeUtterance(10));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dispatchedTargets).toEqual([]);
+    expect(useVoiceModeStore.getState().micPhase).toBe("listening");
+
+    // A brand-new utterance spoken afterward DOES go to Thread B cleanly.
+    await act(async () => {
+      harness.getMicConfig()!.onSpeechStart(false, [new Float32Array([3])]);
+      harness.getMicConfig()!.onUtterance(makeUtterance(11));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dispatchedTargets).toEqual(["thread-b"]);
+  });
 });

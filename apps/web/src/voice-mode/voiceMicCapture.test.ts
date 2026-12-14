@@ -103,5 +103,41 @@ describe("VoiceActivityDetector", () => {
     });
     expect(f2.bargeInTriggered).toBe(true);
     expect(f2.speechStarted).toBe(true);
+    expect(f2.initialChunks?.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("emits initial pre-roll chunks on speech start, streams active chunks, and signals cancel on too-short clicks", () => {
+    const vad = new VoiceActivityDetector();
+    const quiet = toneChunk(0.002);
+    const click = toneChunk(0.12, 800); // 50 ms short noise spike
+
+    // One quiet pre-roll frame + short 50ms spike -> starts speech with pre-roll.
+    vad.pushChunk({
+      chunk: quiet,
+      sensitivity: "normal",
+      silenceLimitMs: 100,
+      agentSpeaking: false,
+      bargeInEnabled: true,
+    });
+    const started = vad.pushChunk({
+      chunk: click,
+      sensitivity: "normal",
+      silenceLimitMs: 100,
+      agentSpeaking: false,
+      bargeInEnabled: true,
+    });
+    expect(started.speechStarted).toBe(true);
+    expect(started.initialChunks).toHaveLength(2);
+
+    // Silence ends the clip while total samples remain below MIN_UTTERANCE_SAMPLES (4480).
+    const canceled = vad.pushChunk({
+      chunk: toneChunk(0.001, 1_600),
+      sensitivity: "normal",
+      silenceLimitMs: 100,
+      agentSpeaking: false,
+      bargeInEnabled: true,
+    });
+    expect(canceled.utterance).toBeNull();
+    expect(canceled.speechCanceled).toBe(true);
   });
 });

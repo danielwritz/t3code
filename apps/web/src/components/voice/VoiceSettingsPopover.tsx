@@ -43,9 +43,9 @@ export function VoiceSettingsPopover(props: {
 }) {
   const gt = useGT();
   const silencePresets = [
-    { ms: 650, label: gt`Fast (0.65s)` },
-    { ms: 950, label: gt`Normal (0.95s)` },
-    { ms: 1400, label: gt`Relaxed (1.4s)` },
+    { ms: 500, label: gt`Fast (0.5s)` },
+    { ms: 650, label: gt`Normal (0.65s)` },
+    { ms: 1100, label: gt`Relaxed (1.1s)` },
   ] as const;
   const settings = useVoiceModeStore((s) => s.settings);
   const updateSettings = useVoiceModeStore((s) => s.updateSettings);

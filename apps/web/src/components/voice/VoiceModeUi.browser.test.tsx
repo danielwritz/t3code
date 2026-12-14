@@ -161,6 +161,23 @@ describe("Voice Mode UI indicators & mute controls", () => {
     await page.getByRole("button", { name: "Expand voice dock" }).click();
     expect(document.querySelector('[data-voice-dock="expanded"]')).not.toBeNull();
 
+    // Live real-time streaming transcript shows committed + tentative text while speaking.
+    await act(async () => {
+      useVoiceModeStore.getState().setMicMuted(true);
+    });
+    await act(async () => {
+      useVoiceModeStore.getState().setMicState({
+        micPhase: "speech-detected",
+        micError: null,
+        liveTranscript: "check the build",
+        liveTranscriptTentative: "status now",
+      });
+    });
+    const liveEl = document.querySelector("[data-voice-live-transcript]");
+    expect(liveEl).not.toBeNull();
+    expect(liveEl?.textContent).toContain("check the build");
+    expect(liveEl?.textContent).toContain("status now");
+
     // End all voice calls cleans up dock completely.
     await page.getByRole("button", { name: "End voice mode" }).click();
     expect(useVoiceModeStore.getState().sessionOrder).toEqual([]);

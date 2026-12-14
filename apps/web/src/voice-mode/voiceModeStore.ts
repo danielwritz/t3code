@@ -72,6 +72,7 @@ export interface VoiceModeState {
   readonly micLevel: number;
   readonly micError: string | null;
   readonly liveTranscript: string;
+  readonly liveTranscriptTentative: string;
   readonly speakingThreadKey: string | null;
   readonly speakingCaption: string | null;
   readonly speakingLevel: number;
@@ -107,7 +108,12 @@ export interface VoiceModeState {
     >,
   ) => void;
   setMicState: (
-    patch: Partial<Pick<VoiceModeState, "micPhase" | "micLevel" | "micError" | "liveTranscript">>,
+    patch: Partial<
+      Pick<
+        VoiceModeState,
+        "micPhase" | "micLevel" | "micError" | "liveTranscript" | "liveTranscriptTentative"
+      >
+    >,
   ) => void;
   setSpeakingState: (
     patch: Partial<
@@ -140,7 +146,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   ttsVoice: "",
   ttsSpeed: 1.05,
   vadSensitivity: "normal",
-  silenceMs: 950,
+  silenceMs: 650,
   bargeInEnabled: true,
   proactiveAnnouncements: true,
   conciseVoiceHint: true,
@@ -154,8 +160,8 @@ function clampSpeed(value: unknown): number {
 }
 
 function clampSilenceMs(value: unknown): number {
-  const num = typeof value === "number" && Number.isFinite(value) ? value : 950;
-  return Math.max(450, Math.min(2_500, Math.round(num)));
+  const num = typeof value === "number" && Number.isFinite(value) ? value : 650;
+  return Math.max(400, Math.min(2_500, Math.round(num)));
 }
 
 function sanitizeSettings(raw: unknown): VoiceModeSettings {
@@ -259,6 +265,7 @@ function createInitialRuntimeState() {
     micLevel: 0,
     micError: null as string | null,
     liveTranscript: "",
+    liveTranscriptTentative: "",
     speakingThreadKey: null as string | null,
     speakingCaption: null as string | null,
     speakingLevel: 0,
@@ -348,6 +355,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
               micLevel: 0,
               micError: null,
               liveTranscript: "",
+              liveTranscriptTentative: "",
               pttActive: false,
               speakingThreadKey: null,
               speakingCaption: null,
@@ -394,14 +402,18 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
   toggleMicMuted: () => {
     set((state) => ({
       micMuted: !state.micMuted,
-      ...(!state.micMuted ? { micLevel: 0, pttActive: false, liveTranscript: "" } : {}),
+      ...(!state.micMuted
+        ? { micLevel: 0, pttActive: false, liveTranscript: "", liveTranscriptTentative: "" }
+        : {}),
     }));
   },
 
   setMicMuted: (muted) => {
     set(() => ({
       micMuted: muted,
-      ...(muted ? { micLevel: 0, pttActive: false, liveTranscript: "" } : {}),
+      ...(muted
+        ? { micLevel: 0, pttActive: false, liveTranscript: "", liveTranscriptTentative: "" }
+        : {}),
     }));
   },
 

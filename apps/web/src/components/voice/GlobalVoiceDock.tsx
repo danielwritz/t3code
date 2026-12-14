@@ -51,6 +51,7 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
   const micLevel = useVoiceModeStore((s) => s.micLevel);
   const micError = useVoiceModeStore((s) => s.micError);
   const liveTranscript = useVoiceModeStore((s) => s.liveTranscript);
+  const liveTranscriptTentative = useVoiceModeStore((s) => s.liveTranscriptTentative);
   const speakingThreadKey = useVoiceModeStore((s) => s.speakingThreadKey);
   const speakingCaption = useVoiceModeStore((s) => s.speakingCaption);
   const speakingLevel = useVoiceModeStore((s) => s.speakingLevel);
@@ -96,13 +97,17 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
                   ? gt`Hold to talk`
                   : gt`Listening`;
 
+  const isLiveCapturing =
+    micPhase === "speech-detected" ||
+    pttActive ||
+    (micPhase === "processing" && Boolean(liveTranscript.trim() || liveTranscriptTentative.trim()));
+
+  const hasLiveWords = Boolean(liveTranscript.trim() || liveTranscriptTentative.trim());
+
   const caption =
     micError ||
     micSession?.lastError ||
-    speakingCaption ||
-    liveTranscript ||
-    micSession?.lastCaption ||
-    null;
+    (isLiveCapturing ? null : speakingCaption || liveTranscript || micSession?.lastCaption || null);
 
   const isErrorCaption = Boolean(micError || micSession?.lastError);
 
@@ -299,8 +304,26 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
             ) : null}
           </div>
 
-          {/* Live spoken caption or error */}
-          {caption ? (
+          {/* Live real-time transcript while speaking, or spoken caption / error */}
+          {!isErrorCaption && isLiveCapturing ? (
+            <p
+              data-voice-caption
+              data-voice-live-transcript
+              className="line-clamp-3 px-1 text-xs leading-snug text-foreground"
+            >
+              {hasLiveWords ? (
+                <>
+                  {liveTranscript ? <span>{liveTranscript}</span> : null}
+                  {liveTranscript && liveTranscriptTentative ? " " : null}
+                  {liveTranscriptTentative ? (
+                    <span className="italic text-muted-foreground">{liveTranscriptTentative}</span>
+                  ) : null}
+                </>
+              ) : (
+                <span className="text-muted-foreground">{gt`Listening…`}</span>
+              )}
+            </p>
+          ) : caption ? (
             <p
               data-voice-caption
               className={cn(

@@ -3,7 +3,6 @@
 // (Local streaming Whisper/Parakeet/Moonshine or Cloud ElevenLabs/OpenAI/OpenRouter/xAI).
 import {
   getCloudSpeechKeys,
-  getEnvironmentSpeechStatus,
   transcribeCloudPcm,
   transcribeEnvironmentPcm,
 } from "@t3tools/client-runtime/voice-input";
@@ -16,12 +15,11 @@ import {
   type RuntimeMode,
   type ScopedThreadRef,
   type ServerProvider,
-  type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
+import { encodeSpeechPcm16 } from "@t3tools/shared/speech";
 
 import { msg } from "gt-react";
 
-import { getClientSettings } from "../hooks/useSettings";
 import { m } from "../i18n/messages";
 import { newMessageId } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -34,6 +32,12 @@ import {
   resolveThreadAudioCapability,
   uploadVoiceWavAttachment,
 } from "./voiceDirectAudio";
+import {
+  buildVoiceTranscriptionOptions,
+  getCachedSpeechStatus,
+  invalidateCachedSpeechStatus,
+  type LiveSpeechStreamHandle,
+} from "./voiceLiveTranscriber";
 import type { CapturedVoiceUtterance } from "./voiceMicCapture";
 import type { VoiceInputMode } from "./voiceModeStore";
 
@@ -53,6 +57,8 @@ export interface VoiceDispatchContext {
   readonly conciseVoiceHint: boolean;
   readonly cloudSpeechProvider?: CloudSpeechProvider;
   readonly cloudSpeechModel?: string;
+  /** Optional real-time WebSocket stream already fed with this utterance's audio. */
+  readonly liveStream?: LiveSpeechStreamHandle | null;
   readonly onStatus?: (status: string) => void;
   readonly signal?: AbortSignal;
 }
@@ -63,21 +69,36 @@ export interface VoiceDispatchResult {
   readonly routeLabel: string;
 }
 
-function buildTranscriptionOptions(): SpeechTranscriptionOptions {
-  const settings = getClientSettings();
-  return {
-    speechLanguage: settings?.speechLanguage ?? "auto",
-    speechTranslateToEnglish: settings?.speechTranslateToEnglish ?? false,
-    speechSilenceFiltering: settings?.speechSilenceFiltering ?? true,
-    speechRemoveFillerWords: settings?.speechRemoveFillerWords ?? true,
-    speechCorrectionWord: settings?.speechCorrectionWord ?? "",
-    speechCustomWords: settings?.speechCustomWords ?? [],
-    speechHints: [],
-  };
-}
+const BATCH_TRANSCRIBE_TIMEOUT_MS = 45_000;
 
-function float32ToPcmBytes(samples: Float32Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-  return new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+function combineTimeoutSignal(
+  callerSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): {
+  readonly signal: AbortSignal;
+  readonly cleanup: () => void;
+  readonly didTimeout: () => boolean;
+} {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = globalThis.setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("Voice transcription timed out."));
+  }, timeoutMs);
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal?.aborted) {
+    controller.abort(callerSignal.reason);
+  } else {
+    callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      globalThis.clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", onCallerAbort);
+    },
+    didTimeout: () => timedOut,
+  };
 }
 
 async function transcribeViaT3(input: {
@@ -95,75 +116,92 @@ async function transcribeViaT3(input: {
   if (!prepared) {
     throw new Error("Environment is disconnected.");
   }
-  const options = buildTranscriptionOptions();
-  const pcmBytes = float32ToPcmBytes(input.pcm16k);
-  const canSend = () => !input.signal?.aborted;
+  const options = buildVoiceTranscriptionOptions();
+  // Send compact 16-bit PCM (half the payload size of Float32); older servers auto-widen.
+  const pcm16 = { s16le: encodeSpeechPcm16(input.pcm16k) };
+  const guard = combineTimeoutSignal(input.signal, BATCH_TRANSCRIBE_TIMEOUT_MS);
+  const canSend = () => !guard.signal.aborted;
 
-  // 1. If user explicitly configured a cloud STT destination in T3 settings, honor it first.
-  if (input.preferredCloud) {
-    const { text } = await runEnvironmentSpeech(
-      transcribeCloudPcm(
-        prepared,
-        input.preferredCloud,
-        pcmBytes,
-        options,
-        canSend,
-        input.preferredCloudModel as never,
-      ),
-      input.signal ? { signal: input.signal } : undefined,
+  try {
+    // 1. If user explicitly configured a cloud STT destination in T3 settings, honor it first.
+    if (input.preferredCloud) {
+      const { text } = await runEnvironmentSpeech(
+        transcribeCloudPcm(
+          prepared,
+          input.preferredCloud,
+          pcm16,
+          options,
+          canSend,
+          input.preferredCloudModel as never,
+        ),
+        { signal: guard.signal },
+      );
+      return {
+        text: text.trim(),
+        route: "cloud-stt",
+        label:
+          input.preferredCloud === "elevenlabs"
+            ? m(msg("ElevenLabs STT"))
+            : `${input.preferredCloud} STT`,
+      };
+    }
+
+    // 2. Prefer T3's local environment STT if a model is installed (fast & $0).
+    const status = await getCachedSpeechStatus(prepared, { signal: guard.signal }).catch(
+      () => null,
     );
-    return {
-      text: text.trim(),
-      route: "cloud-stt",
-      label:
-        input.preferredCloud === "elevenlabs"
-          ? m(msg("ElevenLabs STT"))
-          : `${input.preferredCloud} STT`,
-    };
-  }
 
-  // 2. Prefer T3's local environment STT if a model is ready (fast & $0).
-  const status = await runEnvironmentSpeech(
-    getEnvironmentSpeechStatus(prepared),
-    input.signal ? { signal: input.signal } : undefined,
-  ).catch(() => null);
+    if (status && status.supported && status.state !== "missing-model") {
+      try {
+        const { text } = await runEnvironmentSpeech(
+          transcribeEnvironmentPcm(prepared, pcm16, options, canSend),
+          { signal: guard.signal },
+        );
+        return { text: text.trim(), route: "local-stt", label: m(msg("Local STT")) };
+      } catch (error) {
+        if (guard.didTimeout()) {
+          throw new Error("Voice transcription timed out.", { cause: error });
+        }
+        invalidateCachedSpeechStatus(prepared);
+        throw error;
+      }
+    }
 
-  if (status && status.supported && status.state === "ready") {
-    const { text } = await runEnvironmentSpeech(
-      transcribeEnvironmentPcm(prepared, pcmBytes, options, canSend),
-      input.signal ? { signal: input.signal } : undefined,
+    // 3. Otherwise check if ElevenLabs (or another cloud STT key) is already configured on the server.
+    const keys = await runEnvironmentSpeech(getCloudSpeechKeys(prepared), {
+      signal: guard.signal,
+    }).catch(() => null);
+
+    const cloudCandidates: ReadonlyArray<CloudSpeechProvider> = [
+      "elevenlabs",
+      "openai",
+      "xai",
+      "openrouter",
+    ];
+    const availableCloud = cloudCandidates.find((provider) => keys?.[provider] === true);
+    if (availableCloud) {
+      const { text } = await runEnvironmentSpeech(
+        transcribeCloudPcm(prepared, availableCloud, pcm16, options, canSend),
+        { signal: guard.signal },
+      );
+      return {
+        text: text.trim(),
+        route: "cloud-stt",
+        label: availableCloud === "elevenlabs" ? m(msg("ElevenLabs STT")) : `${availableCloud} STT`,
+      };
+    }
+
+    throw new Error(
+      "No speech-to-text model is ready for this text-only model. Download a local speech model or add an ElevenLabs key in Settings → Voice, or switch this thread to Gemini 4 Neon / GPT-6.3 Astra for direct audio.",
     );
-    return { text: text.trim(), route: "local-stt", label: m(msg("Local STT")) };
+  } catch (error) {
+    if (guard.didTimeout()) {
+      throw new Error("Voice transcription timed out.", { cause: error });
+    }
+    throw error;
+  } finally {
+    guard.cleanup();
   }
-
-  // 3. Otherwise check if ElevenLabs (or another cloud STT key) is already configured on the server.
-  const keys = await runEnvironmentSpeech(
-    getCloudSpeechKeys(prepared),
-    input.signal ? { signal: input.signal } : undefined,
-  ).catch(() => null);
-
-  const cloudCandidates: ReadonlyArray<CloudSpeechProvider> = [
-    "elevenlabs",
-    "openai",
-    "xai",
-    "openrouter",
-  ];
-  const availableCloud = cloudCandidates.find((provider) => keys?.[provider] === true);
-  if (availableCloud) {
-    const { text } = await runEnvironmentSpeech(
-      transcribeCloudPcm(prepared, availableCloud, pcmBytes, options, canSend),
-      input.signal ? { signal: input.signal } : undefined,
-    );
-    return {
-      text: text.trim(),
-      route: "cloud-stt",
-      label: availableCloud === "elevenlabs" ? m(msg("ElevenLabs STT")) : `${availableCloud} STT`,
-    };
-  }
-
-  throw new Error(
-    "No speech-to-text model is ready for this text-only model. Download a local speech model or add an ElevenLabs key in Settings → Voice, or switch this thread to Gemini 4 Neon / GPT-6.3 Astra for direct audio.",
-  );
 }
 
 /**
@@ -187,6 +225,7 @@ export async function dispatchVoiceUtterance(
   const runtimeMode = context.runtimeMode ?? DEFAULT_RUNTIME_MODE;
 
   if (useDirectAudio) {
+    context.liveStream?.cancel();
     context.onStatus?.(`Uploading audio to ${capability.providerLabel}…`);
     const wavBlob = encodePcmFloat32ToWavBlob(utterance.pcm16k, utterance.sampleRate);
     const attachment = await uploadVoiceWavAttachment({
@@ -227,14 +266,33 @@ export async function dispatchVoiceUtterance(
     };
   }
 
-  context.onStatus?.("Transcribing…");
-  const transcribed = await transcribeViaT3({
-    environmentId: context.threadRef.environmentId,
-    pcm16k: utterance.pcm16k,
-    ...(context.cloudSpeechProvider ? { preferredCloud: context.cloudSpeechProvider } : {}),
-    ...(context.cloudSpeechModel ? { preferredCloudModel: context.cloudSpeechModel } : {}),
-    ...(context.signal ? { signal: context.signal } : {}),
-  });
+  let transcribed: {
+    readonly text: string;
+    readonly route: "local-stt" | "cloud-stt";
+    readonly label: string;
+  } | null = null;
+
+  if (context.liveStream) {
+    const streamed = await context.liveStream.finish(context.signal);
+    if (streamed !== null) {
+      transcribed = {
+        text: streamed.text,
+        route: "local-stt",
+        label: streamed.routeLabel,
+      };
+    }
+  }
+
+  if (!transcribed) {
+    context.onStatus?.("Transcribing…");
+    transcribed = await transcribeViaT3({
+      environmentId: context.threadRef.environmentId,
+      pcm16k: utterance.pcm16k,
+      ...(context.cloudSpeechProvider ? { preferredCloud: context.cloudSpeechProvider } : {}),
+      ...(context.cloudSpeechModel ? { preferredCloudModel: context.cloudSpeechModel } : {}),
+      ...(context.signal ? { signal: context.signal } : {}),
+    });
+  }
 
   if (!transcribed.text) {
     return null;
