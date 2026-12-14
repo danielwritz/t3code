@@ -1,0 +1,243 @@
+// Fork-only: the native Call Desk. A floating drawer for the live phone call and the Hub board.
+// While it is closed, a pill keeps a live call in sight.
+import { useGT } from "gt-react";
+import {
+  CheckIcon,
+  CopyIcon,
+  MinusIcon,
+  PhoneCallIcon,
+  PhoneOffIcon,
+  Volume2Icon,
+  VolumeXIcon,
+  XIcon,
+} from "lucide-react";
+import { useState } from "react";
+
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import {
+  CALL_DESK_START_COMMAND,
+  creditMinutes,
+  hangUp,
+  isCallLive,
+  noteTyping,
+  retryServer,
+  sendTestAlert,
+  sendTypedNote,
+  setAnnounceFinished,
+  setDrawerOpen,
+  startCall,
+  toggleSpeakerMuted,
+  useCallDeskStore,
+} from "../../voice-mode/callDeskClient";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Switch } from "../ui/switch";
+import { CallDeskBoard, CallDeskThreadOpener, CallDeskTranscript } from "./CallDeskPanels";
+import { CallDeskPill, CallMicButton, CallTimer, CallWaveform } from "./CallDeskPill";
+
+export function CallDeskDrawer(props: { readonly hidden?: boolean }) {
+  const drawerOpen = useCallDeskStore((s) => s.drawerOpen);
+  const callPhase = useCallDeskStore((s) => s.callPhase);
+  return (
+    <>
+      <CallDeskThreadOpener />
+      {drawerOpen && !props.hidden ? (
+        <CallDeskPanel />
+      ) : callPhase === "idle" ? null : (
+        <CallDeskPill />
+      )}
+    </>
+  );
+}
+
+function useStatusLabel(): string {
+  const gt = useGT();
+  const phase = useCallDeskStore((s) => s.callPhase);
+  const micMuted = useCallDeskStore((s) => s.micMuted);
+  const offline = useCallDeskStore((s) => s.serverStatus === "offline");
+  switch (phase) {
+    case "connecting":
+      return gt`Connecting`;
+    case "speaking":
+      return gt`Speaking`;
+    case "thinking":
+      return gt`Thinking`;
+    case "listening":
+      return micMuted ? gt`Mic muted` : gt`Listening`;
+    default:
+      return offline ? gt`Offline` : gt`Ready`;
+  }
+}
+
+function CallDeskPanel() {
+  const gt = useGT();
+  const phase = useCallDeskStore((s) => s.callPhase);
+  const offline = useCallDeskStore((s) => s.serverStatus === "offline");
+  const credits = useCallDeskStore((s) => s.creditsRemaining);
+  const creditsLimit = useCallDeskStore((s) => s.creditsLimit);
+  const error = useCallDeskStore((s) => s.error);
+  const status = useStatusLabel();
+  const live = isCallLive(phase);
+  const creditsLow = credits !== null && creditsLimit !== null && credits < creditsLimit * 0.1;
+  return (
+    <section
+      aria-label={gt`Call Desk`}
+      data-call-desk="drawer"
+      className="fixed right-3 bottom-3 z-110 flex max-h-[80vh] w-[min(26rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-2xl bg-popover text-popover-foreground shadow-xl ring-1 ring-border max-sm:right-2 max-sm:bottom-2 [-webkit-app-region:no-drag]"
+    >
+      <header className="flex shrink-0 items-center gap-2 px-4 pt-3 pb-2">
+        <h2 className="text-sm font-semibold">{gt`Call Desk`}</h2>
+        <Badge
+          data-call-desk-status
+          variant={live ? "success" : offline ? "warning" : "secondary"}
+          aria-live="polite"
+        >
+          {status}
+        </Badge>
+        <span className="flex-1" />
+        {credits === null ? null : (
+          <Badge variant={creditsLow ? "warning" : "outline"}>
+            {gt`~${{ minutes: creditMinutes(credits) }} min`}
+          </Badge>
+        )}
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label={live ? gt`Minimize Call Desk` : gt`Close Call Desk`}
+          onClick={() => setDrawerOpen(false)}
+        >
+          {live ? <MinusIcon /> : <XIcon />}
+        </Button>
+      </header>
+      {offline ? <OfflineBanner /> : null}
+      {error && !(offline && !live) ? (
+        <p role="alert" className="px-4 pb-2 text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
+      <CallControls />
+      <CallDeskTranscript />
+      {live && phase !== "connecting" ? <NoteForm /> : null}
+      <CallDeskBoard />
+    </section>
+  );
+}
+
+function OfflineBanner() {
+  const gt = useGT();
+  const { copyToClipboard, isCopied } = useCopyToClipboard();
+  return (
+    <div
+      data-call-desk-offline
+      className="mx-4 mb-2 flex flex-col gap-2 rounded-lg bg-warning-surface px-3 py-2 text-xs text-warning-foreground"
+    >
+      <p>{gt`Call Desk server isn't running on port 8879. Start it with this command, then retry.`}</p>
+      <code className="font-mono text-2xs break-all">{CALL_DESK_START_COMMAND}</code>
+      <div className="flex gap-2">
+        <Button type="button" size="xs" variant="outline" onClick={retryServer}>
+          {gt`Retry`}
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          onClick={() => copyToClipboard(CALL_DESK_START_COMMAND)}
+        >
+          {isCopied ? <CheckIcon /> : <CopyIcon />}
+          {isCopied ? gt`Copied` : gt`Copy command`}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function CallControls() {
+  const gt = useGT();
+  const phase = useCallDeskStore((s) => s.callPhase);
+  const offline = useCallDeskStore((s) => s.serverStatus === "offline");
+  const startedAt = useCallDeskStore((s) => s.startedAt);
+  const speakerMuted = useCallDeskStore((s) => s.speakerMuted);
+  const announceFinished = useCallDeskStore((s) => s.announceFinished);
+  const live = isCallLive(phase);
+  return (
+    <div className="flex shrink-0 flex-col gap-2 border-b border-border px-4 pb-3">
+      <div className="flex items-center gap-2">
+        {live ? (
+          <Button type="button" size="sm" variant="destructive" onClick={hangUp}>
+            <PhoneOffIcon />
+            {gt`Hang up`}
+          </Button>
+        ) : (
+          <Button type="button" size="sm" disabled={offline} onClick={() => void startCall()}>
+            <PhoneCallIcon />
+            {gt`Start call`}
+          </Button>
+        )}
+        {startedAt === null ? null : (
+          <>
+            <CallMicButton />
+            <Button
+              type="button"
+              size="icon-xs"
+              variant={speakerMuted ? "destructive" : "ghost"}
+              aria-label={speakerMuted ? gt`Unmute call speaker` : gt`Mute call speaker`}
+              aria-pressed={speakerMuted}
+              onClick={toggleSpeakerMuted}
+            >
+              {speakerMuted ? <VolumeXIcon /> : <Volume2Icon />}
+            </Button>
+            <CallWaveform />
+            <span className="text-xs text-muted-foreground">
+              <CallTimer startedAt={startedAt} />
+            </span>
+          </>
+        )}
+      </div>
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <label className="flex cursor-pointer items-center gap-2">
+          <Switch size="sm" checked={announceFinished} onCheckedChange={setAnnounceFinished} />
+          {gt`Announce finished`}
+        </label>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost-muted"
+          disabled={offline}
+          onClick={sendTestAlert}
+        >
+          {gt`Test alert`}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function NoteForm() {
+  const gt = useGT();
+  const [note, setNote] = useState("");
+  return (
+    <form
+      className="flex shrink-0 items-center gap-2 px-4 pb-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (sendTypedNote(note)) setNote("");
+      }}
+    >
+      <Input
+        size="sm"
+        aria-label={gt`Note for the call`}
+        placeholder={gt`Type a note or paste a link…`}
+        value={note}
+        onChange={(event) => {
+          setNote(event.target.value);
+          noteTyping();
+        }}
+      />
+      <Button type="submit" size="sm" variant="secondary" disabled={note.trim() === ""}>
+        {gt`Send`}
+      </Button>
+    </form>
+  );
+}

@@ -1,12 +1,20 @@
 // Fork-only: thread header button that starts/leaves live Voice Mode on a thread
-// and shows unmistakable live voice status (speaking, listening, muted, watching).
+// and shows unmistakable live voice status (speaking, listening, muted, watching), next to the
+// button that opens the Call Desk.
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { AudioLinesIcon, HeadphonesIcon, MicOffIcon, VolumeXIcon } from "lucide-react";
+import {
+  AudioLinesIcon,
+  HeadphonesIcon,
+  MicOffIcon,
+  PhoneCallIcon,
+  VolumeXIcon,
+} from "lucide-react";
 import { memo } from "react";
 
 import { cn } from "~/lib/utils";
+import { isCallLive, setDrawerOpen, useCallDeskStore } from "../../voice-mode/callDeskClient";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { VoiceEqualizerGlyph } from "./VoiceEqualizerGlyph";
@@ -53,56 +61,96 @@ export const ThreadVoiceCallButton = memo(function ThreadVoiceCallButton(props: 
     : gt`Leave voice mode on this thread`;
 
   return (
+    <span className="inline-flex shrink-0 items-center gap-1 max-sm:mr-3">
+      <SharedTooltipTrigger
+        render={
+          <button
+            type="button"
+            data-voice-call-button={
+              active ? (isSpeaking ? "speaking" : muted ? "muted" : "active") : "idle"
+            }
+            aria-pressed={active}
+            aria-label={
+              active ? gt`Leave voice mode (${{ status: statusLabel }})` : gt`Start voice mode`
+            }
+            onClick={() => toggleThread({ threadRef: props.threadRef, title: props.threadTitle })}
+            className={cn(
+              "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:h-6 [-webkit-app-region:no-drag]",
+              !active && "text-muted-foreground hover:bg-accent hover:text-foreground",
+              active &&
+                !muted &&
+                phase !== "needs-input" &&
+                "bg-success/12 text-success-foreground ring-1 ring-inset ring-success/30 hover:bg-success/20",
+              active &&
+                phase === "needs-input" &&
+                "bg-warning-surface text-warning-foreground ring-1 ring-inset ring-warning/35 hover:bg-warning/20",
+              active &&
+                muted &&
+                "bg-muted text-muted-foreground ring-1 ring-inset ring-border hover:bg-muted/80",
+            )}
+          />
+        }
+        label={tooltip}
+      >
+        {!active ? (
+          <HeadphonesIcon aria-hidden className="size-3.5 shrink-0" />
+        ) : isSpeaking ? (
+          <VoiceEqualizerGlyph active className="shrink-0" />
+        ) : muted ? (
+          <VolumeXIcon aria-hidden className="size-3.5 shrink-0" />
+        ) : isMicTarget && micMuted ? (
+          <MicOffIcon aria-hidden className="size-3.5 shrink-0" />
+        ) : (
+          <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center">
+            {isMicTarget ? (
+              <span
+                aria-hidden
+                className="absolute inline-flex size-2.5 animate-ping rounded-full bg-success/50 motion-reduce:hidden"
+              />
+            ) : null}
+            <AudioLinesIcon aria-hidden className="relative size-3.5" />
+          </span>
+        )}
+        <span className="max-sm:hidden">{statusLabel}</span>
+      </SharedTooltipTrigger>
+      <CallDeskButton />
+    </span>
+  );
+});
+
+function CallDeskButton() {
+  const gt = useGT();
+  const drawerOpen = useCallDeskStore((s) => s.drawerOpen);
+  const live = useCallDeskStore((s) => isCallLive(s.callPhase));
+  return (
     <SharedTooltipTrigger
       render={
         <button
           type="button"
-          data-voice-call-button={
-            active ? (isSpeaking ? "speaking" : muted ? "muted" : "active") : "idle"
-          }
-          aria-pressed={active}
-          aria-label={
-            active ? gt`Leave voice mode (${{ status: statusLabel }})` : gt`Start voice mode`
-          }
-          onClick={() => toggleThread({ threadRef: props.threadRef, title: props.threadTitle })}
+          data-call-desk-button={live ? "live" : "idle"}
+          aria-expanded={drawerOpen}
+          aria-label={live ? gt`Call Desk (on a call)` : gt`Call Desk`}
+          onClick={() => setDrawerOpen(!drawerOpen)}
           className={cn(
-            "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-sm:mr-3 sm:h-6 [-webkit-app-region:no-drag]",
-            !active && "text-muted-foreground hover:bg-accent hover:text-foreground",
-            active &&
-              !muted &&
-              phase !== "needs-input" &&
-              "bg-success/12 text-success-foreground ring-1 ring-inset ring-success/30 hover:bg-success/20",
-            active &&
-              phase === "needs-input" &&
-              "bg-warning-surface text-warning-foreground ring-1 ring-inset ring-warning/35 hover:bg-warning/20",
-            active &&
-              muted &&
-              "bg-muted text-muted-foreground ring-1 ring-inset ring-border hover:bg-muted/80",
+            "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:h-6 [-webkit-app-region:no-drag]",
+            live
+              ? "bg-success/12 text-success-foreground ring-1 ring-inset ring-success/30 hover:bg-success/20"
+              : "text-muted-foreground hover:bg-accent hover:text-foreground",
           )}
         />
       }
-      label={tooltip}
+      label={live ? gt`Call Desk: a call is live` : gt`Call your threads`}
     >
-      {!active ? (
-        <HeadphonesIcon aria-hidden className="size-3.5 shrink-0" />
-      ) : isSpeaking ? (
-        <VoiceEqualizerGlyph active className="shrink-0" />
-      ) : muted ? (
-        <VolumeXIcon aria-hidden className="size-3.5 shrink-0" />
-      ) : isMicTarget && micMuted ? (
-        <MicOffIcon aria-hidden className="size-3.5 shrink-0" />
-      ) : (
-        <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center">
-          {isMicTarget ? (
-            <span
-              aria-hidden
-              className="absolute inline-flex size-2.5 animate-ping rounded-full bg-success/50 motion-reduce:hidden"
-            />
-          ) : null}
-          <AudioLinesIcon aria-hidden className="relative size-3.5" />
-        </span>
-      )}
-      <span className="max-sm:hidden">{statusLabel}</span>
+      <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center">
+        {live ? (
+          <span
+            aria-hidden
+            className="absolute inline-flex size-2.5 animate-ping rounded-full bg-success/50 motion-reduce:hidden"
+          />
+        ) : null}
+        <PhoneCallIcon aria-hidden className="relative size-3.5" />
+      </span>
+      <span className="max-sm:hidden">{live ? gt`On call` : gt`Call Desk`}</span>
     </SharedTooltipTrigger>
   );
-});
+}

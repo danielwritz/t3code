@@ -29,6 +29,7 @@ import { VoiceWaveform } from "../chat/VoiceInputPill";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { CallDeskDrawer } from "./CallDeskDrawer";
 import { VoiceEqualizerGlyph } from "./VoiceEqualizerGlyph";
 import { VoiceSettingsPopover } from "./VoiceSettingsPopover";
 
@@ -119,6 +120,7 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
   return (
     <>
       <VoiceModeRuntime {...(props.hidden !== undefined ? { paused: props.hidden } : {})} />
+      <CallDeskDrawer {...(props.hidden !== undefined ? { hidden: props.hidden } : {})} />
       {props.hidden || activeSessions.length === 0 ? null : dockCollapsed ? (
         <div
           data-voice-dock="collapsed"
