@@ -1,4 +1,9 @@
 import {
+  DUET_WORKSPACE_DEFAULTS,
+  DuetWorkspaceSettingsRow,
+  duetWorkspaceChangedLabels,
+} from "./DuetWorkspaceSetting";
+import {
   GROUPED_WORKING_DEFAULTS,
   GroupedWorkingSettingsRow,
   groupedWorkingChangedLabels,
@@ -576,6 +581,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt`Working section`]
       : []),
+    ...duetWorkspaceChangedLabels(settings, gt),
     ...groupedWorkingChangedLabels(settings, gt),
     ...waitAgeChangedLabels(settings, gt),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
@@ -780,6 +786,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+      ...DUET_WORKSPACE_DEFAULTS,
       ...GROUPED_WORKING_DEFAULTS,
       ...WAIT_AGE_DEFAULTS,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
@@ -1038,6 +1045,7 @@ export function GeneralSettingsPanel() {
             />
           }
         />
+        <DuetWorkspaceSettingsRow />
         <GroupedWorkingSettingsRow />
         <WaitAgeSettingsRow />
       </SettingsSection>

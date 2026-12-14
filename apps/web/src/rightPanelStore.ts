@@ -8,6 +8,7 @@ import { msg } from "gt-react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
+import { getClientSettings } from "./hooks/useSettings";
 import { useClosedViewStore } from "./closedViewStore";
 import { m } from "./i18n/messages";
 import { resolveStorage } from "./lib/storage";
@@ -567,9 +568,19 @@ const updateThread = (
   threadKey: string,
   updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
 ): RightPanelStoreData => {
-  const current = state.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
-  const byThreadKey = updateThreadStateMap(state.byThreadKey, threadKey, updater);
-  const next = byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
+  const stored = state.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
+  const current = visiblePanel(stored);
+  const byThreadKey = updateThreadStateMap(state.byThreadKey, threadKey, () => {
+    const changed = updater(current);
+    if (changed === current) return stored;
+    if (current === stored || changed.surfaces.some((tab) => tab.kind === "tasks")) return changed;
+    // Edits to visible tabs (including Close all) must leave the hidden tab in storage.
+    const surfaces = [...changed.surfaces];
+    const index = stored.surfaces.findIndex((tab) => tab.kind === "tasks");
+    surfaces.splice(index, 0, stored.surfaces[index]!);
+    return { ...changed, surfaces };
+  });
+  const next = visiblePanel(byThreadKey[threadKey] ?? EMPTY_THREAD_STATE);
   let threadPanelVisibilityByThreadKey = state.threadPanelVisibilityByThreadKey;
 
   if (!current.isOpen && next.isOpen) {
@@ -1810,12 +1821,36 @@ export function withoutConversationSurfaces(state: ThreadRightPanelState): Threa
   return fallback ? { ...state, surfaces, activeSurfaceId: fallback.id } : EMPTY_THREAD_STATE;
 }
 
+// React and the close animation both require a stable snapshot. Never rewrite saved
+// tabs on a setting change, including during startup before settings have loaded.
+const withoutTasks = new WeakMap<ThreadRightPanelState, ThreadRightPanelState>();
+function visiblePanel(state: ThreadRightPanelState): ThreadRightPanelState {
+  if (
+    !state.surfaces.some((tab) => tab.kind === "tasks") ||
+    getClientSettings().duetWorkspaceEnabled
+  )
+    return state;
+  const cached = withoutTasks.get(state);
+  if (cached) return cached;
+  const surfaces = state.surfaces.filter((tab) => tab.kind !== "tasks");
+  const hidden = state.activeSurfaceId === "tasks";
+  const activeSurfaceId = hidden ? (surfaces[0]?.id ?? null) : state.activeSurfaceId;
+  const closed = hidden && activeSurfaceId === null;
+  const visible = { ...state, surfaces, activeSurfaceId };
+  if (closed) {
+    visible.isOpen = false;
+    delete visible.maximized;
+  }
+  withoutTasks.set(state, visible);
+  return visible;
+}
+
 export function selectThreadRightPanelState(
   byThreadKey: Record<string, ThreadRightPanelState>,
   ref: ScopedThreadRef | null | undefined,
 ): ThreadRightPanelState {
   if (!ref) return EMPTY_THREAD_STATE;
-  return byThreadKey[scopedThreadKey(ref)] ?? EMPTY_THREAD_STATE;
+  return visiblePanel(byThreadKey[scopedThreadKey(ref)] ?? EMPTY_THREAD_STATE);
 }
 
 export function isRightPanelOpen(ref: ScopedThreadRef | null): boolean {

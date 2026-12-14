@@ -11,11 +11,12 @@ import { isListedThreadLineage, type ScopedThreadRef } from "@t3tools/contracts"
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { LayersIcon, ListChecksIcon, EllipsisIcon } from "lucide-react";
-import { useState, type ComponentProps } from "react";
+import { use, useState, type ComponentProps } from "react";
 import { SidebarThreadHeader } from "./SidebarThreadHeader";
-import type { useDuetEmptyGroups } from "./DuetGroupControls";
+import { SidebarContext, type useDuetEmptyGroups } from "./DuetGroupControls";
 import { useHandleNewThread } from "~/hooks/useHandleNewThread";
 import { getLocalStorageItem } from "~/hooks/useLocalStorage";
+import { getClientSettings } from "~/hooks/useSettings";
 import { useScratchProject } from "~/hooks/useScratchProject";
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
@@ -45,21 +46,21 @@ import { Dialog, DialogPopup, DialogTitle, DialogHeader } from "../ui/dialog";
 import { Menu, MenuTrigger, MenuPopup, MenuItem } from "../ui/menu";
 import { SidebarMenuButton, useSidebarMobile } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
-export { useDuetEmptyGroups } from "./DuetGroupControls";
+export { useDuetEmptyGroups, SidebarProvider } from "./DuetGroupControls";
 import { useSidebarDrafts as useDraftRows } from "./SidebarDraftBlock";
 export { draftTerminalLabel, SidebarDraftBlock, useDraftTerminalLabels } from "./SidebarDraftBlock";
 
 // Keep the draft out of the jump list as well as the rendered draft block.
 export function useSidebarDrafts(...args: Parameters<typeof useDraftRows>) {
   const rows = useDraftRows(...args);
-  const [saved] = useEverythingThread();
+  const saved = use(SidebarContext)?.saved;
   return saved?.draftId
     ? { ...rows, draftIds: rows.draftIds.filter((id) => id !== saved.draftId) }
     : rows;
 }
 
 export function useDuetHideEverything(threads: readonly EnvironmentThreadShell[]) {
-  const [saved] = useEverythingThread();
+  const saved = use(SidebarContext)?.saved;
   return saved
     ? threads.filter((t) => !matchesEverything(saved, scopeThreadRef(t.environmentId, t.id)))
     : threads;
@@ -94,7 +95,11 @@ function useEverythingActions() {
   const [picking, pick] = useState(false);
   const [busy, setBusy] = useState(false);
   const follow = async (ref: ScopedThreadRef, enabled: boolean) => {
-    if (!readEnvironmentSupportsAutoSettleOptOut(ref.environmentId)) return false;
+    if (
+      !getClientSettings().duetWorkspaceEnabled ||
+      !readEnvironmentSupportsAutoSettleOptOut(ref.environmentId)
+    )
+      return false;
     const result = await setThreadAutoSettle(ref, enabled);
     if (result._tag === "Failure")
       toastManager.add({ type: "error", title: gt`Could not change auto-settle behavior` });
@@ -107,12 +112,13 @@ function useEverythingActions() {
     else await follow(ref, true);
   };
   const change = (next: EverythingPointer | null) => {
-    if (matchesEverything(saved, next)) return;
+    if (!getClientSettings().duetWorkspaceEnabled || matchesEverything(saved, next)) return;
     save(next);
     if (saved?.autoSettleSetByUs) void follow(saved, true);
     if (next && !next.draftId) void keep(next);
   };
   const promote = (shell: EnvironmentThreadShell) => {
+    if (!getClientSettings().duetWorkspaceEnabled) return;
     // Claim the draft before dispatch: Strict Mode and another mounted sidebar can see the same shell.
     const target = everythingPromotionTarget(
       getLocalStorageItem(everythingKey, everythingSchema),
@@ -259,7 +265,7 @@ export function ThreadHeader({
 }: ComponentProps<typeof SidebarThreadHeader> & { groups: ReturnType<typeof useDuetEmptyGroups> }) {
   return (
     <>
-      <DuetTopNav />
+      {use(SidebarContext) && <DuetTopNav />}
       <SidebarThreadHeader {...props} projectScope={groups.withButton(projectScope)} />
     </>
   );

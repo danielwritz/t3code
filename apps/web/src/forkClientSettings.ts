@@ -8,6 +8,7 @@ import { getLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorag
  * schema, which drops keys it doesn't know, so a custom frontend keeps its own copy of them.
  */
 const ForkClientSettings = Schema.Struct({
+  duetWorkspaceEnabled: ClientSettingsSchema.fields.duetWorkspaceEnabled,
   sidebarWorkingShelfGrouped: ClientSettingsSchema.fields.sidebarWorkingShelfGrouped,
   sidebarActiveWaitAge: ClientSettingsSchema.fields.sidebarActiveWaitAge,
   modelPickerUsageWeekly: ClientSettingsSchema.fields.modelPickerUsageWeekly,
@@ -20,6 +21,7 @@ export function writeForkClientSettings(settings: ClientSettings): void {
   setLocalStorageItem(
     STORAGE_KEY,
     {
+      duetWorkspaceEnabled: settings.duetWorkspaceEnabled,
       sidebarWorkingShelfGrouped: settings.sidebarWorkingShelfGrouped,
       sidebarActiveWaitAge: settings.sidebarActiveWaitAge,
       modelPickerUsageWeekly: settings.modelPickerUsageWeekly,

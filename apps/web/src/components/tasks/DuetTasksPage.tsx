@@ -1,3 +1,4 @@
+import { useDuetWorkspace } from "~/duetWorkspace";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
@@ -150,6 +151,32 @@ function Inspector({
 }
 
 export function DuetTasksPage() {
+  const enabled = useDuetWorkspace();
+  const navigate = useNavigate();
+  if (enabled) return <EnabledTasksPage />;
+  return (
+    <SidebarInset className="h-dvh min-h-0 min-w-0">
+      <WorkspacePageHeader electron={isElectron} />
+      <div className="grid flex-1 place-items-center p-4">
+        <section className="flex flex-col items-center gap-5 rounded-xl border border-border bg-card p-6 text-center shadow-sm">
+          <h1 className="text-base font-medium">
+            <T>Tasks view is turned off</T>
+          </h1>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button variant="outline" onClick={() => void navigate({ to: "/" })}>
+              <T>Go home</T>
+            </Button>
+            <Button onClick={() => void navigate({ to: "/settings/general" })}>
+              <T>Open Settings</T>
+            </Button>
+          </div>
+        </section>
+      </div>
+    </SidebarInset>
+  );
+}
+
+function EnabledTasksPage() {
   const navigate = useNavigate();
   const { task } = useSearch({ from: "/_chat/tasks" });
   const [saved] = useEverythingThread();

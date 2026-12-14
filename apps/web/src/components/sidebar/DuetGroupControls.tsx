@@ -8,7 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { EllipsisIcon, FolderIcon, FolderPlusIcon, PlusIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { createContext, use, useState, type ReactNode } from "react";
 import type { useHandleNewThread } from "~/hooks/useHandleNewThread";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useClientSettings } from "~/hooks/useSettings";
@@ -39,6 +39,7 @@ import {
   pruneGroups,
   visibleGroups,
 } from "./duetEmptyGroups.logic";
+import { useEverythingThread } from "../chat/duetEverything";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRow";
 
@@ -47,11 +48,11 @@ type GroupProps = {
   newThreadDestinations: () => readonly ThreadGroupDestination[];
   onNewThread: (ref: ScopedProjectRef) => void;
 };
-export function DuetGroupNewThreadButton({
-  outline,
-  newThreadDestinations,
-  onNewThread,
-}: GroupProps) {
+export function DuetGroupNewThreadButton(props: GroupProps) {
+  return use(SidebarContext) ? <GroupNewThreadButton {...props} /> : null;
+}
+
+function GroupNewThreadButton({ outline, newThreadDestinations, onNewThread }: GroupProps) {
   const gt = useGT();
   const { isMobile } = useSidebarMobile();
   const places = newThreadDestinations();
@@ -301,11 +302,15 @@ function DuetEmptyGroupHeading({
   );
 }
 
-export function useDuetEmptyGroups(
-  context: ReturnType<typeof useHandleNewThread>,
-  scope: ReadonlySet<string> | null,
-  outlines: ReadonlyMap<string, { group: ThreadGroup }>,
-) {
+type NewThreadContext = ReturnType<typeof useHandleNewThread>;
+
+function useSidebarData(context: NewThreadContext) {
+  const [saved] = useEverythingThread();
+  const viewed = context.activeThread ?? context.activeDraftThread ?? context.defaultProjectRef;
+  const canCreate = useEnvironmentScope(
+    viewed?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
   const gt = useGT();
   const { setOpenMobile } = useSidebarMobile();
   const [show, setShow] = useState(false);
@@ -315,6 +320,65 @@ export function useDuetEmptyGroups(
   const connected = useConnectedEnvironmentIds();
   const folders = useClientSettings((s) => s.boringSidebarEnabled);
   const projects = useProjects();
+  return {
+    saved,
+    viewed,
+    canCreate,
+    gt,
+    setOpenMobile,
+    show,
+    setShow,
+    stored,
+    write,
+    shells,
+    configs,
+    connected,
+    folders,
+    projects,
+  };
+}
+
+// Only the enabled sidebar mounts storage, environment and thread subscriptions.
+export const SidebarContext = createContext<ReturnType<typeof useSidebarData> | null>(null);
+
+export function SidebarProvider({
+  context,
+  children,
+}: {
+  context: NewThreadContext;
+  children: ReactNode;
+}) {
+  return <SidebarContext value={useSidebarData(context)}>{children}</SidebarContext>;
+}
+
+export function useDuetEmptyGroups(
+  context: NewThreadContext,
+  scope: ReadonlySet<string> | null,
+  outlines: ReadonlyMap<string, { group: ThreadGroup }>,
+) {
+  const data = use(SidebarContext);
+  if (!data)
+    return {
+      items: [],
+      destination: (id: string | null) => (id === null ? null : outlines.get(id)?.group),
+      withButton: (menu: ReactNode) => menu,
+      render: () => null,
+    };
+  const {
+    viewed,
+    canCreate,
+    gt,
+    setOpenMobile,
+    show,
+    setShow,
+    stored,
+    write,
+    shells,
+    configs,
+    connected,
+    folders,
+    projects,
+  } = data;
   const enabled = new Set(connected.filter((id) => configs.get(id)?.settings.threadGroupsEnabled));
   const real = new Map(shells.flatMap((t) => (t.group ? [[t.group.id, t.group] as const] : [])));
   const ids = new Set(real.keys());
@@ -322,11 +386,6 @@ export function useDuetEmptyGroups(
   const visible = folders ? [] : visibleGroups(pending, outlines, enabled, scope);
   const groups = [...real.values(), ...pending];
   const byId = new Map(visible.map(({ id, name }) => [id, { id, name }]));
-  const viewed = context.activeThread ?? context.activeDraftThread ?? context.defaultProjectRef;
-  const canCreate = useEnvironmentScope(
-    viewed?.environmentId ?? null,
-    AuthOrchestrationOperateScope,
-  );
   const open = (ref: ScopedProjectRef, group: ThreadGroup) => {
     setOpenMobile(false);
     void context.handleNewThread(scopeProjectRef(ref.environmentId, ref.projectId), {

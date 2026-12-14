@@ -1,3 +1,4 @@
+import { useDuetWorkspace } from "~/duetWorkspace";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
@@ -18,7 +19,7 @@ import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import { isCommandPaletteOpen } from "../commandPaletteBus";
-import { useClosedViewStore } from "../closedViewStore";
+import { canReopenView, useClosedViewStore } from "../closedViewStore";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentCatalog } from "../connection/catalog";
 import { effectiveShortcutsForCommand, resolveShortcutCommand } from "../keybindings";
@@ -144,7 +145,10 @@ export function ReopenClosedViewShortcut() {
     (state) => selectThreadRightPanelState(state.byThreadKey, threadRef).isOpen,
   );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const hasHistory = useClosedViewStore((state) => state.entries.length > 0);
+  const duetEnabled = useDuetWorkspace();
+  const hasHistory = useClosedViewStore((state) =>
+    state.entries.some((entry) => canReopenView(entry, duetEnabled)),
+  );
   const openPreview = useAtomCommand(previewEnvironment.open);
   const pending = useRef(Promise.resolve());
   type ReopenNavigation = { location: typeof router.history.location };
@@ -161,7 +165,7 @@ export function ReopenClosedViewShortcut() {
     const panelsByThread = useRightPanelStore.getState().byThreadKey;
     const entries = useClosedViewStore
       .getState()
-      .entries.filter((entry) => requested.has(entry.id));
+      .entries.filter((entry) => requested.has(entry.id) && canReopenView(entry, duetEnabled));
     return planNextReopen(entries, (entry) => {
       const ref = entry.threadRef;
       const panel = selectThreadRightPanelState(panelsByThread, ref);
@@ -377,7 +381,7 @@ export function ReopenClosedViewShortcut() {
       if (
         event.defaultPrevented ||
         isCommandPaletteOpen() ||
-        useClosedViewStore.getState().entries.length === 0 ||
+        !hasHistory ||
         (event.target instanceof HTMLElement && event.target.closest("[data-keybinding-capture]"))
       )
         return;
@@ -407,7 +411,7 @@ export function ReopenClosedViewShortcut() {
       window.removeEventListener("keydown", onKeyDown, true);
       unsubscribe?.();
     };
-  }, [keybindings, previewOpen, rightPanelOpen, terminalOpen]);
+  }, [hasHistory, keybindings, previewOpen, rightPanelOpen, terminalOpen]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers forwarded shortcut chords with the desktop preview bridge and clears them on cleanup
   useEffect(() => {

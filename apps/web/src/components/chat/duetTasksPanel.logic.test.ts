@@ -10,8 +10,13 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { describe, expect, it } from "vite-plus/test";
-import { useClosedViewStore } from "~/closedViewStore";
+import { beforeEach, afterEach, describe, expect, it } from "vite-plus/test";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  __setClientSettingsForTests,
+  __resetClientSettingsPersistenceForTests,
+} from "~/hooks/useSettings";
+import { canReopenView, useClosedViewStore } from "~/closedViewStore";
 import { makeThreadFixture } from "~/test-fixtures";
 import {
   migratePersistedRightPanelState,
@@ -27,6 +32,12 @@ import {
   familyLimit,
   extractDuetPreviewCard,
 } from "./duetTasksPanel.logic";
+
+function setDuet(duetWorkspaceEnabled: boolean) {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, duetWorkspaceEnabled });
+}
+beforeEach(() => setDuet(true));
+afterEach(() => __resetClientSettingsPersistenceForTests());
 
 const parent = ThreadId.make("parent");
 const at = (second: number) => DateTime.makeUnsafe(second * 1000);
@@ -239,7 +250,44 @@ describe("Duet tasks", () => {
   });
 });
 
-it("restores Tasks beside existing tabs, switches to it once and closes on a second click", async () => {
+it("keeps hidden tabs through switch changes, editing visible tabs and reopening history", () => {
+  const ref = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("saved-tasks"));
+  const store = useRightPanelStore.getState();
+  const read = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+  store.open(ref, "tasks");
+  store.setMaximized(ref, true);
+  const saved = read();
+  setDuet(false);
+  expect(read()).toMatchObject({ isOpen: false, surfaces: [], activeSurfaceId: null });
+  expect(read().maximized).toBeUndefined();
+  expect(read()).toBe(read());
+  setDuet(true);
+  expect(read()).toBe(saved);
+  store.open(ref, "files");
+  store.activateSurface(ref, "tasks");
+  setDuet(false);
+  expect(read()).toMatchObject({
+    isOpen: true,
+    surfaces: [{ kind: "files" }],
+    activeSurfaceId: "files",
+  });
+  store.closeSurface(ref, "files");
+  expect(read().isOpen).toBe(false);
+  store.toggleVisibility(ref);
+  expect(read()).toMatchObject({ isOpen: true, activeSurfaceId: null, surfaces: [] });
+  setDuet(true);
+  expect(read().surfaces).toEqual([{ kind: "tasks", id: "tasks" }]);
+  store.closeSurface(ref, "tasks");
+  const entries = useClosedViewStore.getState().entries;
+  expect(entries.filter((entry) => canReopenView(entry, false))[0]).toMatchObject({
+    surface: { kind: "files" },
+  });
+  expect(entries.filter((entry) => canReopenView(entry, true))[0]).toMatchObject({
+    surface: { kind: "tasks" },
+  });
+});
+
+it("restores Tasks beside existing tabs, keeps the active tab when the panel closes and reopens", async () => {
   const ref = scopeThreadRef(EnvironmentId.make("local"), parent);
   const store = useRightPanelStore.getState();
   const read = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
@@ -250,7 +298,7 @@ it("restores Tasks beside existing tabs, switches to it once and closes on a sec
   await storage!.setItem(name!, { ...previous!, version: 17 });
   await useRightPanelStore.persist.rehydrate();
   expect(read().activeSurfaceId).toBe("files");
-  store.toggle(ref, "tasks");
+  store.open(ref, "tasks");
   expect(
     store.openProactive(
       ref,
@@ -271,9 +319,9 @@ it("restores Tasks beside existing tabs, switches to it once and closes on a sec
   expect(
     selectThreadRightPanelState(migratePersistedRightPanelState(persisted!.state).byThreadKey, ref),
   ).toEqual(read());
-  store.toggle(ref, "tasks");
+  store.close(ref);
   expect(read().isOpen).toBe(false);
-  store.toggle(ref, "tasks");
+  store.open(ref, "tasks");
   expect(read().surfaces).toHaveLength(2);
   expect(read().isOpen).toBe(true);
   store.closeSurface(ref, "tasks");

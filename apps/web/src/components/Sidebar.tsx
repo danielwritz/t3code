@@ -1,3 +1,5 @@
+import { useClientSettings } from "../hooks/useSettings";
+import { useDuetWorkspace } from "~/duetWorkspace";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
@@ -143,7 +145,6 @@ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
-import { useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
@@ -974,6 +975,23 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 }
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+  const newThreadContext = useHandleNewThread();
+  const enabled = useDuetWorkspace();
+  const sidebar = <SidebarBody routeReveal={routeReveal} newThreadContext={newThreadContext} />;
+  return enabled ? (
+    <Duet.SidebarProvider context={newThreadContext}>{sidebar}</Duet.SidebarProvider>
+  ) : (
+    sidebar
+  );
+}
+
+function SidebarBody({
+  routeReveal,
+  newThreadContext,
+}: {
+  routeReveal: SidebarRouteReveal;
+  newThreadContext: ReturnType<typeof useHandleNewThread>;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -1061,7 +1079,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
-  const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
   const primaryEnvironmentId = usePrimaryEnvironmentId();

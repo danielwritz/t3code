@@ -24,6 +24,10 @@ export type ClosedView =
 
 export type ClosedViewEntry = ClosedView & { id: string };
 
+export function canReopenView(entry: ClosedView, duetEnabled: boolean) {
+  return duetEnabled || entry.kind !== "panel-tab" || entry.surface.kind !== "tasks";
+}
+
 interface ClosedViewStoreState {
   entries: ClosedViewEntry[];
   remember: (view: ClosedView) => string;

@@ -3,7 +3,7 @@ import { useGT } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
 import { createContext, use } from "react";
 
-import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
+import { useRightPanelStore } from "~/rightPanelStore";
 import { readEnvironment } from "~/state/environments";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -13,6 +13,7 @@ import type { useSideChat } from "./useSideChat";
 export const DuetTasksContext = createContext<{
   threadRef: ScopedThreadRef | null;
   isServerThread: boolean;
+  hasTasksTab?: boolean;
   sideChat: ReturnType<typeof useSideChat>;
   sideChatDisabledReason: string | null;
 } | null>(null);
@@ -41,13 +42,9 @@ export function backToDuetTasks(host: ScopedThreadRef) {
 }
 
 export function useDuetTasksBack() {
-  const ref = use(DuetTasksContext)?.threadRef;
-  const present = useRightPanelStore((state) =>
-    selectThreadRightPanelState(state.byThreadKey, ref).surfaces.some(
-      (tab) => tab.kind === "tasks",
-    ),
-  );
-  return present && ref ? () => backToDuetTasks(ref) : null;
+  const host = use(DuetTasksContext);
+  const ref = host?.threadRef;
+  return host?.hasTasksTab && ref ? () => backToDuetTasks(ref) : null;
 }
 
 export function DuetTasksBack({ back }: { back: () => void }) {

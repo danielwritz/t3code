@@ -1,3 +1,4 @@
+import { useDuetWorkspace } from "~/duetWorkspace";
 import { randomUUID } from "../lib/utils";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -19,6 +20,7 @@ import {
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { textDirection } from "../textDirection";
+import { getClientSettings } from "../hooks/useSettings";
 import { emptyGroupChoices } from "./sidebar/duetEmptyGroups.logic";
 import { Button } from "./ui/button";
 import { DialogWindow } from "./DialogWindow";
@@ -74,10 +76,12 @@ export function ungrouped(threads: readonly Thread[]): GroupChange[] {
 export function joinableGroups(threads: readonly Thread[]): ThreadGroup[] | null {
   if (!threads.every((thread) => readEnvironmentThreadGroupsEnabled(thread.environmentId)))
     return null;
-  return listedThreadGroups(filterVisibleThreadListThreads(readThreadShells()))
-    .concat(emptyGroupChoices())
-    .toSorted((a, b) => a.name.localeCompare(b.name))
-    .filter((group) => threads.some((thread) => thread.group?.id !== group.id));
+  const groups = listedThreadGroups(filterVisibleThreadListThreads(readThreadShells()));
+  if (getClientSettings().duetWorkspaceEnabled) {
+    groups.push(...emptyGroupChoices());
+    groups.sort((a, b) => a.name.localeCompare(b.name));
+  }
+  return groups.filter((group) => threads.some((thread) => thread.group?.id !== group.id));
 }
 
 /**
@@ -116,7 +120,8 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
   const all = filterVisibleThreadListThreads(shells, {
     delegatedUnderParent: useDelegatedUnderParent(),
   });
-  const groups = listedThreadGroups(all).concat(emptyGroupChoices());
+  const groups = listedThreadGroups(all);
+  if (useDuetWorkspace()) groups.push(...emptyGroupChoices());
   const [name, setName] = useState(request.kind === "rename" ? request.group.name : "");
   const [busy, setBusy] = useState(false);
   const setGroups = useSetThreadGroups();
