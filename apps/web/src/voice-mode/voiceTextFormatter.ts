@@ -318,6 +318,18 @@ export function trimUnfinishedMarkdownTail(rawMarkdown: string): string {
   return safe;
 }
 
+const MAX_WHISPER_CHARS = 140;
+
+/** Shortens one spoken sentence to a brief whisper, ending on a clause or word rather than mid-word. */
+export function capWhisperText(sentence: string): string {
+  const text = sentence.trim();
+  if (text.length <= MAX_WHISPER_CHARS) return text;
+  const head = text.slice(0, MAX_WHISPER_CHARS);
+  const clauseEnd = head.search(/[,;:—]\s[^,;:—]*$/);
+  const cut = clauseEnd >= MAX_WHISPER_CHARS / 2 ? clauseEnd : head.lastIndexOf(" ");
+  return `${(cut > 0 ? head.slice(0, cut) : head).replace(/[\s,;:—-]+$/, "")}.`;
+}
+
 /**
  * Incremental streaming extractor: call `push(fullMarkdown)` on every streamed text delta, then
  * call `flush(fullMarkdown)` when the assistant message completes.
@@ -353,7 +365,7 @@ export class StreamingSentenceExtractor {
     const raw = finalMarkdown ?? this.lastRawMarkdown;
     const spoken = formatMarkdownForSpeech(raw, {
       ...this.options,
-      mentionSkippedCode: this.emittedLength === 0,
+      mentionSkippedCode: (this.options.mentionSkippedCode ?? true) && this.emittedLength === 0,
     });
     if (spoken.length <= this.emittedLength) return [];
     const unseen = spoken.slice(this.emittedLength).trim();

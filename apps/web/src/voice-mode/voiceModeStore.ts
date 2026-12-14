@@ -26,6 +26,9 @@ export type VoiceMicPhase =
   | "processing"
   | "error";
 
+/** What the narrator is saying: a real reply or alert, or a hushed read of the agent's thinking. */
+export type VoiceSpeakingKind = "reply" | "whisper";
+
 export interface VoiceThreadVoiceAssignment {
   readonly voiceId: string;
   readonly voiceName?: string;
@@ -44,6 +47,7 @@ export interface VoiceModeSettings {
   readonly proactiveAnnouncements: boolean;
   readonly conciseVoiceHint: boolean;
   readonly speakerChimes: boolean;
+  readonly whisperThinking: boolean;
   readonly perThreadVoice: Readonly<Record<string, VoiceThreadVoiceAssignment>>;
 }
 
@@ -74,6 +78,7 @@ export interface VoiceModeState {
   readonly liveTranscript: string;
   readonly liveTranscriptTentative: string;
   readonly speakingThreadKey: string | null;
+  readonly speakingKind: VoiceSpeakingKind | null;
   readonly speakingCaption: string | null;
   readonly speakingLevel: number;
   readonly queuedSpeechCount: number;
@@ -120,6 +125,7 @@ export interface VoiceModeState {
       Pick<
         VoiceModeState,
         | "speakingThreadKey"
+        | "speakingKind"
         | "speakingCaption"
         | "speakingLevel"
         | "queuedSpeechCount"
@@ -151,6 +157,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   proactiveAnnouncements: true,
   conciseVoiceHint: true,
   speakerChimes: true,
+  whisperThinking: true,
   perThreadVoice: {},
 };
 
@@ -229,6 +236,10 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
       typeof obj.speakerChimes === "boolean"
         ? obj.speakerChimes
         : DEFAULT_VOICE_MODE_SETTINGS.speakerChimes,
+    whisperThinking:
+      typeof obj.whisperThinking === "boolean"
+        ? obj.whisperThinking
+        : DEFAULT_VOICE_MODE_SETTINGS.whisperThinking,
     perThreadVoice,
   };
 }
@@ -267,6 +278,7 @@ function createInitialRuntimeState() {
     liveTranscript: "",
     liveTranscriptTentative: "",
     speakingThreadKey: null as string | null,
+    speakingKind: null as VoiceSpeakingKind | null,
     speakingCaption: null as string | null,
     speakingLevel: 0,
     queuedSpeechCount: 0,
@@ -358,6 +370,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
               liveTranscriptTentative: "",
               pttActive: false,
               speakingThreadKey: null,
+              speakingKind: null,
               speakingCaption: null,
               speakingLevel: 0,
               queuedSpeechCount: 0,

@@ -178,6 +178,25 @@ describe("Voice Mode UI indicators & mute controls", () => {
     expect(liveEl?.textContent).toContain("check the build");
     expect(liveEl?.textContent).toContain("status now");
 
+    // Whispered thinking is labelled and italicized so it never reads as a real reply.
+    await act(async () => {
+      useVoiceModeStore.getState().setMicState({ micPhase: "idle", liveTranscript: "" });
+      useVoiceModeStore.getState().setSpeakingState({
+        speakingThreadKey: keyB,
+        speakingKind: "whisper",
+        speakingCaption: "Maybe the cache is stale.",
+      });
+    });
+    expect(document.querySelector("[data-voice-status]")?.textContent).toBe("Thinking aloud");
+    const whisperCaption = document.querySelector<HTMLElement>('[data-voice-whisper="true"]');
+    expect(whisperCaption?.textContent).toBe("Maybe the cache is stale.");
+    expect(whisperCaption?.classList.contains("italic")).toBe(true);
+    await act(async () => {
+      useVoiceModeStore.getState().setSpeakingState({ speakingKind: "reply" });
+    });
+    expect(document.querySelector("[data-voice-status]")?.textContent).toBe("Speaking");
+    expect(document.querySelector("[data-voice-whisper]")).toBeNull();
+
     // End all voice calls cleans up dock completely.
     await page.getByRole("button", { name: "End voice mode" }).click();
     expect(useVoiceModeStore.getState().sessionOrder).toEqual([]);

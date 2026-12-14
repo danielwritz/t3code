@@ -21,7 +21,7 @@ function makeUtterance(labelValue: number) {
 function makeProjection(input: {
   readonly turnItems: ReadonlyArray<{
     readonly id: string;
-    readonly type: "assistant_message";
+    readonly type: "assistant_message" | "reasoning";
     readonly ordinal: number;
     readonly text: string;
     readonly streaming: boolean;
@@ -47,6 +47,7 @@ function createTestHarness() {
   let speaking = false;
   const stopListeners = new Set<(threadKey: string | null) => void>();
   const enqueueSpy = vi.fn();
+  const stopWhispersSpy = vi.fn();
   const dispatchSpy = vi.fn();
 
   const drivers: Partial<VoiceRuntimeDrivers> = {
@@ -97,12 +98,16 @@ function createTestHarness() {
         speaking = false;
         for (const listener of stopListeners) listener(threadKey);
       },
+      stopWhispersForThread: (threadKey) => {
+        stopWhispersSpy(threadKey);
+      },
     },
   };
 
   return {
     drivers,
     enqueueSpy,
+    stopWhispersSpy,
     dispatchSpy,
     getMicConfig: () => micConfig,
     getMicStopCount: () => micStopCount,
@@ -526,5 +531,92 @@ describe("VoiceModeRuntime regressions", () => {
       await Promise.resolve();
     });
     expect(dispatchedTargets).toEqual(["thread-b"]);
+  });
+
+  it("whispers live thinking but never old thinking, cuts over to the reply, and respects barge-in and the toggle", async () => {
+    using harness = createTestHarness();
+    const enqueued = () =>
+      harness.enqueueSpy.mock.calls.map(([item]) => ({ kind: item.kind, text: item.text }));
+    const thinking = (id: string, ordinal: number, text: string, streaming: boolean) =>
+      ({ id, type: "reasoning", ordinal, text, streaming }) as const;
+
+    harness.setProjection(
+      makeProjection({
+        turnItems: [
+          thinking("think-join", 10, "Started before the call. Still going on", true),
+          thinking("think-done", 9, "Finished before the call began.", false),
+        ],
+      }),
+    );
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+    const show = async (
+      ...turnItems: Parameters<typeof makeProjection>[0]["turnItems"][number][]
+    ) => {
+      harness.setProjection(makeProjection({ turnItems }));
+      await screen.rerender(<VoiceModeRuntime drivers={harness.drivers} />);
+    };
+
+    // Scrolling up pages in old thinking, even a trace left marked as streaming: stay silent.
+    const old = thinking("think-old", 3, "An old settled thought from last week.", false);
+    const oldStuck = thinking("think-stuck", 4, "An old thought that never settled. Ever", true);
+    const joined = thinking("think-join", 10, "Started before the call. Still going on", true);
+    await show(old, oldStuck, joined);
+    expect(harness.enqueueSpy).not.toHaveBeenCalled();
+
+    // Thinking in progress at join whispers only what is new since then.
+    await show(
+      old,
+      oldStuck,
+      thinking("think-join", 10, "Started before the call. Still going on now. Next", true),
+    );
+    expect(enqueued()).toEqual([{ kind: "whisper", text: "Still going on now." }]);
+    expect(harness.enqueueSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadKey: keyA, announceSpeaker: false }),
+    );
+
+    // The real reply cuts the whisper before its first sentence is queued, and blocks new ones.
+    harness.enqueueSpy.mockClear();
+    const thought = thinking("think-2", 12, "Let me look at the failing test. Then", true);
+    await show(thought);
+    expect(enqueued()).toEqual([{ kind: "whisper", text: "Let me look at the failing test." }]);
+    expect(harness.stopWhispersSpy).not.toHaveBeenCalled();
+    await show(thinking("think-2", 12, "Let me look at the failing test. Then fix it.", true), {
+      id: "reply-1",
+      type: "assistant_message",
+      ordinal: 13,
+      text: "The test was failing on a typo. I fixed",
+      streaming: true,
+    });
+    expect(enqueued().slice(1)).toEqual([
+      { kind: undefined, text: "The test was failing on a typo." },
+    ]);
+    expect(harness.stopWhispersSpy).toHaveBeenCalledWith(keyA);
+    expect(harness.stopWhispersSpy.mock.invocationCallOrder[0]).toBeLessThan(
+      harness.enqueueSpy.mock.invocationCallOrder[1]!,
+    );
+
+    // Barge-in silences the rest of the current thought, but not the next one.
+    harness.enqueueSpy.mockClear();
+    await show(thinking("think-3", 20, "First part of this thought is here. Second", true));
+    expect(harness.enqueueSpy).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      harness.getMicConfig()!.onSpeechStart(true);
+      harness.getMicConfig()!.onSpeechCancel?.();
+    });
+    const interrupted = "First part of this thought is here. Second part stays silent. ";
+    await show(thinking("think-3", 20, interrupted, true));
+    expect(harness.enqueueSpy).toHaveBeenCalledTimes(1);
+    await show(thinking("think-4", 21, "A fresh thought speaks again. And", true));
+    expect(harness.enqueueSpy).toHaveBeenCalledTimes(2);
+
+    // Turning the setting off stops the whisper at once and keeps later thinking silent.
+    harness.stopWhispersSpy.mockClear();
+    await act(async () => {
+      useVoiceModeStore.getState().updateSettings({ whisperThinking: false });
+    });
+    expect(harness.stopWhispersSpy).toHaveBeenCalledWith(keyA);
+    await show(thinking("think-5", 22, "This one is not whispered. Nor", true));
+    expect(harness.enqueueSpy).toHaveBeenCalledTimes(2);
   });
 });

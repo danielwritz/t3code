@@ -28,7 +28,7 @@ import { VoiceMicCapture, type CapturedVoiceUtterance } from "./voiceMicCapture"
 import { useVoiceModeStore, type VoiceThreadSession } from "./voiceModeStore";
 import type { VoiceNarrationQueue } from "./voiceNarrationQueue";
 import { playSoftVoiceChime, voiceNarrationQueue } from "./voiceNarrationQueue";
-import { StreamingSentenceExtractor } from "./voiceTextFormatter";
+import { capWhisperText, StreamingSentenceExtractor } from "./voiceTextFormatter";
 import { dispatchVoiceUtterance } from "./voiceTurnDispatch";
 
 export interface VoiceRuntimeDrivers {
@@ -52,7 +52,13 @@ export interface VoiceRuntimeDrivers {
   readonly dispatchUtterance: typeof dispatchVoiceUtterance;
   readonly narrationQueue: Pick<
     VoiceNarrationQueue,
-    "setEnvironmentCapabilities" | "isSpeaking" | "enqueue" | "onStop" | "stopAll" | "stopThread"
+    | "setEnvironmentCapabilities"
+    | "isSpeaking"
+    | "enqueue"
+    | "onStop"
+    | "stopAll"
+    | "stopThread"
+    | "stopWhispersForThread"
   >;
   readonly playChime: typeof playSoftVoiceChime;
 }
@@ -69,7 +75,7 @@ const DEFAULT_RUNTIME_DRIVERS: VoiceRuntimeDrivers = {
 };
 
 const RUNNING_STATUSES = new Set(["preparing", "queued", "starting", "running"]);
-/** Tracks currently-streaming assistant replies across active voice threads so Esc works even during silent gaps between sentences. */
+/** Tracks currently-streaming assistant replies and whispered thinking across active voice threads so Esc works even during silent gaps between sentences. */
 const activeStreamingReplies = new Set<string>();
 
 function clearStreamingRepliesForThread(threadKey: string): void {
@@ -126,6 +132,7 @@ function VoiceThreadWatcher({
   const title = projection?.thread.title || shell?.title || session.title;
   const modelSelection = projection?.thread.modelSelection ?? shell?.modelSelection;
   const inputMode = useVoiceModeStore((s) => s.settings.inputMode);
+  const whisperThinking = useVoiceModeStore((s) => s.settings.whisperThinking);
 
   const initializedRef = useRef(false);
   const joinMaxOrdinalRef = useRef(-1);
@@ -134,6 +141,9 @@ function VoiceThreadWatcher({
   const completedMessagesRef = useRef<Set<string>>(new Set());
   const streamedMessagesRef = useRef<Set<string>>(new Set());
   const extractorsRef = useRef<Map<string, StreamingSentenceExtractor>>(new Map());
+  /** Thinking already in progress when whispering became possible: only its new text is whispered. */
+  const thinkingToCatchUpRef = useRef<Set<string>>(new Set());
+  const wasRunActiveRef = useRef(false);
   const seenRequestsRef = useRef<Set<string>>(new Set());
   const subagentStatusesRef = useRef<Map<string, string>>(new Map());
   const latestProjectionRef = useRef<typeof projection>(undefined);
@@ -163,7 +173,7 @@ function VoiceThreadWatcher({
       const latest = latestProjectionRef.current;
       if (!latest) return;
       for (const item of latest.turnItems) {
-        if (item.type === "assistant_message" && item.streaming) {
+        if ((item.type === "assistant_message" || item.type === "reasoning") && item.streaming) {
           completedMessagesRef.current.add(item.id);
         }
       }
@@ -225,6 +235,10 @@ function VoiceThreadWatcher({
       (item): item is Extract<typeof item, { readonly type: "assistant_message" }> =>
         item.type === "assistant_message",
     );
+    const thinkingItems = projection.turnItems.filter(
+      (item): item is Extract<typeof item, { readonly type: "reasoning" }> =>
+        item.type === "reasoning",
+    );
 
     // First hydration: snapshot existing items & join watermark so older history loaded on scroll-up never speaks.
     if (!initializedRef.current) {
@@ -247,6 +261,14 @@ function VoiceThreadWatcher({
           streamedMessagesRef.current.add(item.id);
         }
       }
+      for (const item of thinkingItems) {
+        if (item.streaming) {
+          streamedMessagesRef.current.add(item.id);
+          thinkingToCatchUpRef.current.add(item.id);
+        } else {
+          completedMessagesRef.current.add(item.id);
+        }
+      }
       let maxRequestMs = 0;
       for (const req of projection.runtimeRequests) {
         seenRequestsRef.current.add(req.id);
@@ -267,6 +289,29 @@ function VoiceThreadWatcher({
     const isRunActive = projection.runs.some((run) => RUNNING_STATUSES.has(run.status));
     const pendingRequests = projection.runtimeRequests.filter((req) => req.status === "pending");
 
+    const isOlderThanJoin = (item: (typeof projection.turnItems)[number]): boolean => {
+      if (joinMaxOrdinalRef.current >= 0 && typeof item.ordinal === "number") {
+        return item.ordinal <= joinMaxOrdinalRef.current;
+      }
+      const itemTs = turnItemTimestampMs(item);
+      return (
+        joinMaxTimestampMsRef.current > 0 && itemTs > 0 && itemTs <= joinMaxTimestampMsRef.current
+      );
+    };
+    const finishItem = (itemId: string) => {
+      completedMessagesRef.current.add(itemId);
+      streamedMessagesRef.current.delete(itemId);
+      activeStreamingReplies.delete(`${threadKey}:${itemId}`);
+      extractorsRef.current.delete(itemId);
+    };
+
+    // Once the agent stops thinking (it finished, was stopped, or waits on the user), so do whispers.
+    const runEnded = wasRunActiveRef.current && !isRunActive;
+    wasRunActiveRef.current = isRunActive;
+    if (runEnded || pendingRequests.length > 0) {
+      drivers.narrationQueue.stopWhispersForThread(threadKey);
+    }
+
     // 1. Stream spoken sentences from live assistant messages (never older paged-in history).
     for (const item of assistantItems) {
       if (completedMessagesRef.current.has(item.id)) continue;
@@ -274,15 +319,7 @@ function VoiceThreadWatcher({
         streamedMessagesRef.current.add(item.id);
         activeStreamingReplies.add(`${threadKey}:${item.id}`);
       } else if (!streamedMessagesRef.current.has(item.id)) {
-        const hasOrdinalWatermark =
-          joinMaxOrdinalRef.current >= 0 && typeof item.ordinal === "number";
-        const itemTs = turnItemTimestampMs(item);
-        const isOlderHistory = hasOrdinalWatermark
-          ? item.ordinal <= joinMaxOrdinalRef.current
-          : joinMaxTimestampMsRef.current > 0 &&
-            itemTs > 0 &&
-            itemTs <= joinMaxTimestampMsRef.current;
-        if (isOlderHistory) {
+        if (isOlderThanJoin(item)) {
           completedMessagesRef.current.add(item.id);
           continue;
         }
@@ -295,6 +332,8 @@ function VoiceThreadWatcher({
       }
 
       const chunks = item.streaming ? extractor.push(item.text) : extractor.flush(item.text);
+      // Cut the whisper first so the real reply starts at full voice without waiting for it.
+      if (chunks.length > 0) drivers.narrationQueue.stopWhispersForThread(threadKey);
       for (const sentence of chunks) {
         drivers.narrationQueue.enqueue({
           threadKey,
@@ -304,12 +343,7 @@ function VoiceThreadWatcher({
         });
       }
 
-      if (!item.streaming) {
-        completedMessagesRef.current.add(item.id);
-        streamedMessagesRef.current.delete(item.id);
-        activeStreamingReplies.delete(`${threadKey}:${item.id}`);
-        extractorsRef.current.delete(item.id);
-      }
+      if (!item.streaming) finishItem(item.id);
     }
 
     // 2. Proactively announce newly arrived pending questions or approvals.
@@ -366,8 +400,68 @@ function VoiceThreadWatcher({
       }
     }
 
-    // 4. Sync session phase cleanly.
-    if (store.speakingThreadKey === threadKey) {
+    // 4. Whisper live thinking while there is no reply to hear and nobody else is talking.
+    const canWhisper =
+      !currentSession.muted &&
+      !store.speakerMuted &&
+      !store.pttActive &&
+      store.micPhase !== "speech-detected" &&
+      !runEnded &&
+      pendingRequests.length === 0 &&
+      assistantItems.at(-1)?.streaming !== true;
+    for (const item of thinkingItems) {
+      if (completedMessagesRef.current.has(item.id)) continue;
+      if (!streamedMessagesRef.current.has(item.id)) {
+        // Unlike replies, the watermark also covers streaming items: old thinking never whispers.
+        if (isOlderThanJoin(item)) {
+          completedMessagesRef.current.add(item.id);
+          continue;
+        }
+        streamedMessagesRef.current.add(item.id);
+      }
+      if (!store.settings.whisperThinking) {
+        if (item.streaming) {
+          extractorsRef.current.delete(item.id);
+          activeStreamingReplies.delete(`${threadKey}:${item.id}`);
+          thinkingToCatchUpRef.current.add(item.id);
+        } else {
+          finishItem(item.id);
+        }
+        continue;
+      }
+
+      let extractor = extractorsRef.current.get(item.id);
+      if (!extractor) {
+        extractor = new StreamingSentenceExtractor({
+          skipCodeBlocks: true,
+          mentionSkippedCode: false,
+        });
+        extractorsRef.current.set(item.id, extractor);
+      }
+      const catchingUp = thinkingToCatchUpRef.current.delete(item.id);
+      // Clipped text ends mid-sentence, so only its complete sentences are safe to speak.
+      const chunks =
+        item.streaming || item.textOmitted === true
+          ? extractor.push(item.text)
+          : extractor.flush(item.text);
+      if (canWhisper && !catchingUp) {
+        for (const sentence of chunks) {
+          drivers.narrationQueue.enqueue({
+            threadKey,
+            threadTitle: title,
+            environmentId: threadRef.environmentId,
+            text: capWhisperText(sentence),
+            kind: "whisper",
+            announceSpeaker: false,
+          });
+        }
+      }
+      if (item.streaming) activeStreamingReplies.add(`${threadKey}:${item.id}`);
+      else finishItem(item.id);
+    }
+
+    // 5. Sync session phase cleanly. A whispering thread is still thinking.
+    if (store.speakingThreadKey === threadKey && store.speakingKind !== "whisper") {
       store.patchSession(threadKey, { phase: "speaking" });
     } else if (pendingRequests.length > 0) {
       store.patchSession(threadKey, { phase: "needs-input" });
@@ -381,6 +475,12 @@ function VoiceThreadWatcher({
       });
     }
   }, [drivers, projection, threadKey, threadRef.environmentId, title]);
+
+  // Silence a whisper already in progress when the setting is switched off.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- halts whispered thinking in the imperative audio queue when the user turns it off
+  useEffect(() => {
+    if (!whisperThinking) drivers.narrationQueue.stopWhispersForThread(threadKey);
+  }, [drivers, threadKey, whisperThinking]);
 
   // Stop any queued/playing speech for this thread if muted or unmounted.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- halts audio stream when this thread is muted or leaves voice mode

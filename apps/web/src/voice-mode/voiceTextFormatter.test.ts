@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  capWhisperText,
   formatMarkdownForSpeech,
   StreamingSentenceExtractor,
   takeCompleteSpokenSentences,
@@ -111,5 +112,18 @@ describe("StreamingSentenceExtractor", () => {
       "Done checking ",
     );
     expect(trimUnfinishedMarkdownTail("First line.\n| col1 | col2")).toBe("First line.");
+  });
+
+  it("caps long whispered thoughts on a clause or word boundary", () => {
+    expect(capWhisperText("Short thought.")).toBe("Short thought.");
+
+    const clause = `I should check the queue before touching the runtime since both share state, ${"and then keep going ".repeat(8)}`;
+    expect(capWhisperText(clause)).toBe(
+      "I should check the queue before touching the runtime since both share state.",
+    );
+
+    const unbroken = capWhisperText("word ".repeat(60));
+    expect(unbroken.length).toBeLessThanOrEqual(141);
+    expect(unbroken.endsWith("word.")).toBe(true);
   });
 });
