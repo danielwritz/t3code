@@ -66,28 +66,33 @@ export function useDuetRowAction(environmentId: EnvironmentId) {
       });
     }
   };
-  return (task: DuetTask) => {
+  return (task: DuetTask, inspector = false) => {
     if (!(task.stop?.kind === "workflow" ? canStopWorkflow : canOperate)) return null;
     if (!task.stop && !task.canSettle && !task.canReopen) return null;
-    return (
-      <DuetRowActions dense={task.state === "resolved"}>
-        <Button
-          variant={task.stop ? "ghost-destructive" : "ghost"}
-          size="xs"
-          disabled={busy !== null}
-          onClick={() => void act(task)}
-        >
-          {busy === task.key ? (
-            <Spinner size="xs" />
-          ) : task.stop ? (
-            <T>Stop</T>
-          ) : task.canReopen ? (
-            <T>Reopen</T>
-          ) : (
-            <T>Settle</T>
-          )}
-        </Button>
-      </DuetRowActions>
+    const button = (
+      <Button
+        variant={task.stop ? "ghost-destructive" : "ghost"}
+        size="xs"
+        disabled={busy !== null}
+        onClick={() => void act(task)}
+      >
+        {busy === task.key ? (
+          <Spinner size="xs" />
+        ) : task.stop ? (
+          <T>Stop</T>
+        ) : task.canReopen ? (
+          <T>Reopen</T>
+        ) : inspector ? (
+          <T>Mark as done</T>
+        ) : (
+          <T>Settle</T>
+        )}
+      </Button>
+    );
+    return inspector ? (
+      button
+    ) : (
+      <DuetRowActions dense={task.state === "resolved"}>{button}</DuetRowActions>
     );
   };
 }

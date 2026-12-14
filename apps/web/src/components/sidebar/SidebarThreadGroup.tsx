@@ -46,6 +46,7 @@ import {
   SIDEBAR_SORTABLE_DRAG_DISABLED,
   SIDEBAR_SORTABLE_DRAG_ENABLED,
 } from "./SidebarThreadRow";
+import { DuetGroupNewThreadButton } from "./DuetGroupControls";
 import { Button } from "../ui/button";
 import {
   Menu,
@@ -326,6 +327,7 @@ export function SidebarThreadGroup(props: {
           {props.outline.partial ? "+" : null}
         </span>
       </button>
+      <DuetGroupNewThreadButton {...props} />
       <Menu
         open={menuOpen}
         onOpenChange={(open) => {

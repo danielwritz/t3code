@@ -273,7 +273,7 @@ import {
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
-import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+import * as Duet from "./sidebar/DuetSidebar";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import {
   composerDraftHasUserContent,
@@ -293,7 +293,7 @@ import {
   SidebarDraftBlock,
   useDraftTerminalLabels,
   useSidebarDrafts,
-} from "./sidebar/SidebarDraftBlock";
+} from "./sidebar/DuetSidebar";
 import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
@@ -1190,7 +1190,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ),
         );
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
-  const threads = useQuietThreadShells(isSearchingThreads);
+  const threads = Duet.useDuetHideEverything(useQuietThreadShells(isSearchingThreads));
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -2200,7 +2200,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         event.activatorEvent instanceof PointerEvent ? event.activatorEvent.clientY : null,
     });
   };
-  const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
+  const empty = Duet.useDuetEmptyGroups(newThreadContext, scopedProjectKeys, groupOutlinesByGroup);
+  const hasProjectFolders = !!projectFolders?.length || !!empty.items.length;
   // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
   const canShowEmptyState =
     !isSearchingThreads &&
@@ -2262,7 +2263,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     items.push({ kind: "marker", marker: "pinned-divider" });
     const activeRows = rowsOf(activeThreads, "active");
     items.push({ kind: "marker", marker: "active-placeholder" });
-    items.push(...activeRows);
+    items.push(...activeRows, ...empty.items);
     if (workingThreads.length > 0) {
       items.push({ kind: "marker", marker: "working-header" });
       items.push(...rowsOf(visibleWorkingThreads, "working"));
@@ -2432,7 +2433,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     )
       return null;
     const from = thread.group?.id ?? null;
-    const to = target.group === null ? null : groupOutlinesByGroup.get(target.group)?.group;
+    const to = empty.destination(target.group);
     // A thread that comes back from Snoozed or Settled keeps its group wherever it lands.
     const group =
       to === undefined ||
@@ -3512,7 +3513,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         className="min-h-full"
         fixedHeader={
           <SidebarGroup className="z-[1]">
-            <SidebarThreadHeader
+            <Duet.ThreadHeader
+              groups={empty}
               hasProjects={projectGroups.length > 0}
               projectScope={
                 <SidebarProjectScopeMenu
@@ -3874,6 +3876,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     for (const item of sidebarListItems) {
                       if (item.kind === "group") {
                         const outline = groupOutlines.get(item.key);
+                        if (!outline) items.push(empty.render(item.group));
                         if (!outline) continue;
                         const pinTargets = groupPinTargets(outline);
                         items.push(

@@ -1,3 +1,6 @@
+import type { ReactNode } from "react";
+import { matchesEverything, useEverythingThread } from "./duetEverything";
+import { DuetEverythingTasks } from "./DuetEverythingTasks";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { CornerDownLeftIcon, PlusIcon, SearchIcon } from "lucide-react";
@@ -15,7 +18,7 @@ import { DuetScheduledTasks } from "./DuetScheduledTasks";
 import { DuetTaskList } from "./DuetTaskList";
 import { DuetTasksContext } from "./DuetTasksContext";
 
-function QuickAdd() {
+export function QuickAdd() {
   const gt = useGT();
   const host = use(DuetTasksContext);
   const [draft, setDraft] = useState("");
@@ -101,10 +104,45 @@ function QuickAdd() {
 }
 
 export function DuetTasksPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
-  const gt = useGT();
   const host = use(DuetTasksContext);
-  const [scheduled, setScheduled] = useState(false);
+  const [saved] = useEverythingThread();
+  const global = matchesEverything(saved, threadRef);
   const [query, setQuery] = useState<string | null>(null);
+  return (
+    <DuetPanelFrame
+      query={query}
+      setQuery={setQuery}
+      add={<QuickAdd />}
+      schedules={<DuetScheduledTasks threadRef={threadRef} query={query ?? ""} global={global} />}
+    >
+      {global ? (
+        <DuetEverythingTasks threadRef={threadRef} query={query ?? ""} />
+      ) : (
+        <DuetTaskList
+          threadRef={threadRef}
+          isServerThread={host?.isServerThread === true}
+          query={query ?? ""}
+        />
+      )}
+    </DuetPanelFrame>
+  );
+}
+
+export function DuetPanelFrame({
+  query,
+  setQuery,
+  add,
+  schedules,
+  children,
+}: {
+  query: string | null;
+  setQuery: (query: string | null) => void;
+  add: ReactNode;
+  schedules: ReactNode;
+  children: ReactNode;
+}) {
+  const gt = useGT();
+  const [scheduled, setScheduled] = useState(false);
   const search = useRef<HTMLButtonElement>(null);
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -172,17 +210,9 @@ export function DuetTasksPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
       <ScrollArea scrollFade className="min-h-0 flex-1">
         <div className="px-2 pt-3 pb-6">
           <div hidden={scheduled} className="px-2">
-            <QuickAdd />
+            {add}
           </div>
-          {scheduled ? (
-            <DuetScheduledTasks threadRef={threadRef} query={query ?? ""} />
-          ) : (
-            <DuetTaskList
-              threadRef={threadRef}
-              isServerThread={host?.isServerThread === true}
-              query={query ?? ""}
-            />
-          )}
+          {scheduled ? schedules : children}
         </div>
       </ScrollArea>
     </div>

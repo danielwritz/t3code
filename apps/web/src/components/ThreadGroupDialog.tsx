@@ -18,6 +18,7 @@ import {
 } from "../state/entities";
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
+import { emptyGroupChoices } from "./sidebar/duetEmptyGroups.logic";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -66,6 +67,7 @@ export function joinableGroups(threads: readonly Thread[]): ThreadGroup[] | null
     return null;
   return [...threadGroups(filterVisibleThreadListThreads(readThreadShells())).values()]
     .map((members) => members[0]!.group!)
+    .concat(emptyGroupChoices())
     .filter((group) => threads.some((thread) => thread.group?.id !== group.id))
     .toSorted((a, b) => a.name.localeCompare(b.name));
 }
@@ -107,6 +109,7 @@ function ThreadGroupDialog({ request }: { request: Request }) {
     delegatedUnderParent: useDelegatedUnderParent(),
   });
   const groups = [...threadGroups(all).values()].map((members) => members[0]!.group!);
+  groups.push(...emptyGroupChoices());
   const [name, setName] = useState(request.kind === "rename" ? request.group.name : "");
   const [busy, setBusy] = useState(false);
   const setGroups = useSetThreadGroups();

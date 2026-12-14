@@ -26,9 +26,11 @@ import { DuetRowActions } from "./DuetRowActions";
 
 export function DuetScheduledTasks({
   threadRef,
+  global = false,
   query,
 }: {
-  threadRef: ScopedThreadRef;
+  threadRef: Pick<ScopedThreadRef, "environmentId"> & Partial<ScopedThreadRef>;
+  global?: boolean;
   query: string;
 }) {
   const { environmentId, threadId } = threadRef;
@@ -70,7 +72,11 @@ export function DuetScheduledTasks({
     task.title.toLowerCase().includes(query.trim().toLowerCase()),
   );
   const bound = matches.filter((task) => task.threadId === threadId);
-  const tasks = all ? [...bound, ...matches.filter((task) => task.threadId !== threadId)] : bound;
+  const tasks = global
+    ? matches
+    : all
+      ? [...bound, ...matches.filter((task) => task.threadId !== threadId)]
+      : bound;
   return (
     <>
       {error ? (
@@ -158,9 +164,11 @@ export function DuetScheduledTasks({
         </ul>
       )}
       <div className="mt-3 flex flex-col items-start gap-1 px-2 text-xs">
-        <InlineButton tone="muted" aria-pressed={all} onClick={() => setAll(!all)}>
-          {all ? gt`Show this thread only` : gt`Show all in this environment`}
-        </InlineButton>
+        {!global && (
+          <InlineButton tone="muted" aria-pressed={all} onClick={() => setAll(!all)}>
+            {all ? gt`Show this thread only` : gt`Show all in this environment`}
+          </InlineButton>
+        )}
         <InlineButton
           tone="muted"
           onClick={() =>
