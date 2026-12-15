@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { matchesEverything, useEverythingThread } from "./duetEverything";
 import { DuetEverythingTasks } from "./DuetEverythingTasks";
+import { useStartFreshTask } from "./duetFreshTask";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { CornerDownLeftIcon, PlusIcon, SearchIcon } from "lucide-react";
@@ -25,6 +26,7 @@ export function QuickAdd() {
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const startTask = useStartFreshTask();
   const text = draft.trim();
   const reason =
     host?.sideChatDisabledReason ??
@@ -34,10 +36,7 @@ export function QuickAdd() {
     setSending(true);
     setFailed(false);
     input.current?.focus();
-    const sent = await host.sideChat.open(
-      { text, titleSeed: text, attachments: [] },
-      { openTab: false },
-    );
+    const sent = host.threadRef !== null && (await startTask(host.threadRef, text));
     setSending(false);
     if (sent) setDraft("");
     else {

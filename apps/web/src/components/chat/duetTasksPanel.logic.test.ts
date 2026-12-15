@@ -24,6 +24,7 @@ import {
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "~/rightPanelStore";
+import { taskOwnerTag } from "./duetFreshTask.logic";
 import { backToDuetTasks, openDuetTask } from "./DuetTasksContext";
 import {
   canSettleTaskShell,
@@ -438,6 +439,44 @@ describe("Finished helpers", () => {
     const { important } = derive([child("mine", { createdBy: "user" })]);
     expect(important.map((t) => [t.title, t.state, t.canSettle])).toEqual([
       ["mine", "ready", true],
+    ]);
+  });
+
+  it("keeps a fresh user task Working then Ready while a finished helper resolves", () => {
+    const fresh = makeThreadFixture({ id: ThreadId.make("fresh"), title: "Fresh" });
+    const source: OrchestrationV2ThreadShell = {
+      ...fresh.source,
+      tags: [taskOwnerTag(parent)],
+      status: "completed",
+    };
+    const tasks = (task: OrchestrationV2ThreadShell) =>
+      deriveDuetTasks({
+        ...base,
+        relationships: [
+          task,
+          helper("worker"),
+          child("mine", { createdBy: "user", lineage: { ...lineage, sideChat: true } }),
+        ],
+      });
+    expect(states(tasks({ ...source, runningSubagentCount: 1 }))).toEqual({
+      Fresh: "working",
+      worker: "resolved",
+      mine: "ready",
+    });
+    expect(tasks(source).important.find((task) => task.threadId === fresh.id)).toMatchObject({
+      state: "ready",
+      canSettle: true,
+    });
+    const other = taskOwnerTag(ThreadId.make("other"));
+    expect(states(tasks({ ...source, tags: [other] }))).toEqual({
+      worker: "resolved",
+      mine: "ready",
+    });
+    const root = makeThreadFixture({ id: parent });
+    const owner = scopeThreadRef(root.environmentId, parent);
+    const queue = deriveEverythingTasks([root, { ...fresh, source }], null, "");
+    expect(queue.important).toMatchObject([
+      { threadId: fresh.id, state: "ready", context: { owner } },
     ]);
   });
 
