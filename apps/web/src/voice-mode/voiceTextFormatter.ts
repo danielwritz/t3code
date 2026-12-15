@@ -1,7 +1,5 @@
 // Fork-only: turns streaming markdown into natural, low-latency spoken sentences for Voice Mode.
-import { msg } from "gt-react";
-
-import { m } from "../i18n/messages";
+import { mSource as m, msg } from "gt-react";
 
 const CODE_FENCE_PATTERN = /```[^\n]*\n?([\s\S]*?)```/g;
 const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
@@ -56,72 +54,39 @@ function cleanInlineCode(code: string): string {
   return trimmed;
 }
 
-function formatTableBlock(lines: ReadonlyArray<string>): string {
-  const rows = lines
-    .filter((line) => !TABLE_SEPARATOR_LINE.test(line))
-    .map((line) =>
-      line
-        .trim()
-        .replace(/^\|/, "")
-        .replace(/\|$/, "")
-        .split("|")
-        .map((cell) => cell.trim())
-        .filter(Boolean),
-    )
-    .filter((cells) => cells.length > 0);
+/** A full or still-streaming separator row: only dashes, colons, pipes and spaces. */
+const PARTIAL_SEPARATOR_LINE = /^[\s|:-]*-[\s|:-]*$/;
 
-  if (rows.length === 0) return "";
-  if (rows.length > 6) {
-    return m(msg("There is a summary table in chat."));
-  }
-
-  // Skip the header row when there are data rows and summarize compactly.
-  const dataRows = rows.length > 1 ? rows.slice(1) : rows;
-  const spokenRows: string[] = [];
-  for (const row of dataRows.slice(0, 4)) {
-    const joined = row.join(": ").trim();
-    if (joined) {
-      spokenRows.push(/[.!?]$/.test(joined) ? joined : `${joined}.`);
-    }
-  }
-  return spokenRows.join(" ");
-}
-
-function stripTables(text: string): string {
+/**
+ * Removes every markdown table: a header row with a pipe, its separator row, and every following
+ * row that has a pipe. Tables are never read aloud, since the user can see them on screen.
+ */
+function stripTables(text: string): { readonly text: string; readonly skippedTable: boolean } {
   const lines = text.split("\n");
   const out: string[] = [];
-  let tableBuffer: string[] = [];
-
-  const flushTable = () => {
-    if (tableBuffer.length === 0) return;
-    const hasSeparator = tableBuffer.some((line) => TABLE_SEPARATOR_LINE.test(line));
-    if (hasSeparator && tableBuffer.length >= 2) {
-      const spoken = formatTableBlock(tableBuffer);
-      if (spoken) out.push(spoken);
-    } else {
-      out.push(...tableBuffer);
+  let skippedTable = false;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
+    const next = lines[index + 1];
+    if (line.includes("|") && next !== undefined && TABLE_SEPARATOR_LINE.test(next)) {
+      let end = index + 2;
+      while (end < lines.length && lines[end]!.includes("|")) end++;
+      skippedTable = true;
+      // Keep a paragraph break where the table was.
+      out.push("");
+      index = end - 1;
+      continue;
     }
-    tableBuffer = [];
-  };
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    const looksLikeTableRow =
-      trimmed.includes("|") && (trimmed.startsWith("|") || /\|.*\|/.test(trimmed));
-    if (looksLikeTableRow) {
-      tableBuffer.push(line);
-    } else {
-      flushTable();
-      out.push(line);
-    }
+    out.push(line);
   }
-  flushTable();
-  return out.join("\n");
+  return { text: out.join("\n"), skippedTable };
 }
 
 export interface SpeechFormatOptions {
   readonly skipCodeBlocks?: boolean;
   readonly mentionSkippedCode?: boolean;
+  /** Say "I put a table on screen." when a reply is only a table. Follows `mentionSkippedCode`. */
+  readonly mentionSkippedTables?: boolean;
 }
 
 /** Converts completed markdown into clean, natural spoken prose. */
@@ -131,6 +96,7 @@ export function formatMarkdownForSpeech(
 ): string {
   const skipCodeBlocks = options.skipCodeBlocks ?? true;
   const mentionSkippedCode = options.mentionSkippedCode ?? false;
+  const mentionSkippedTables = options.mentionSkippedTables ?? mentionSkippedCode;
   let skippedAnyCode = false;
 
   let text = markdown.replace(/\r\n/g, "\n");
@@ -145,7 +111,9 @@ export function formatMarkdownForSpeech(
     text = text.replace(/```[^\n]*\n?/g, "\n");
   }
 
-  text = stripTables(text);
+  const tables = stripTables(text);
+  text = tables.text;
+  const skippedAnyTable = tables.skippedTable;
   text = text.replace(MARKDOWN_IMAGE_PATTERN, (_, alt: string) => (alt.trim() ? alt.trim() : ""));
   text = text.replace(MARKDOWN_LINK_PATTERN, (_, label: string) => label.trim());
   text = text.replace(INLINE_CODE_PATTERN, (_, inner: string) => cleanInlineCode(inner));
@@ -164,6 +132,9 @@ export function formatMarkdownForSpeech(
     line = line.replace(/__([^_]+)__/g, "$1");
     line = line.replace(/\*([^*\n]+)\*/g, "$1");
     line = line.replace(/~~([^~]+)~~/g, "$1");
+    // Unclosed emphasis and stray pipes are markup, never words.
+    line = line.replace(/\*\*|__|~~/g, "");
+    line = line.replace(/\|/g, " ");
     line = line.replace(/<\/?[a-z][^>]*>/gi, " ");
     line = line.replace(/\s+/g, " ").trim();
     return line;
@@ -204,8 +175,12 @@ export function formatMarkdownForSpeech(
     .filter(Boolean)
     .join(" ");
 
-  if (!result && skippedAnyCode && mentionSkippedCode) {
-    result = m(msg("I put the code in chat."));
+  if (!result) {
+    const sayTable = skippedAnyTable && mentionSkippedTables;
+    const sayCode = skippedAnyCode && mentionSkippedCode;
+    if (sayTable && sayCode) result = m(msg("I put the details on screen."));
+    else if (sayTable) result = m(msg("I put a table on screen."));
+    else if (sayCode) result = m(msg("I put the code in chat."));
   }
 
   return result;
@@ -290,8 +265,8 @@ export function takeCompleteSpokenSentences(
 }
 
 /**
- * Strips any still-open trailing fenced code block or partial markdown table line while streaming,
- * so the voice engine never speaks half-finished code or table markup.
+ * Strips any still-open trailing fenced code block or markdown table while streaming, so the voice
+ * engine never speaks half-finished code or a table's header and cells before its separator lands.
  */
 export function trimUnfinishedMarkdownTail(rawMarkdown: string): string {
   const normalized = rawMarkdown.replace(/\r\n/g, "\n");
@@ -303,17 +278,31 @@ export function trimUnfinishedMarkdownTail(rawMarkdown: string): string {
   }
   // Drop an unfinished markdown link at the very tail, e.g. "See [notes](https://..."
   const openBracket = safe.lastIndexOf("[");
-  if (openBracket > safe.length - 120 && !safe.slice(openBracket).includes(")")) {
+  if (
+    openBracket >= 0 &&
+    openBracket > safe.length - 120 &&
+    !safe.slice(openBracket).includes(")")
+  ) {
     const closeBracket = safe.indexOf("]", openBracket);
     if (closeBracket === -1 || safe[closeBracket + 1] === "(") {
       safe = safe.slice(0, openBracket);
     }
   }
-  // Drop an unfinished trailing table line while streaming.
-  const lastNewline = safe.lastIndexOf("\n");
-  const lastLine = safe.slice(lastNewline + 1).trim();
-  if (lastLine.startsWith("|")) {
-    safe = lastNewline >= 0 ? safe.slice(0, lastNewline) : "";
+  // Hold back the whole trailing run of lines that could belong to a table (any line with a pipe,
+  // or a separator row still arriving): until its separator lands, a table would read as prose.
+  // Prose that merely ends on a pipe is only delayed until the next line starts.
+  const lines = safe.split("\n");
+  let end = lines.length;
+  while (end > 0 && lines[end - 1]!.trim() === "") end--;
+  let start = end;
+  while (
+    start > 0 &&
+    (lines[start - 1]!.includes("|") || PARTIAL_SEPARATOR_LINE.test(lines[start - 1]!))
+  ) {
+    start--;
+  }
+  if (start < end) {
+    safe = lines.slice(0, start).join("\n");
   }
   return safe;
 }
@@ -349,6 +338,7 @@ export class StreamingSentenceExtractor {
     const spoken = formatMarkdownForSpeech(safeMarkdown, {
       ...this.options,
       mentionSkippedCode: false,
+      mentionSkippedTables: false,
     });
     if (spoken.length <= this.emittedLength) return [];
     const unseen = spoken.slice(this.emittedLength).trimStart();
@@ -363,9 +353,13 @@ export class StreamingSentenceExtractor {
 
   flush(finalMarkdown?: string): ReadonlyArray<string> {
     const raw = finalMarkdown ?? this.lastRawMarkdown;
+    const firstWords = this.emittedLength === 0;
     const spoken = formatMarkdownForSpeech(raw, {
       ...this.options,
-      mentionSkippedCode: (this.options.mentionSkippedCode ?? true) && this.emittedLength === 0,
+      mentionSkippedCode: (this.options.mentionSkippedCode ?? true) && firstWords,
+      mentionSkippedTables:
+        (this.options.mentionSkippedTables ?? this.options.mentionSkippedCode ?? true) &&
+        firstWords,
     });
     if (spoken.length <= this.emittedLength) return [];
     const unseen = spoken.slice(this.emittedLength).trim();

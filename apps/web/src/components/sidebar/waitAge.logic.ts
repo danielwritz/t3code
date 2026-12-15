@@ -4,9 +4,9 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import * as DateTime from "effect/DateTime";
-import { msg } from "gt-react";
+import { mSource as fallbackMessages, msg } from "gt-react";
 
-import { m as fallbackMessages, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
 /** What the thread waits in. "idle" is a read thread whose last run has ended. */
 export type WaitPhase =

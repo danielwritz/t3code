@@ -19,8 +19,7 @@ import {
   backgroundWorkNeedsUserAction,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
-import { msg } from "gt-react";
-import { m } from "~/i18n/messages";
+import { mSource as m, msg } from "gt-react";
 
 type Shell = OrchestrationV2ThreadShell;
 type State = "working" | "needs_input" | "ready" | "resolved";
