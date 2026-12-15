@@ -1,48 +1,57 @@
 /* Fork-only: colours and motion for the floating Voice Orbs (VoiceOrbGlyph).
    Each orb has a soft pastel fill, a deeper speaking fill, and a dark ink for its mouth.
-   The default (no palette) is Daniel's amber.
+   Text colours tint the speaker's caption: amber, cyan and violet are the Design Lab's own;
+   peach, mint and rose follow the same rule (lighter than deep on dark, darker on light).
+   The default (no palette) is amber.
    Keyed by data attributes so components stay free of raw colour classes. */
 
-[data-voice-orb] {
+[data-voice-orb],
+[data-voice-orb-palette="amber"] {
   --voice-orb-soft: #f4d89b;
   --voice-orb-deep: #e39d34;
   --voice-orb-ink: #271805;
+  --voice-orb-text-dark: #f3c46e;
+  --voice-orb-text-light: #a0600b;
 }
 
 [data-voice-orb-palette="peach"] {
   --voice-orb-soft: #f2c5b4;
   --voice-orb-deep: #e27858;
   --voice-orb-ink: #24130d;
+  --voice-orb-text-dark: #f5b09b;
+  --voice-orb-text-light: #c8431a;
 }
 
 [data-voice-orb-palette="cyan"] {
   --voice-orb-soft: #b3e0ec;
   --voice-orb-deep: #3aa3be;
   --voice-orb-ink: #0a222a;
+  --voice-orb-text-dark: #83d3e6;
+  --voice-orb-text-light: #17788f;
 }
 
 [data-voice-orb-palette="violet"] {
   --voice-orb-soft: #cec1f0;
   --voice-orb-deep: #8b6ce8;
   --voice-orb-ink: #18112f;
-}
-
-[data-voice-orb-palette="amber"] {
-  --voice-orb-soft: #f4d89b;
-  --voice-orb-deep: #e39d34;
-  --voice-orb-ink: #271805;
+  --voice-orb-text-dark: #b9a5f6;
+  --voice-orb-text-light: #6243c9;
 }
 
 [data-voice-orb-palette="mint"] {
   --voice-orb-soft: #b2e3cc;
   --voice-orb-deep: #38a878;
   --voice-orb-ink: #082419;
+  --voice-orb-text-dark: #61d5a3;
+  --voice-orb-text-light: #1f6a4a;
 }
 
 [data-voice-orb-palette="rose"] {
   --voice-orb-soft: #f0bed0;
   --voice-orb-deep: #db5f8d;
   --voice-orb-ink: #2b0c19;
+  --voice-orb-text-dark: #f0a0be;
+  --voice-orb-text-light: #bf235d;
 }
 
 /* Mini shape and colour swatches in the orb pickers. */
@@ -139,4 +148,25 @@
     transition: none;
     animation: none;
   }
+}
+
+/* The speaking orb's caption (VoiceSpeakerCaption): text in the speaker's colour. */
+[data-voice-caption-mask] > span {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 450;
+  letter-spacing: 0.005em;
+}
+
+[data-voice-subtitle][data-voice-caption] {
+  --voice-caption-text: var(--voice-orb-text-light);
+  color: var(--voice-caption-text);
+}
+
+.dark [data-voice-subtitle][data-voice-caption] {
+  --voice-caption-text: var(--voice-orb-text-dark);
+}
+
+[data-voice-subtitle][data-voice-whisper] {
+  color: color-mix(in srgb, var(--voice-caption-text) 55%, var(--muted-foreground));
 }

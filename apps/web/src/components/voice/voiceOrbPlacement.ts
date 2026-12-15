@@ -1,4 +1,5 @@
 // Fork-only: where the Voice Orbs sit. Pure maths over rectangles the dock measures from T3's chat pane.
+import { CAPTION_BOX_PX } from "./voiceCaptionStyle";
 
 /** What the dock measured from the chat pane, in viewport pixels. */
 export interface OrbAnchor {
@@ -28,8 +29,8 @@ export type OrbPlacement =
 
 /** Gap between the subtitle line and the top of the composer stack. */
 export const ORB_STACK_GAP_PX = 8;
-/** Height of the subtitle line under the orb row (plus its margin). */
-export const ORB_SUBTITLE_ROOM_PX = 30;
+/** Room under the orb row for the speaker caption, the tallest line that hangs there. */
+export const ORB_SUBTITLE_ROOM_PX = CAPTION_BOX_PX;
 /** Free timeline the orbs leave above themselves before they give up and shrink. */
 const ORB_MIN_TIMELINE_PX = 96;
 /** Below this pane width the full cluster covers most of the timeline, so the small row is used. */
