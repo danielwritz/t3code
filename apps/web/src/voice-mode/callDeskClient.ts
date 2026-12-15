@@ -354,6 +354,7 @@ function send(target: ActiveCall, message: object): void {
 }
 
 function saveTurn(target: ActiveCall, turn: HistoryTurn): void {
+  if (call !== target) return;
   post("/api/history", { callId: target.callId, ...turn }, { keepalive: true }).catch(() => {
     // Memory is best effort; the call goes on.
   });
@@ -642,6 +643,8 @@ function toolBusyLabel(name: string): string {
       return m(msg("Sending your message…"));
     case "open_thread_in_t3":
       return m(msg("Opening the thread…"));
+    case "organize_thread":
+      return m(msg("Asking the hub…"));
     default:
       return m(msg`Running ${{ name }}…`);
   }
@@ -669,6 +672,10 @@ function toolDoneLabel(
       return m(msg`Sent to “${{ title }}”: ${{ message }}`);
     case "open_thread_in_t3":
       return m(msg`Opened “${{ title }}”`);
+    case "organize_thread": {
+      const action = text(result.action) || text(args.action) || m(msg("update"));
+      return m(msg`Asked the hub to ${{ action }} “${{ title }}”`);
+    }
     default:
       return name;
   }
@@ -707,8 +714,9 @@ async function runTool(current: ActiveCall, tool: ToolCall): Promise<void> {
   const { tool_name: name, tool_call_id: toolCallId } = tool;
   const args = tool.parameters ?? {};
   const lineId = addLine("tool", toolBusyLabel(name));
-  const sendsMessage = name === "send_to_hub" || name === "send_to_thread";
-  const transcript = sendsMessage ? current.userUtterances.slice(-4) : [];
+  const needsTranscript =
+    name === "send_to_hub" || name === "send_to_thread" || name === "organize_thread";
+  const transcript = needsTranscript ? current.userUtterances.slice(-4) : [];
   current.runningTools++;
   let reply: { readonly result: string; readonly is_error: boolean };
   try {
@@ -722,16 +730,19 @@ async function runTool(current: ActiveCall, tool: ToolCall): Promise<void> {
         )
       ).result ??
       {};
+    if (call !== current) return;
     const label = toolDoneLabel(name, args, result);
     editLine(lineId, { text: label });
     saveTurn(current, { id: toolCallId, role: "tool", tool: name, text: label });
     reply = { result: JSON.stringify(result), is_error: false };
   } catch (error) {
+    if (call !== current) return;
     const reason = errorText(error);
     editLine(lineId, { text: m(msg`That did not work: ${{ reason }}`), isError: true });
     reply = { result: reason, is_error: true };
+  } finally {
+    current.runningTools--;
   }
-  current.runningTools--;
   if (call !== current) return;
   current.thinkingUntil = Date.now() + THINKING_MS;
   send(current, { type: "client_tool_result", tool_call_id: toolCallId, ...reply });

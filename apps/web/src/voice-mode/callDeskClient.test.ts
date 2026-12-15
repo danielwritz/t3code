@@ -36,7 +36,7 @@ function setup(options: { readonly offline?: boolean } = {}) {
     closed: boolean;
     emit: (name: "hub" | "alert", data: object) => void;
   }> = [];
-  const replies: Record<string, () => Response> = {
+  const replies: Record<string, () => Response | Promise<Response>> = {
     "/api/config": () =>
       Response.json({ ...hub, credits: { remaining: 5_060, limit: 10_000 }, memory: [] }),
     "/api/session": () =>
@@ -284,8 +284,100 @@ describe("Call Desk client", () => {
     desk.replies["/api/tool"] = () =>
       Response.json({ ok: true, result: { opened: true, title: "Icons" } });
     open("tool-open-2", "thread-a");
-    await vi.waitFor(() => expect(desk.requestsTo("/api/tool")).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(desk.sent.at(-1)).toEqual({
+        type: "client_tool_result",
+        tool_call_id: "tool-open-2",
+        result: JSON.stringify({ opened: true, title: "Icons" }),
+        is_error: false,
+      }),
+    );
+    expect(desk.requestsTo("/api/tool")).toHaveLength(1);
     expect(opened).toEqual(["thread-a"]);
+  });
+
+  it("sends Daniel's recent transcript lines with organize_thread so settle and archive pass the guard", async () => {
+    using desk = setup();
+    await desk.connect();
+    desk.hearUser("This thread is settled. You should settle it.");
+    desk.hearUser("Yeah.");
+    desk.replies["/api/tool"] = () =>
+      Response.json({ ok: true, result: { action: "settle", title: "Icons" } });
+
+    desk.receive({
+      type: "client_tool_call",
+      client_tool_call: {
+        tool_name: "organize_thread",
+        tool_call_id: "tool-org-1",
+        parameters: { thread_id: "thread-a", action: "settle" },
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(desk.sent.at(-1)).toEqual({
+        type: "client_tool_result",
+        tool_call_id: "tool-org-1",
+        result: JSON.stringify({ action: "settle", title: "Icons" }),
+        is_error: false,
+      }),
+    );
+    expect(desk.requestsTo("/api/tool")[0]?.body).toEqual({
+      name: "organize_thread",
+      args: { thread_id: "thread-a", action: "settle" },
+      callId: "tool-org-1",
+      transcript: ["This thread is settled. You should settle it.", "Yeah."],
+    });
+    expect(state().transcript.at(-1)).toMatchObject({
+      kind: "tool",
+      text: "Asked the hub to settle “Icons”",
+    });
+  });
+
+  it("ignores a late tool response after hangUp so nothing leaks to /api/history", async () => {
+    using desk = setup();
+    await desk.connect();
+    let resolveTool!: (response: Response) => void;
+    desk.replies["/api/tool"] = () =>
+      new Promise<Response>((resolve) => {
+        resolveTool = resolve;
+      });
+
+    desk.receive({
+      type: "client_tool_call",
+      client_tool_call: {
+        tool_name: "open_thread_in_t3",
+        tool_call_id: "tool-late-1",
+        parameters: { thread_id: "thread-a" },
+      },
+    });
+    await vi.waitFor(() => expect(desk.requestsTo("/api/tool")).toHaveLength(1));
+    const historyBefore = desk.requestsTo("/api/history").length;
+    hangUp();
+    resolveTool(Response.json({ ok: true, result: { opened: true, title: "Icons" } }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(desk.requestsTo("/api/history")).toHaveLength(historyBefore);
+  });
+
+  it("connects to the local ws:// voice server when credits are absent", async () => {
+    using desk = setup();
+    desk.replies["/api/config"] = () =>
+      Response.json({
+        board: hub.board,
+        watcher: hub.watcher,
+        voice: "local",
+        engine: { state: "ready" },
+      });
+    desk.replies["/api/session"] = () =>
+      Response.json({
+        signedUrl: "ws://127.0.0.1:8880/?session=local-1",
+        callId: "local-call-1",
+        dynamicVariables: {},
+      });
+    await desk.connect();
+    expect(desk.socketUrl()).toBe("ws://127.0.0.1:8880/?session=local-1");
+    expect(state().callPhase).toBe("listening");
+    expect(state().creditsRemaining).toBeNull();
   });
 
   it("saves the greeting only once the caller speaks, and replaces a cut-off reply in place", async () => {
