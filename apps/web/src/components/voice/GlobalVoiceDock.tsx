@@ -1,7 +1,6 @@
-// Fork-only: the floating Voice Orbs, mounted at the root `_chat` layout.
-// One draggable cluster holds one orb per Thread Voice session. It sits just above everything T3 stacks on the
-// composer (voiceOrbPlacement.ts), centred on the chat pane, and shrinks to a small row when there is no room. A single-line caption under the orbs (inline in the small row) shows what is being said; hovering an orb raises
-// its frosted card, and clicking an orb mutes or unmutes that call's mic. The mic reaches one call at a time.
+// Fork-only: the floating Voice Orbs, mounted at the root `_chat` layout: one draggable orb per call, just above the
+// composer (voiceOrbPlacement.ts), with a one-line caption. Clicking an orb mutes or unmutes that call; a muted orb
+// turns grey. Hover raises a small card (Mute, Hang up); the … button pins the full card.
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useGT } from "gt-react";
 import { EllipsisIcon, GripVerticalIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
@@ -26,7 +25,13 @@ import { VoiceModeRuntime } from "../../voice-mode/VoiceModeRuntime";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
-import { ORB_CARD_WIDTH, ThreadVoiceCard, VoiceOrbPopover } from "./VoiceOrbPopover";
+import {
+  ORB_CARD_WIDTH,
+  ORB_MINI_CARD_WIDTH,
+  ThreadVoiceCard,
+  ThreadVoiceMiniCard,
+  VoiceOrbPopover,
+} from "./VoiceOrbPopover";
 import { VoiceSpeakerCaption } from "./VoiceSpeakerCaption";
 import { CAPTION_EDGE_PX } from "./voiceCaptionStyle";
 import {
@@ -170,6 +175,8 @@ function VoiceOrbCluster() {
   );
   const pinnedKey = threadPin !== null && sessionOrder.includes(threadPin) ? threadPin : null;
   const shownKey = hoverKey !== null && sessionOrder.includes(hoverKey) ? hoverKey : pinnedKey;
+  // Hover alone shows the small card; once the … button opens the controls, every card is full.
+  const miniCard = pinnedKey === null;
   const canAddShownThread =
     shownThreadRef !== null && shownThreadKey !== null && !sessionOrder.includes(shownThreadKey);
 
@@ -284,20 +291,29 @@ function VoiceOrbCluster() {
           orbKey={shownKey}
           label={gt`Voice card`}
           placement={placement}
-          left={edgeClampedLeftAt(ORB_CARD_WIDTH, visualLeft)}
+          left={edgeClampedLeftAt(miniCard ? ORB_MINI_CARD_WIDTH : ORB_CARD_WIDTH, visualLeft)}
           maxHeightPx={cardMaxPx ?? (heldPlacement === null ? autoCardMaxPx : null)}
+          mini={miniCard}
           onPointerEnter={() => clearTimeout(hoverTimer.current)}
           onPointerLeave={hoverOut}
-          onPress={() => {
-            if (pinnedKey !== shownKey) pin(shownKey);
-          }}
+          onPress={
+            miniCard
+              ? undefined
+              : () => {
+                  if (pinnedKey !== shownKey) pin(shownKey);
+                }
+          }
         >
-          <ThreadVoiceCard
-            threadKey={shownKey}
-            pinned={pinnedKey === shownKey}
-            onTogglePin={() => (pinnedKey === shownKey ? unpin(shownKey) : pin(shownKey))}
-            onClose={() => close(shownKey)}
-          />
+          {miniCard ? (
+            <ThreadVoiceMiniCard threadKey={shownKey} />
+          ) : (
+            <ThreadVoiceCard
+              threadKey={shownKey}
+              pinned={pinnedKey === shownKey}
+              onTogglePin={() => (pinnedKey === shownKey ? unpin(shownKey) : pin(shownKey))}
+              onClose={() => close(shownKey)}
+            />
+          )}
         </VoiceOrbPopover>
       ) : null}
 
@@ -465,6 +481,7 @@ function ThreadOrb(
   const micTone = useVoiceModeStore((s) => s.micTone);
   const status = useThreadVoiceStatusLabel(props.threadKey);
   if (!session) return null;
+  const micOff = !micTarget || micMuted;
   const view = threadOrbView({
     speaking,
     whisper,
@@ -482,7 +499,7 @@ function ThreadOrb(
     <OrbButton
       {...props}
       orbKey={props.threadKey}
-      micMuted={!micTarget || micMuted}
+      micMuted={micOff}
       label={gt`${{ title: session.title }} voice: ${{ status }}`}
     >
       <VoiceOrbGlyph
@@ -492,7 +509,8 @@ function ThreadOrb(
         badge={view.badge}
         level={speaking ? speakingLevel : micTarget ? micLevel : 0}
         tone={speaking ? speakingTone : micTarget ? micTone : ORB_NEUTRAL_TONE}
-        highlighted={props.crowded && micTarget && !micMuted}
+        highlighted={props.crowded && !micOff}
+        micOff={micOff}
         {...(props.compact ? { className: "h-9 w-11.5 max-sm:h-9 max-sm:w-11.5" } : {})}
       />
     </OrbButton>
