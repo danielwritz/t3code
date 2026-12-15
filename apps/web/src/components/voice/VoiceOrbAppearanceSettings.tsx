@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { SettingsRow, SettingsSearchTarget, SettingsSection } from "../settings/settingsLayout";
 import { Button } from "../ui/button";
+import { Switch } from "../ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
 import { OrbPalettePicker, OrbShapePicker } from "./VoiceOrbPickers";
@@ -202,6 +203,17 @@ export function VoiceOrbAppearanceSettings() {
             />
           </div>
         </SettingsRow>
+        <SettingsRow
+          title={gt`Spoken acknowledgments`}
+          description={gt`Plays a short "got it" before Voice Mode starts a task.`}
+          control={
+            <Switch
+              aria-label={gt`Spoken acknowledgments`}
+              checked={settings.spokenAcknowledgments}
+              onCheckedChange={(checked) => updateSettings({ spokenAcknowledgments: checked })}
+            />
+          }
+        />
       </SettingsSearchTarget>
     </SettingsSection>
   );

@@ -351,6 +351,12 @@ describe("Voice Mode UI indicators & mute controls", () => {
       threadOrbPalette: "auto",
       threadOrbShape: "auto",
     });
+
+    // Spoken acknowledgments defaults to on and toggles cleanly in Settings → Voice.
+    const ackSwitch = screen.getByRole("switch", { name: "Spoken acknowledgments" });
+    await expect.element(ackSwitch).toBeChecked();
+    await ackSwitch.click();
+    expect(settings().spokenAcknowledgments).toBe(false);
   });
 
   it("shows each Thread Voice session as its own coloured orb with a hover card that pins from its header", async () => {
@@ -1145,5 +1151,7 @@ describe("Voice turns in the timeline", () => {
     }
     await page.getByRole("option", { name: "Normal (short paragraph)" }).click();
     expect(useVoiceModeStore.getState().settings.replyStyle).toBe("normal");
+    await page.getByRole("switch", { name: /Spoken acknowledgments/ }).click();
+    expect(useVoiceModeStore.getState().settings.spokenAcknowledgments).toBe(false);
   });
 });

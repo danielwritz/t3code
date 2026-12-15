@@ -359,7 +359,7 @@ describe("Call Desk client", () => {
     expect(desk.requestsTo("/api/history")).toHaveLength(historyBefore);
   });
 
-  it("connects to the local ws:// voice server when credits are absent", async () => {
+  it("connects to the local ws:// voice server, tracks usage cost, and sends acknowledgments: false when off", async () => {
     using desk = setup();
     desk.replies["/api/config"] = () =>
       Response.json({
@@ -374,10 +374,25 @@ describe("Call Desk client", () => {
         callId: "local-call-1",
         dynamicVariables: {},
       });
+    useVoiceModeStore.getState().updateSettings({ spokenAcknowledgments: false });
+    setDrawerOpen(true);
+    await vi.waitFor(() => expect(state().voiceEngine).toBe("local"));
     await desk.connect();
     expect(desk.socketUrl()).toBe("ws://127.0.0.1:8880/?session=local-1");
+    expect(desk.sent[0]).toEqual({
+      type: "conversation_initiation_client_data",
+      dynamic_variables: {},
+      acknowledgments: false,
+    });
     expect(state().callPhase).toBe("listening");
     expect(state().creditsRemaining).toBeNull();
+    expect(state().callCostUsd).toBe(0);
+
+    desk.receive({ type: "usage", usage_event: { cost_usd: 0.0042, seconds: 120 } });
+    expect(state().callCostUsd).toBe(0.0042);
+
+    hangUp();
+    expect(state().callCostUsd).toBeNull();
   });
 
   it("saves the greeting only once the caller speaks, and replaces a cut-off reply in place", async () => {
