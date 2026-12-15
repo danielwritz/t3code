@@ -15,7 +15,12 @@ import { mSource as m, msg } from "gt-react";
 import { getClientSettings } from "../hooks/useSettings";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 import { readPreparedConnection } from "../state/session";
-import { kokoroVoiceOrDefault, synthesizeLocalKokoroWav } from "./localKokoroTts";
+import {
+  isKokoroVoiceId,
+  kokoroVoiceOrDefault,
+  probeLocalKokoroTts,
+  synthesizeLocalKokoroWav,
+} from "./localKokoroTts";
 import {
   DEFAULT_ELEVENLABS_VOICE_ID,
   DEFAULT_ELEVENLABS_VOICE_MODEL,
@@ -89,6 +94,7 @@ export interface NarrationQueueDrivers {
     payload: { readonly text: string; readonly voice: string; readonly speed: number },
     signal: AbortSignal,
   ) => Promise<{ readonly url: string; readonly revoke?: () => void }>;
+  readonly probeLocalKokoro: () => Promise<{ readonly available: boolean }>;
   readonly createStreamPlayer: (url: string, speed: number, volume: number) => PreparedAudioHandle;
   readonly createSystemPlayer: (
     text: string,
@@ -264,11 +270,15 @@ const DEFAULT_DRIVERS: NarrationQueueDrivers = {
     const url = URL.createObjectURL(blob);
     return { url, revoke: () => URL.revokeObjectURL(url) };
   },
+  probeLocalKokoro: () => probeLocalKokoroTts(),
   createStreamPlayer: defaultStreamPlayer,
   createSystemPlayer: defaultSystemPlayer,
   playChime: playSoftVoiceChime,
   resolveConnection: readPreparedConnection,
 };
+
+/** After Kokoro fails, ask the local voice server this often whether it is back. */
+export const KOKORO_REPROBE_MS = 60_000;
 
 /**
  * True when narration should go to free local Kokoro: it is ready, and either the engine is
@@ -332,6 +342,12 @@ export function resolveTtsBackend(input: {
     };
   }
 
+  // A saved Kokoro voice (`am_eric`) means nothing to ElevenLabs or the System voice.
+  const otherEngineVoice =
+    [input.perThreadVoiceId, input.preferredVoice].find(
+      (voice) => voice && !isKokoroVoiceId(voice),
+    ) ?? "";
+
   let chosen: "local" | "elevenlabs" | "system";
   if (input.preferredProvider !== "auto") {
     chosen = input.preferredProvider;
@@ -356,8 +372,7 @@ export function resolveTtsBackend(input: {
         ? readAloud.model
         : DEFAULT_ELEVENLABS_VOICE_MODEL);
     const voice =
-      input.perThreadVoiceId ||
-      input.preferredVoice ||
+      otherEngineVoice ||
       (readAloud?.provider === "elevenlabs" && readAloud.voice
         ? readAloud.voice
         : DEFAULT_ELEVENLABS_VOICE_ID);
@@ -386,9 +401,10 @@ export function resolveTtsBackend(input: {
       (readAloud?.provider === "local" && readAloud.model
         ? readAloud.model
         : (input.installedLocalModelId ?? ""));
+    // T3's own Kokoro model (the default when none is named) takes Kokoro voice ids.
+    const takesKokoroVoices = !model || model.includes("kokoro");
     const voice =
-      input.perThreadVoiceId ||
-      input.preferredVoice ||
+      (takesKokoroVoices ? input.perThreadVoiceId || input.preferredVoice : otherEngineVoice) ||
       (readAloud?.provider === "local" ? readAloud.voice : "");
     return {
       provider: "local",
@@ -405,10 +421,7 @@ export function resolveTtsBackend(input: {
     provider: "system",
     prepared: null,
     model: "",
-    voice:
-      input.perThreadVoiceId ||
-      input.preferredVoice ||
-      (readAloud?.provider === "system" ? readAloud.voice : ""),
+    voice: otherEngineVoice || (readAloud?.provider === "system" ? readAloud.voice : ""),
     speed: input.speed,
     language,
     label: m(msg("System voice")),
@@ -417,6 +430,7 @@ export function resolveTtsBackend(input: {
 
 export class VoiceNarrationQueue {
   private readonly drivers: NarrationQueueDrivers;
+  private kokoroReprobeTimer: ReturnType<typeof setTimeout> | null = null;
   private queue: QueuedEntry[] = [];
   private activeEntry: QueuedEntry | null = null;
   private activeHandle: PreparedAudioHandle | null = null;
@@ -686,6 +700,7 @@ export class VoiceNarrationQueue {
       if (entry.abort.signal.aborted) throw error;
       // The local voice server stopped or turned its voice off: use the next engine from now on.
       this.localKokoroAvailable = false;
+      this.scheduleKokoroReprobe();
       const fallback = this.resolveBackend(entry.item);
       const reason = error instanceof Error ? error.message : "Local voice unavailable.";
       useVoiceModeStore.getState().patchSession(entry.item.threadKey, {
@@ -693,6 +708,25 @@ export class VoiceNarrationQueue {
       });
       return this.prepareWithBackend(entry, fallback);
     }
+  }
+
+  /** Kokoro comes back by itself once the local voice server answers again. */
+  private scheduleKokoroReprobe(): void {
+    if (this.kokoroReprobeTimer !== null) return;
+    this.kokoroReprobeTimer = setTimeout(() => {
+      this.kokoroReprobeTimer = null;
+      // Something else already found it, or Voice Mode was left: the next join probes again.
+      if (this.localKokoroAvailable) return;
+      if (useVoiceModeStore.getState().sessionOrder.length === 0) return;
+      void this.drivers
+        .probeLocalKokoro()
+        .catch(() => ({ available: false }))
+        .then((status) => {
+          if (this.localKokoroAvailable) return;
+          if (status.available) this.localKokoroAvailable = true;
+          else this.scheduleKokoroReprobe();
+        });
+    }, KOKORO_REPROBE_MS);
   }
 
   /** Kokoro sends a whole WAV clip; its object URL is freed once it ends, stops, or is dropped. */
@@ -809,6 +843,8 @@ export class VoiceNarrationQueue {
         const store = useVoiceModeStore.getState();
         const session = store.sessions[entry.item.threadKey];
         if (!session || session.muted || store.speakerMuted || entry.abort.signal.aborted) {
+          // Frees a prefetched Kokoro clip that will never play.
+          entry.abort.abort();
           continue;
         }
 
