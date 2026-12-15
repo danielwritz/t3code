@@ -1,4 +1,5 @@
 import { ReadAloudSettingsSection } from "./ReadAloudSettingsSection";
+import { VoiceOrbAppearanceSettings } from "../voice/VoiceOrbAppearanceSettings";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import {
@@ -2040,6 +2041,7 @@ export function VoiceSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
       <ReadAloudSettingsSection />
+      <VoiceOrbAppearanceSettings />
     </SettingsPageContainer>
   );
 }

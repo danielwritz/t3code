@@ -29,6 +29,7 @@ import { useVoiceModeStore, type VoiceThreadSession } from "./voiceModeStore";
 import type { VoiceNarrationQueue } from "./voiceNarrationQueue";
 import { playSoftVoiceChime, voiceNarrationQueue } from "./voiceNarrationQueue";
 import { capWhisperText, StreamingSentenceExtractor } from "./voiceTextFormatter";
+import { createVoiceToneTracker } from "./voiceTone";
 import { dispatchVoiceUtterance } from "./voiceTurnDispatch";
 
 export interface VoiceRuntimeDrivers {
@@ -773,6 +774,9 @@ export function VoiceModeRuntime(
       }
     };
 
+    const micTone = createVoiceToneTracker((tone) =>
+      useVoiceModeStore.getState().setMicState({ micTone: tone }),
+    );
     const capture = driversRef.current.createMicCapture({
       getCaptureMode: () => useVoiceModeStore.getState().settings.captureMode,
       isPttPressed: () => useVoiceModeStore.getState().pttActive,
@@ -783,6 +787,7 @@ export function VoiceModeRuntime(
       onLevel: (level) => {
         useVoiceModeStore.getState().setMicState({ micLevel: level });
       },
+      onTone: (reading) => micTone.push(reading),
       onSpeechStart: (bargeIn, initialChunks) => {
         const store = useVoiceModeStore.getState();
         const targetKey = store.micTargetKey;

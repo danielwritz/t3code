@@ -1,14 +1,26 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
-import { useVoiceModeStore } from "./voiceModeStore";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { DEFAULT_VOICE_MODE_SETTINGS, useVoiceModeStore } from "./voiceModeStore";
 
 const envId = "env-local" as EnvironmentId;
 const refA = scopeThreadRef(envId, "thread-a" as ThreadId);
 const refB = scopeThreadRef(envId, "thread-b" as ThreadId);
+const STORAGE_KEY = "t3code:voice-mode-settings:v1";
+
+/** Unit tests run without a DOM: a small in-memory localStorage stands in for the browser's. */
+const memory = new Map<string, string>();
+vi.stubGlobal("window", {
+  localStorage: {
+    getItem: (key: string) => memory.get(key) ?? null,
+    setItem: (key: string, value: string) => void memory.set(key, value),
+    removeItem: (key: string) => void memory.delete(key),
+  },
+});
 
 describe("useVoiceModeStore", () => {
   beforeEach(() => {
+    window.localStorage.removeItem(STORAGE_KEY);
     useVoiceModeStore.getState().resetAllForTests();
   });
 
@@ -67,5 +79,93 @@ describe("useVoiceModeStore", () => {
     useVoiceModeStore.getState().updateSettings({ ttsSpeed: 5, silenceMs: 50 });
     expect(useVoiceModeStore.getState().settings.ttsSpeed).toBe(1.5);
     expect(useVoiceModeStore.getState().settings.silenceMs).toBe(400);
+  });
+
+  it("defaults the Call Desk orb to Daniel's amber hexagon and threads to auto", () => {
+    expect(DEFAULT_VOICE_MODE_SETTINGS.callDeskOrbPalette).toBe("amber");
+    expect(DEFAULT_VOICE_MODE_SETTINGS.callDeskOrbShape).toBe("hexagon");
+    expect(DEFAULT_VOICE_MODE_SETTINGS.threadOrbPalette).toBe("auto");
+    expect(DEFAULT_VOICE_MODE_SETTINGS.threadOrbShape).toBe("auto");
+    expect(DEFAULT_VOICE_MODE_SETTINGS.perThreadOrb).toEqual({});
+  });
+
+  it("saves orb colour and shape picks and drops invalid ones", () => {
+    const store = () => useVoiceModeStore.getState();
+    store().updateSettings({
+      callDeskOrbPalette: "cyan",
+      callDeskOrbShape: "circle",
+      threadOrbPalette: "violet",
+      threadOrbShape: "clover",
+    });
+    expect(store().settings).toMatchObject({
+      callDeskOrbPalette: "cyan",
+      callDeskOrbShape: "circle",
+      threadOrbPalette: "violet",
+      threadOrbShape: "clover",
+    });
+    const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
+    expect(saved.callDeskOrbShape).toBe("circle");
+    expect(saved.threadOrbPalette).toBe("violet");
+
+    // Unknown values fall back to the defaults instead of breaking the orbs.
+    store().updateSettings({
+      callDeskOrbPalette: "plaid" as never,
+      callDeskOrbShape: "star" as never,
+      threadOrbPalette: "neon" as never,
+      threadOrbShape: 7 as never,
+      perThreadOrb: {
+        good: { palette: "mint" },
+        both: { palette: "rose", shape: "triangle" },
+        bad: { palette: "plaid", shape: "star" },
+        partly: { palette: "plaid", shape: "diamond" },
+        junk: "nope",
+      } as never,
+    });
+    expect(store().settings.callDeskOrbPalette).toBe("amber");
+    expect(store().settings.callDeskOrbShape).toBe("hexagon");
+    expect(store().settings.threadOrbPalette).toBe("auto");
+    expect(store().settings.threadOrbShape).toBe("auto");
+    expect(store().settings.perThreadOrb).toEqual({
+      good: { palette: "mint" },
+      both: { palette: "rose", shape: "triangle" },
+      partly: { shape: "diamond" },
+    });
+  });
+
+  it("sets and clears one thread's own orb look", () => {
+    const store = () => useVoiceModeStore.getState();
+    store().setThreadOrb("thread-x", { shape: "hexagon" });
+    store().setThreadOrb("thread-x", { palette: "cyan" });
+    expect(store().settings.perThreadOrb["thread-x"]).toEqual({
+      shape: "hexagon",
+      palette: "cyan",
+    });
+    store().setThreadOrb("thread-x", { shape: undefined });
+    expect(store().settings.perThreadOrb["thread-x"]).toEqual({ palette: "cyan" });
+    store().setThreadOrb("thread-x", null);
+    expect(store().settings.perThreadOrb["thread-x"]).toBeUndefined();
+  });
+
+  it("loads settings saved before orb looks existed", async () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ ttsSpeed: 1.25, perThreadVoice: { k: { voiceId: "v" } } }),
+    );
+    vi.resetModules();
+    const fresh = await import("./voiceModeStore");
+    const settings = fresh.useVoiceModeStore.getState().settings;
+    expect(settings.ttsSpeed).toBe(1.25);
+    expect(settings.callDeskOrbPalette).toBe("amber");
+    expect(settings.callDeskOrbShape).toBe("hexagon");
+    expect(settings.threadOrbPalette).toBe("auto");
+    expect(settings.perThreadOrb).toEqual({});
+  });
+
+  it("waits 1.15s of silence by default and moves the old 0.65s default up", () => {
+    expect(DEFAULT_VOICE_MODE_SETTINGS.silenceMs).toBe(1_150);
+    useVoiceModeStore.getState().updateSettings({ silenceMs: 650 });
+    expect(useVoiceModeStore.getState().settings.silenceMs).toBe(1_150);
+    useVoiceModeStore.getState().updateSettings({ silenceMs: 700 });
+    expect(useVoiceModeStore.getState().settings.silenceMs).toBe(700);
   });
 });
