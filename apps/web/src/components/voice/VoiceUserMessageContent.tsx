@@ -6,7 +6,7 @@ import { useGT } from "gt-react";
 import { ChevronDownIcon, MicIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { useAssetUrlState } from "~/assets/assetUrls";
+import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { cn } from "~/lib/utils";
 
 import type { ChatFileAttachment } from "../../types";
@@ -28,6 +28,8 @@ import {
 
 export interface VoiceUserMessageDrivers {
   readonly transcribeClip: (input: VoiceClipTranscribeInput) => Promise<string>;
+  /** Defaults to a fresh asset URL from the clip's environment. */
+  readonly lookupClipUrl?: () => Promise<string | null>;
 }
 
 const DEFAULT_DRIVERS: VoiceUserMessageDrivers = {
@@ -165,28 +167,25 @@ function TranscribeClipButton(props: {
   readonly drivers: Partial<VoiceUserMessageDrivers> | undefined;
 }) {
   const gt = useGT();
-  const [requested, setRequested] = useState(false);
   const [running, setRunning] = useState(false);
   const [failed, setFailed] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const drivers = { ...DEFAULT_DRIVERS, ...props.drivers };
   const knownSrc = props.file.previewUrl ?? null;
-  const resource = attachmentResource(props.file) ?? null;
-  // Only look the clip's URL up once the user asks for words.
-  const lookup = requested && knownSrc === null;
-  const asset = useAssetUrlState(lookup ? props.environmentId : null, lookup ? resource : null);
-  const resolvedUrl = lookup && asset._tag === "Success" ? asset.url : null;
-  const lookupFailed = lookup && asset._tag === "Failure";
+  const refreshClipUrl = useAssetUrlRefresh(
+    props.environmentId,
+    attachmentResource(props.file) ?? null,
+  );
+  const lookupClipUrl = drivers.lookupClipUrl ?? refreshClipUrl;
 
   const start = (url: string) => {
     abortRef.current?.abort();
     const abort = new AbortController();
     abortRef.current = abort;
-    const drivers = { ...DEFAULT_DRIVERS, ...props.drivers };
     const settle = (text: string | null) => {
       if (abort.signal.aborted) return;
       abortRef.current = null;
       setRunning(false);
-      setRequested(false);
       const store = useVoiceTranscriptStore.getState();
       if (text?.trim()) {
         store.setReadyTranscript(props.keys, text);
@@ -200,33 +199,43 @@ function TranscribeClipButton(props: {
       .then(settle, () => settle(null));
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the download and transcription once the clip's asset URL resolves after the user clicks Transcribe
-  useEffect(() => {
-    if (resolvedUrl === null || abortRef.current !== null) return;
-    start(resolvedUrl);
-  }, [resolvedUrl, start]);
+  // Each click asks for a fresh URL, so a failed lookup can be retried.
+  const lookUpThenStart = () => {
+    const lookup = new AbortController();
+    abortRef.current = lookup;
+    const fail = () => {
+      if (lookup.signal.aborted) return;
+      abortRef.current = null;
+      setRunning(false);
+      setFailed(true);
+    };
+    void lookupClipUrl().then((url) => {
+      if (lookup.signal.aborted) return;
+      if (url) start(url);
+      else fail();
+    }, fail);
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops an in-flight transcription when the row unmounts
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const busy = running && !lookupFailed;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
       <button
         type="button"
-        disabled={busy || props.file.downloadable === false}
+        disabled={running || props.file.downloadable === false}
         data-voice-transcribe=""
         onClick={() => {
           setFailed(false);
           setRunning(true);
-          if (knownSrc === null) setRequested(true);
-          else start(knownSrc);
+          if (knownSrc !== null) start(knownSrc);
+          else lookUpThenStart();
         }}
         className="-ms-1 rounded-full px-1 py-0.5 hover:text-message-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-70"
       >
-        {busy ? gt`Transcribing…` : gt`Transcribe`}
+        {running ? gt`Transcribing…` : gt`Transcribe`}
       </button>
-      {failed || lookupFailed ? (
+      {failed ? (
         <span data-voice-transcribe-failed="">
           {gt`No speech-to-text is ready. Set one up in Settings → Voice.`}
         </span>

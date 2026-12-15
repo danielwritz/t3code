@@ -917,6 +917,50 @@ describe("Voice turns in the timeline", () => {
     );
   });
 
+  it("lets Transcribe ask again after the clip's URL lookup failed", async () => {
+    using _transcripts = useCleanTranscripts();
+    const seen: string[] = [];
+    let lookups = 0;
+    await using _screen = await render(
+      <div className="w-96 rounded-2xl bg-message p-3 text-message-foreground">
+        <VoiceUserMessageContent
+          messageId="voice-lookup"
+          files={[
+            {
+              type: "file",
+              id: "clip-lookup" as never,
+              name: "voice-cccc3333.wav",
+              mimeType: "audio/wav",
+              sizeBytes: VOICE_WAV_BYTES,
+            },
+          ]}
+          environmentId={envId}
+          drivers={{
+            transcribeClip: async ({ url }) => {
+              seen.push(url);
+              return "Book the venue for Friday";
+            },
+            lookupClipUrl: async () => {
+              lookups += 1;
+              if (lookups === 1) throw new Error("Asset lookup failed");
+              return `https://clips.test/voice.wav?try=${lookups}`;
+            },
+          }}
+        />
+      </div>,
+    );
+
+    await page.getByRole("button", { name: "Transcribe" }).click();
+    await expect
+      .element(page.getByText("No speech-to-text is ready. Set one up in Settings → Voice."))
+      .toBeVisible();
+    expect(seen).toEqual([]);
+
+    await page.getByRole("button", { name: "Transcribe" }).click();
+    await expect.element(page.getByText("Book the venue for Friday")).toBeVisible();
+    expect(seen).toEqual(["https://clips.test/voice.wav?try=2"]);
+  });
+
   it("offers the new pause lengths and the Stitch pauses switch", async () => {
     using _voiceStore = useCleanVoiceStore();
     await using _screen = await render(

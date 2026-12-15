@@ -307,6 +307,11 @@ export function VoiceSettingsPopover(props: {
                   <SelectItem value="stt">{inputModeLabels.stt}</SelectItem>
                 </SelectPopup>
               </Select>
+              {props.directAudioSupported && settings.inputMode !== "stt" ? (
+                <p data-voice-direct-audio-stt-note="" className="text-muted-foreground">
+                  {gt`Each clip also gets one speech-to-text call for its transcript. With no local speech model, a saved cloud key is used and may be billed.`}
+                </p>
+              ) : null}
             </div>
 
             {/* Capture mode & VAD */}
