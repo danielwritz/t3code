@@ -1,0 +1,277 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+The `css.devSourcemap` option is deprecated. Please use `dev.sourcemap.css` instead.
+The `css.devSourcemap` option is deprecated. Please use `dev.sourcemap.css` instead.
+The `css.devSourcemap` option is deprecated. Please use `dev.sourcemap.css` instead.
+
+ RUN  v5.1.2 /home/user/t3/apps/web
+
+ ✓  unit  src/voice-mode/voiceTranscriptStore.test.ts (3 tests) 212ms
+ ✓  unit  src/voice-mode/localKokoroTts.test.ts (9 tests) 151ms
+ ✓  unit  src/components/voice/voiceOrbModel.test.ts (27 tests) 236ms
+ ✓  unit  src/voice-mode/voiceModeStore.test.ts (12 tests) 3118ms
+   ✓ useVoiceModeStore (12)
+     ✓ loads settings saved before orb looks existed 772ms
+     ✓ still loads settings saved with the retired Call Desk orb look, and drops those keys 342ms
+     ✓ moves a saved 1.15s pause up on load and keeps a custom one 938ms
+     ✓ defaults spoken reply style to brief, migrates legacy concise off, and persists picks 736ms
+ ✓  unit  src/voice-mode/voiceTextFormatter.test.ts (11 tests) 44ms
+stdout | src/voice-mode/VoiceModeRuntime.browser.test.tsx > VoiceModeRuntime regressions > sends consecutive utterances in FIFO order without aborting on new speech or Mute, and aborts only on leaving the call
+[16:23:37.366] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | src/voice-mode/VoiceModeRuntime.browser.test.tsx > VoiceModeRuntime regressions > ignores older history pages loaded on scroll-up while speaking genuinely new replies
+[16:23:37.579] WARN (#109): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+ ❯  browser (chromium)  src/voice-mode/VoiceModeRuntime.browser.test.tsx (16 tests | 2 failed) 1555ms
+   ❯ VoiceModeRuntime regressions (7)
+     ✓ sends consecutive utterances in FIFO order without aborting on new speech or Mute, and aborts only on leaving the call 283ms
+     ✓ ignores older history pages loaded on scroll-up while speaking genuinely new replies 148ms
+     ✓ suppresses the rest of a streaming reply after barge-in while allowing the next reply to speak 94ms
+     × stops narration when the user starts talking, even without the barge-in flag (#22) 205ms
+     ✓ prewarms local speech on join, streams live partial transcripts while speaking, and cancels on short-click abort 70ms
+     ✓ drops an in-progress utterance when leaving its thread in a multi-thread call instead of redirecting it to another thread 57ms
+     ✓ whispers live thinking but never old thinking, cuts over to the reply, and respects barge-in and the toggle 57ms
+   ❯ Voice clip stitching (8)
+     ✓ joins a pause and a resume into one clip on one live stream, sent once after the hold 68ms
+     × a progress line in the pause waits, so resuming joins the clip instead of sending half (#22) 102ms
+     ✓ keeps a held clip through a noise blip and sends it when the hold ends 96ms
+     ✓ sends a held clip at once on Mic Mute, and to its own thread when the mic moves 84ms
+     ✓ drops a held clip when its thread is left 63ms
+     ✓ sends at once in push-to-talk or with Stitch pauses off 68ms
+     ✓ joins clips for the same thread that queue up behind a turn still sending 74ms
+     ✓ starts a Direct Provider Audio turn without waiting for its transcript, then fills it in 54ms
+   ✓ Local Kokoro probe (1)
+     ✓ probes free local Kokoro with no T3 connection, looks once more while it loads, and stops on leave 29ms
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice Mode UI indicators & mute controls > shows idle Voice button in header, joins call on click, shows speaking & muted states
+[16:23:40.326] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | unknown test
+[16:23:40.409] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+(node:12989) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:12879) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:13182) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+stdout | unknown test
+[16:23:40.630] WARN (#109): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+ ✓  unit  src/voice-mode/voiceLiveTranscriber.test.ts (4 tests) 77ms
+ ✓  unit  src/voice-mode/voiceMicCapture.test.ts (7 tests) 23ms
+ ✓  unit  src/voice-mode/voiceTone.test.ts (5 tests) 12ms
+ ❯  unit  src/voice-mode/voiceNarrationQueue.test.ts (21 tests | 4 failed) 1233ms
+   ✓ VoiceNarrationQueue (17)
+     ✓ prefetches sentence N+1 while sentence N plays and serializes multi-thread speaker switches 163ms
+     ✓ falls back gracefully to System voice when ElevenLabs synthesis fails 53ms
+     ✓ stops active speech and flushes queued sentences immediately on stopAll (barge-in) 9ms
+     ✓ respects speakerMuted and per-thread mute 1ms
+     ✓ picks the installed local model under Auto and avoids double-applying speed when provider already applies it 52ms
+     ✓ free local Kokoro (8)
+       ✓ Auto picks free local Kokoro over a paid ElevenLabs key, and frees the clip when it ends 105ms
+       ✓ needs no T3 connection, and uses the thread's own Kokoro voice 1ms
+       ✓ frees the clip on stop and when a prefetched clip is dropped before it plays 52ms
+       ✓ plays a Kokoro whisper hushed and a little faster 51ms
+       ✓ falls back to ElevenLabs when Kokoro answers 503, and stops asking Kokoro 104ms
+       ✓ falls back to the System voice when Kokoro fails and nothing else is set up 52ms
+       ✓ keeps T3's own local model when one is picked, and Kokoro off when it is not ready 103ms
+       ✓ honors an explicit ElevenLabs or Local Read Aloud pick under Auto 0ms
+     ✓ whispered thinking (4)
+       ✓ plays whispers hushed and slightly faster, keeps only the newest waiting thought, and never synthesizes dropped ones 157ms
+       ✓ cuts whispers for one thread without firing onStop, then plays the reply at full volume 103ms
+       ✓ lets another thread's reply cut in at once, still announced as a speaker change 202ms
+       ✓ hushes the System voice too 2ms
+   ❯ VoiceNarrationQueue while the user is talking (#22) (4)
+     × agent busy + user starts talking + short pause: holds the progress line until the user is done 12ms
+     × is not speaking while a line waits, so the mic keeps its normal threshold 1ms
+     × a line made while the user starts talking waits, ready, until they are done 1ms
+     × stopAll, speaker mute and leaving the call cancel a waiting line 4ms
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice Mode UI indicators & mute controls > picks orb shapes and colours in Settings → Voice and shows them live
+[16:23:42.829] WARN (#112): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+ ✓  unit  src/voice-mode/voiceMessageFormat.test.ts (3 tests) 9ms
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice Mode UI indicators & mute controls > picks orb shapes and colours in Settings → Voice and shows them live
+[16:23:43.366] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | unknown test
+[16:23:43.454] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | unknown test
+[16:23:43.681] WARN (#109): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+(node:13241) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+ ✓  unit  src/voice-mode/voiceDirectAudio.test.ts (5 tests) 11ms
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice Mode UI indicators & mute controls > shows each Thread Voice session as its own coloured orb with a hover card that pins from its header
+[16:23:45.859] WARN (#112): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice Mode UI indicators & mute controls > drags the orb cluster within the viewport and a double-click on the grip sends it home
+[16:23:46.387] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | unknown test
+[16:23:46.475] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | unknown test
+[16:23:46.702] WARN (#109): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stderr | src/components/voice/VoiceModeUi.browser.test.tsx > Voice turns in the timeline > shows a Direct Provider Audio turn as its transcript with the clip tucked away
+[legend-list] recycleItems was not provided, so it defaults to false. Set recycleItems explicitly to true for better performance with recycling-aware rows, or false to preserve remount-on-reuse behavior.
+ ✓  browser (chromium)  src/components/voice/VoiceModeUi.browser.test.tsx (12 tests) 8488ms
+   ✓ Voice Mode UI indicators & mute controls (8)
+     ✓ shows idle Voice button in header, joins call on click, shows speaking & muted states 541ms
+     ✓ draws a distinct mouth and colour for every orb state 1717ms
+     ✓ picks orb shapes and colours in Settings → Voice and shows them live 1035ms
+     ✓ shows each Thread Voice session as its own coloured orb with a hover card that pins from its header 2749ms
+     ✓ drags the orb cluster within the viewport and a double-click on the grip sends it home 526ms
+     ✓ clicks a Thread Voice orb to mute and unmute the mic in one click without opening a popover 365ms
+   ✓ Voice turns in the timeline (4)
+     ✓ offers the new pause lengths and the Stitch pauses switch 943ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL   unit  src/voice-mode/voiceNarrationQueue.test.ts > VoiceNarrationQueue while the user is talking (#22) > agent busy + user starts talking + short pause: holds the progress line until the user is done
+AssertionError: expected [ { …(2) } ] to have a length of +0 but got 1
+
+- Expected
++ Received
+
+- 0
++ 1
+
+ ❯ src/voice-mode/voiceNarrationQueue.test.ts:656:26
+    654|     });
+    655|     await settle();
+    656|     expect(startedPlays).toHaveLength(0);
+       |                          ^
+    657|
+    658|     // A short pause: the clip is held for stitching, the user may go …
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/6]⎯
+
+ FAIL   unit  src/voice-mode/voiceNarrationQueue.test.ts > VoiceNarrationQueue while the user is talking (#22) > is not speaking while a line waits, so the mic keeps its normal threshold
+AssertionError: expected true to be false // Object.is equality
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ src/voice-mode/voiceNarrationQueue.test.ts:691:32
+    689|     queue.enqueue(line(keyA, "A passing thought.", "whisper"));
+    690|     await settle();
+    691|     expect(queue.isSpeaking()).toBe(false);
+       |                                ^
+    692|     expect(useVoiceModeStore.getState().speakingThreadKey).toBeNull();
+    693|     expect(useVoiceModeStore.getState().queuedSpeechCount).toBe(1);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/6]⎯
+
+ FAIL   unit  src/voice-mode/voiceNarrationQueue.test.ts > VoiceNarrationQueue while the user is talking (#22) > a line made while the user starts talking waits, ready, until they are done
+AssertionError: expected [ { …(2) } ] to have a length of +0 but got 1
+
+- Expected
++ Received
+
+- 0
++ 1
+
+ ❯ src/voice-mode/voiceNarrationQueue.test.ts:719:26
+    717|     finishSynthesis();
+    718|     await settle();
+    719|     expect(startedPlays).toHaveLength(0);
+       |                          ^
+    720|     expect(queue.isSpeaking()).toBe(false);
+    721|     expect(useVoiceModeStore.getState().speakingThreadKey).toBeNull();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/6]⎯
+
+ FAIL   unit  src/voice-mode/voiceNarrationQueue.test.ts > VoiceNarrationQueue while the user is talking (#22) > stopAll, speaker mute and leaving the call cancel a waiting line
+AssertionError: expected [ …(2) ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "finish": [Function anonymous],
++     "text": "Dropped by stop.",
++   },
++   {
++     "finish": [Function anonymous],
++     "text": "Dropped by mute.",
++   },
++ ]
+
+ ❯ src/voice-mode/voiceNarrationQueue.test.ts:760:26
+    758|     await settle();
+    759|
+    760|     expect(startedPlays).toEqual([]);
+       |                          ^
+    761|     expect(queue.isSpeaking()).toBe(false);
+    762|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/6]⎯
+
+ FAIL   browser (chromium)  src/voice-mode/VoiceModeRuntime.browser.test.tsx > VoiceModeRuntime regressions > stops narration when the user starts talking, even without the barge-in flag (#22)
+AssertionError: expected true to be false // Object.is equality
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ src/voice-mode/VoiceModeRuntime.browser.test.tsx:434:58
+    432|       harness.getMicConfig()!.onSpeechStart(false);
+    433|     });
+    434|     expect(harness.drivers.narrationQueue!.isSpeaking()).toBe(false);
+       |                                                          ^
+    435|     expect(useVoiceModeStore.getState().micPhase).toBe("speech-detecte…
+    436|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/6]⎯
+
+ FAIL   browser (chromium)  src/voice-mode/VoiceModeRuntime.browser.test.tsx > Voice clip stitching > a progress line in the pause waits, so resuming joins the clip instead of sending half (#22)
+AssertionError: expected [ { …(2) } ] to deeply equal []
+
+- Expected
++ Received
+
+- []
++ [
++   {
++     "finish": [Function anonymous],
++     "text": "Now running the slow tests.",
++   },
++ ]
+
+ ❯ src/voice-mode/VoiceModeRuntime.browser.test.tsx:831:19
+    829|     await screen.rerender(<VoiceModeRuntime drivers={drivers} />);
+    830|     await act(async () => {});
+    831|     expect(plays).toEqual([]);
+       |                   ^
+    832|     // The mic keeps its normal threshold, so it hears the user go on.
+    833|     expect(harness.mic().isAgentSpeaking()).toBe(false);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/6]⎯
+
+
+ Test Files  2 failed | 11 passed (13)
+      Tests  6 failed | 129 passed (135)
+   Start at  16:23:10
+   Duration  38.14s (transform 39%, import 36%, setup 11%, tests 11%, worker 3%)
+

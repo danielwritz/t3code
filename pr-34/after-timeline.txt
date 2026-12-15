@@ -1,0 +1,107 @@
+# after @ 1400px. t = seconds after the busy turn was sent.
+# cols: t micPhase micLevel stitchPending speakingThreadKey audioPlaying queued turnsSent caption
+   0.1 listening quiet stitch=false speaking=- audio=false queued=0 turnsSent=0 
+   1.4 listening loud stitch=false speaking=- audio=false queued=0 turnsSent=0 
+   1.5 speech-detected loud stitch=false speaking=- audio=false queued=0 turnsSent=0 
+   5.4 speech-detected quiet stitch=false speaking=- audio=false queued=0 turnsSent=0 
+   6.5 speech-detected quiet stitch=false speaking=- audio=false queued=1 turnsSent=0 
+   6.8 listening quiet stitch=true speaking=- audio=false queued=1 turnsSent=0 
+   7.2 speech-detected loud stitch=true speaking=- audio=false queued=1 turnsSent=0 
+  10.1 speech-detected quiet stitch=true speaking=- audio=false queued=2 turnsSent=0 
+  11.6 listening quiet stitch=true speaking=- audio=false queued=2 turnsSent=0 
+  12.5 processing quiet stitch=false speaking=set audio=true queued=1 turnsSent=1 "Step 1: I am reading the voice queue now."
+  12.6 listening quiet stitch=false speaking=set audio=true queued=1 turnsSent=1 "Step 1: I am reading the voice queue now."
+  13.8 listening quiet stitch=false speaking=set audio=true queued=2 turnsSent=1 "Step 1: I am reading the voice queue now."
+  14.7 listening quiet stitch=false speaking=set audio=true queued=1 turnsSent=1 "Step 2: The pump loop starts next."
+  16.7 listening quiet stitch=false speaking=set audio=true queued=0 turnsSent=1 "Step 3: Checking the mic phase handling."
+  17.3 listening quiet stitch=false speaking=set audio=true queued=1 turnsSent=1 "Step 3: Checking the mic phase handling."
+  18.9 listening quiet stitch=false speaking=set audio=true queued=0 turnsSent=1 "Step 4: Looking at the stitch hold timer."
+  20.9 listening quiet stitch=false speaking=set audio=true queued=1 turnsSent=1 "Step 4: Looking at the stitch hold timer."
+  21.1 listening quiet stitch=false speaking=set audio=true queued=0 turnsSent=1 "Step 5: Now reading the barge-in path."
+  21.4 listening loud stitch=false speaking=set audio=true queued=0 turnsSent=1 "Step 5: Now reading the barge-in path."
+  23.2 speech-detected loud stitch=false speaking=- audio=false queued=0 turnsSent=1 
+  24.4 speech-detected loud stitch=false speaking=- audio=false queued=1 turnsSent=1 
+  25.4 speech-detected quiet stitch=false speaking=- audio=false queued=1 turnsSent=1 
+  26.9 listening quiet stitch=true speaking=- audio=false queued=1 turnsSent=1 
+  27.1 speech-detected quiet stitch=true speaking=- audio=false queued=1 turnsSent=1 
+  27.2 speech-detected loud stitch=true speaking=- audio=false queued=1 turnsSent=1 
+  27.9 speech-detected loud stitch=true speaking=- audio=false queued=2 turnsSent=1 
+  30.1 speech-detected quiet stitch=true speaking=- audio=false queued=2 turnsSent=1 
+  31.6 speech-detected quiet stitch=true speaking=- audio=false queued=3 turnsSent=1 
+  31.7 listening quiet stitch=true speaking=- audio=false queued=3 turnsSent=1 
+  32.4 processing quiet stitch=false speaking=set audio=true queued=2 turnsSent=2 "Step 6: The narration store is next."
+  32.6 listening quiet stitch=false speaking=set audio=true queued=2 turnsSent=2 "Step 6: The narration store is next."
+  34.4 listening quiet stitch=false speaking=set audio=true queued=1 turnsSent=2 "Step 7: Checking how stop all works."
+  35.1 listening quiet stitch=false speaking=set audio=true queued=2 turnsSent=2 "Step 7: Checking how stop all works."
+  36.5 listening quiet stitch=false speaking=set audio=true queued=1 turnsSent=2 "Step 8: Reading the whisper handling."
+  38.5 listening quiet stitch=false speaking=set audio=true queued=0 turnsSent=2 "Step 9: Looking at the speaking state."
+  38.6 listening quiet stitch=false speaking=set audio=true queued=1 turnsSent=2 "Step 9: Looking at the speaking state."
+  40.6 listening quiet stitch=false speaking=set audio=true queued=0 turnsSent=2 "Step 10: Checking the session phases."
+  41.3 listening loud stitch=false speaking=set audio=true queued=0 turnsSent=2 "Step 10: Checking the session phases."
+  42.2 listening loud stitch=false speaking=set audio=true queued=1 turnsSent=2 "Step 10: Checking the session phases."
+  42.6 listening loud stitch=false speaking=set audio=true queued=0 turnsSent=2 "Step 11: I am reading the voice queue now."
+  45.0 listening loud stitch=false speaking=- audio=false queued=0 turnsSent=2 
+  45.1 speech-detected loud stitch=false speaking=- audio=false queued=0 turnsSent=2 
+  45.3 speech-detected quiet stitch=false speaking=- audio=false queued=0 turnsSent=2 
+  45.8 speech-detected quiet stitch=false speaking=- audio=false queued=1 turnsSent=2 
+  46.8 listening quiet stitch=true speaking=- audio=false queued=1 turnsSent=2 
+  47.1 speech-detected loud stitch=true speaking=- audio=false queued=1 turnsSent=2 
+  49.3 speech-detected loud stitch=true speaking=- audio=false queued=2 turnsSent=2 
+  50.1 speech-detected quiet stitch=true speaking=- audio=false queued=2 turnsSent=2 
+  51.6 listening quiet stitch=true speaking=- audio=false queued=2 turnsSent=2 
+  52.5 listening quiet stitch=false speaking=set audio=true queued=1 turnsSent=3 "Step 12: The pump loop starts next."
+  52.9 listening quiet stitch=false speaking=set audio=true queued=2 turnsSent=3 "Step 12: The pump loop starts next."
+  54.4 listening quiet stitch=false speaking=set audio=true queued=1 turnsSent=3 "Step 13: Checking the mic phase handling."
+  56.4 listening quiet stitch=false speaking=set audio=true queued=2 turnsSent=3 "Step 13: Checking the mic phase handling."
+  56.6 listening quiet stitch=false speaking=set audio=true queued=1 turnsSent=3 "Step 14: Looking at the stitch hold timer."
+  59.0 listening quiet stitch=false speaking=set audio=true queued=0 turnsSent=3 "Step 15: Now reading the barge-in path."
+  60.0 listening quiet stitch=false speaking=set audio=true queued=1 turnsSent=3 "Step 15: Now reading the barge-in path."
+  61.1 listening quiet stitch=false speaking=set audio=true queued=0 turnsSent=3 "Step 16: The narration store is next."
+  61.4 listening loud stitch=false speaking=set audio=true queued=0 turnsSent=3 "Step 16: The narration store is next."
+  63.1 listening loud stitch=false speaking=- audio=false queued=0 turnsSent=3 
+  63.2 speech-detected loud stitch=false speaking=- audio=false queued=0 turnsSent=3 
+  63.5 speech-detected loud stitch=false speaking=- audio=false queued=1 turnsSent=3 
+  65.3 speech-detected quiet stitch=false speaking=- audio=false queued=1 turnsSent=3 
+  66.8 listening quiet stitch=true speaking=- audio=false queued=1 turnsSent=3 
+  67.1 speech-detected loud stitch=true speaking=- audio=false queued=2 turnsSent=3 
+
+# TTS stub events
+  12.4 start "Step 1: I am reading the voice queue now."
+  14.7 end "Step 1: I am reading the voice queue now."
+  14.7 start "Step 2: The pump loop starts next."
+  16.6 end "Step 2: The pump loop starts next."
+  16.6 start "Step 3: Checking the mic phase handling."
+  18.8 end "Step 3: Checking the mic phase handling."
+  18.8 start "Step 4: Looking at the stitch hold timer."
+  21.0 end "Step 4: Looking at the stitch hold timer."
+  21.0 start "Step 5: Now reading the barge-in path."
+  23.1 end "Step 5: Now reading the barge-in path."
+  32.4 start "Step 6: The narration store is next."
+  34.4 end "Step 6: The narration store is next."
+  34.4 start "Step 7: Checking how stop all works."
+  36.4 end "Step 7: Checking how stop all works."
+  36.4 start "Step 8: Reading the whisper handling."
+  38.4 end "Step 8: Reading the whisper handling."
+  38.5 start "Step 9: Looking at the speaking state."
+  40.5 end "Step 9: Looking at the speaking state."
+  40.5 start "Step 10: Checking the session phases."
+  42.6 end "Step 10: Checking the session phases."
+  42.6 start "Step 11: I am reading the voice queue now."
+  44.9 end "Step 11: I am reading the voice queue now."
+  52.4 start "Step 12: The pump loop starts next."
+  54.3 end "Step 12: The pump loop starts next."
+  54.3 start "Step 13: Checking the mic phase handling."
+  56.6 end "Step 13: Checking the mic phase handling."
+  56.6 start "Step 14: Looking at the stitch hold timer."
+  58.9 end "Step 14: Looking at the stitch hold timer."
+  58.9 start "Step 15: Now reading the barge-in path."
+  61.1 end "Step 15: Now reading the barge-in path."
+  61.1 start "Step 16: The narration store is next."
+  63.1 end "Step 16: The narration store is next."
+
+# User turns handed to dispatch (after stitching)
+  12.4 durationMs=8380
+  32.4 durationMs=6580
+  52.4 durationMs=4780
+
+# SUMMARY samples=663 audioWhileUserTalking=0 speakingKeyWhileUserTalking=0 ttsStarts=16 ttsCancels=0 turnsSent=3 shot=yes
