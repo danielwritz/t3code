@@ -16,6 +16,12 @@ import {
 const env = EnvironmentId.make("env");
 const everything = { environmentId: env, threadId: ThreadId.make("everything") };
 const at = (second: number) => DateTime.makeUnsafe(second * 1000);
+/** Every environment's clock, read at `second`; questions below are asked at second 10. */
+const clockAt =
+  (second: number, offsets: Record<string, number> = {}) =>
+  (environmentId: string) =>
+    (second + (offsets[environmentId] ?? 0)) * 1000;
+const early = clockAt(60);
 
 type Details = Parameters<typeof everythingRequestCards>[1];
 
@@ -72,6 +78,7 @@ describe("everythingRequestThreads", () => {
       ],
       everything,
       [{ environmentId: env, id: ThreadId.make("child") }],
+      early,
     );
     expect(threads.map((thread) => [thread.ref.threadId, thread.child, thread.owner])).toEqual([
       ["question", false, null],
@@ -111,6 +118,7 @@ describe("everythingRequestThreads", () => {
       ],
       everything,
       [],
+      early,
     );
     expect(threads.map((thread) => [thread.ref.threadId, thread.owner?.title ?? null])).toEqual([
       ["needs-user", "Thread idle"],
@@ -170,6 +178,7 @@ describe("everythingRequestThreads", () => {
       ],
       everything,
       [],
+      early,
     );
     expect(threads.map((thread) => [thread.ref.threadId, thread.owner?.title ?? null])).toEqual([
       ["direct", "Thread everything"],
@@ -177,6 +186,97 @@ describe("everythingRequestThreads", () => {
       ["on-boat", "Thread everything"],
       ["lost-chain", null],
     ]);
+  });
+});
+
+describe("a helper's question its lead has not answered in two minutes", () => {
+  const helper = (asking = true) =>
+    shell("helper", asking ? "user_input" : null, {
+      parent: "lead",
+      source: { status: "running" },
+    });
+  const lead = (source: Partial<OrchestrationV2ThreadShell>) => shell("lead", null, { source });
+  const shown = (
+    leadSource: Partial<OrchestrationV2ThreadShell>,
+    clock: ReturnType<typeof clockAt>,
+    asking = true,
+  ) =>
+    everythingRequestThreads([lead(leadSource), helper(asking)], everything, [], clock).map(
+      (thread) => thread.ref.threadId,
+    );
+  // Shaped as the server sends them. A wake run takes the earlier work's start as its
+  // activity start (`wakeWorkStartedAt`), and only `latestRunStartedAt` is its own.
+  const wakeQueued = {
+    status: "queued",
+    activityRunStatus: "running",
+    activityRunStartedAt: at(5),
+    latestRunRequestedAt: at(11),
+    latestRunStartedAt: null,
+    latestRunCompletedAt: null,
+  } as const;
+  const wakeLive = {
+    status: "running",
+    activityRunStatus: "running",
+    activityRunStartedAt: at(5),
+    latestRunRequestedAt: at(11),
+    latestRunStartedAt: at(40),
+    latestRunCompletedAt: null,
+  } as const;
+  const wakeEnded = {
+    status: "completed",
+    activityRunStatus: null,
+    activityRunStartedAt: null,
+    latestRunRequestedAt: at(11),
+    latestRunStartedAt: at(40),
+    latestRunCompletedAt: at(100),
+  } as const;
+
+  it("leaves the question to a busy lead for its first two minutes", () => {
+    expect(shown(wakeQueued, clockAt(70))).toEqual([]);
+    expect(shown(wakeLive, clockAt(70))).toEqual([]);
+  });
+
+  it("shows it from two minutes on, whatever the lead's runs do, until it is answered", () => {
+    const steps: ReadonlyArray<[Partial<OrchestrationV2ThreadShell>, number]> = [
+      [wakeQueued, 130],
+      [wakeLive, 140],
+      [wakeEnded, 150],
+      // A second wake, again carrying the earlier work's start.
+      [{ ...wakeLive, latestRunRequestedAt: at(150), latestRunStartedAt: at(155) }, 160],
+      // The user's message queued behind that wake.
+      [{ ...wakeQueued, latestRunRequestedAt: at(165) }, 170],
+      [
+        {
+          ...wakeLive,
+          activityRunStartedAt: at(180),
+          latestRunRequestedAt: at(165),
+          latestRunStartedAt: at(180),
+        },
+        190,
+      ],
+      [{ ...wakeEnded, latestRunRequestedAt: at(165), latestRunStartedAt: at(180) }, 200],
+    ];
+    for (const [state, second] of steps) {
+      expect(shown(state, clockAt(second))).toEqual(["helper"]);
+    }
+    expect(shown(wakeLive, clockAt(210), false)).toEqual([]);
+  });
+
+  it("ages a question by the clock of the environment that asked it", () => {
+    const boat = EnvironmentId.make("boat");
+    const onBoat = (thread: ReturnType<typeof shell>) => ({ ...thread, environmentId: boat });
+    const threads = (clock: ReturnType<typeof clockAt>) =>
+      everythingRequestThreads(
+        [onBoat(lead(wakeLive)), onBoat(helper())],
+        everything,
+        [],
+        clock,
+      ).map((thread) => thread.ref.threadId);
+    // Asked at Boat's second 10. Boat runs five minutes ahead: 2.5 minutes later this
+    // window reads second -140, and Boat reads 160.
+    expect(threads(clockAt(-140, { boat: 300 }))).toEqual(["helper"]);
+    // Boat runs five minutes behind: one minute later this window reads 370, Boat 70.
+    expect(threads(clockAt(370, { boat: -300 }))).toEqual([]);
   });
 });
 

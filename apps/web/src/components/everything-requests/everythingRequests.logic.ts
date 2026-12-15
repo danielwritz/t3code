@@ -8,7 +8,8 @@ import {
   resolveListedAncestorThreadRef,
   subagentRequestReachesUser,
 } from "@t3tools/client-runtime/state/threads";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 
 type Shell = Pick<
   EnvironmentThreadShell,
@@ -108,15 +109,19 @@ function helpsEverything(shell: Shell, top: ScopedThreadRef, everything: ScopedT
   return sameThread(lost ? root : top, everything);
 }
 
+/** How long a coordinator has to answer its helper's question before the user sees it too. */
+const COORDINATOR_ANSWER_MS = 2 * 60_000;
+
 /**
  * Threads other than Everything that wait on a request with a card. A subagent's question that
- * its own coordinator is about to answer is left to it, except under Everything, which never
- * answers for the user; an unknown parent is not grounds to hide.
+ * its coordinator may answer is left to it for two minutes (by the clock of the environment that
+ * asked), never under Everything, which never answers for the user; an unknown parent never hides.
  */
 export function everythingRequestThreads(
   shells: ReadonlyArray<Shell>,
   everything: ScopedThreadRef | null,
   children: ReadonlyArray<Pick<Shell, "environmentId" | "id">>,
+  serverNow: (environmentId: EnvironmentId) => number,
 ): RequestThread[] {
   const childKeys = new Set(children.map((child) => key(child.environmentId, child.id)));
   let sources: Map<string, Shell["source"]> | undefined;
@@ -134,7 +139,14 @@ export function everythingRequestThreads(
         shells.map((other) => [key(other.environmentId, other.id), other.source]),
       );
       const parent = sources.get(key(shell.environmentId, lineage.parentThreadId));
-      if (parent !== undefined && !subagentRequestReachesUser(shell.source, parent)) return [];
+      const askedAt = shell.source.pendingRuntimeRequest!.createdAt;
+      if (
+        parent !== undefined &&
+        !subagentRequestReachesUser(shell.source, parent) &&
+        serverNow(shell.environmentId) - DateTime.toEpochMillis(askedAt) < COORDINATOR_ANSWER_MS
+      ) {
+        return [];
+      }
     }
     return [
       {
