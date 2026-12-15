@@ -369,7 +369,7 @@ describe("voice orb pencil boil", () => {
 });
 
 describe("voice orb palettes", () => {
-  it("dresses the first auto orb in Daniel's amber hexagon, then steps to distinct looks", () => {
+  it("dresses auto orbs in the Design Lab preset order, then steps to distinct looks", () => {
     expect(THREAD_ORB_PALETTES).toEqual(["amber", "cyan", "violet", "mint", "rose", "peach"]);
     expect(assignThreadOrbAppearance([{ key: "only", seed: "any-voice" }]).only).toEqual({
       palette: "amber",
@@ -385,7 +385,10 @@ describe("voice orb palettes", () => {
 
     const seeds = ["a", "b", "c", "d", "e", "f"].map((key) => ({ key, seed: `voice-${key}` }));
     const looks = assignThreadOrbAppearance(seeds);
+    // Orbs 1, 2, 3 wear the Design Lab preset in order, whatever their seeds.
     expect(looks.a).toEqual({ palette: "amber", shape: "hexagon" });
+    expect(looks.b).toEqual({ palette: "cyan", shape: "squircle" });
+    expect(looks.c).toEqual({ palette: "violet", shape: "diamond" });
     const all = Object.values(looks);
     expect(new Set(all.map((look) => look.palette)).size).toBe(6);
     expect(new Set(all.map((look) => look.shape)).size).toBe(6);
@@ -405,6 +408,12 @@ describe("voice orb palettes", () => {
     const two = assignThreadOrbAppearance([first, { key: "y", seed: "voice-1" }]);
     expect(one.x).toEqual(two.y);
     expect(one.x?.palette).not.toBe("amber");
+    // Past the preset's three looks, an orb's colour follows its seed.
+    const three = [first, { key: "b", seed: "b" }, { key: "c", seed: "c" }];
+    const four = assignThreadOrbAppearance([...three, { key: "x", seed: "voice-1" }]);
+    const five = assignThreadOrbAppearance([...three, { key: "y", seed: "voice-1" }]);
+    expect(four.x).toEqual(five.y);
+    expect(["amber", "cyan", "violet"]).not.toContain(four.x?.palette);
 
     const same = ["a", "b", "c", "d", "e", "f"].map((key) => ({ key, seed: "same-voice" }));
     expect(new Set(Object.values(assignThreadOrbAppearance(same)).map((l) => l.palette)).size).toBe(

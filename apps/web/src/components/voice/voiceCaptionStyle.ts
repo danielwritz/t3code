@@ -1,0 +1,151 @@
+// The caption and orb helpers share one preset. Replace VOICE_CAPTION_EXPORT to update both.
+import {
+  ORB_PALETTES,
+  ORB_SHAPE_KINDS,
+  type VoiceOrbPalette,
+  type VoiceOrbShape,
+} from "../../voice-mode/voiceOrbAppearance";
+
+/** The Design Lab export, verbatim. */
+export const VOICE_CAPTION_EXPORT = {
+  anchor: "speaking-orb",
+  springGlide: false,
+  maxWidthPx: 210,
+  fade: {
+    curve: "sigmoid",
+    inPointPct: 28,
+    stops: [
+      [0, 0],
+      [7, 0.18],
+      [14, 0.55],
+      [21, 0.88],
+      [28, 1],
+    ],
+    opticalBlurPx: 0,
+  },
+  reveal: "ticker",
+  karaoke: false,
+  glow: false,
+  accent: { style: "tint", thicknessPx: 2, opacity: 0.85, gapPx: 6 },
+  orbs: {
+    preset: "Amber Hexagon · Cyan Squircle · Violet Diamond",
+    sizePx: 48,
+    spacingPx: 28,
+    boil: "5 fps, 0.5×",
+    waveStrokePx: 3,
+  },
+} as const;
+
+/** Space kept between the caption and the window edge, px. */
+export const CAPTION_EDGE_PX = 8;
+/** Height of the caption box: a 22px line plus 22px padding (VoiceSpeakerCaption). */
+export const CAPTION_BOX_PX = 44;
+
+/** Opacity stops, [percent from the left, alpha], mirrored onto the right side. */
+export function mirroredFadeStops(
+  stops: ReadonlyArray<readonly [number, number]>,
+): ReadonlyArray<readonly [number, number]> {
+  const right = stops
+    .slice()
+    .reverse()
+    .map(([at, alpha]) => [100 - at, alpha] as const);
+  return [...stops, ...right];
+}
+
+function percent(value: number): string {
+  return `${Number(value.toFixed(2))}%`;
+}
+
+/** The CSS mask for the caption: the Lab's sigmoid feather on both sides, no blur. */
+export function captionMaskImage(
+  stops: ReadonlyArray<readonly [number, number]> = VOICE_CAPTION_EXPORT.fade.stops,
+): string {
+  const parts = mirroredFadeStops(stops).map(([at, alpha]) => {
+    if (alpha <= 0) return `transparent ${percent(at)}`;
+    if (alpha >= 1) return `#000 ${percent(at)}`;
+    return `rgba(0,0,0,${Number(alpha.toFixed(3))}) ${percent(at)}`;
+  });
+  return `linear-gradient(90deg, ${parts.join(", ")})`;
+}
+
+/** Reads the Lab's boil text, e.g. "5 fps, 0.5×", as frames per second and strength. */
+export function parseBoil(text: string): { readonly fps: number; readonly strength: number } {
+  const match = /([\d.]+)\s*fps\s*,\s*([\d.]+)\s*[×x]/i.exec(text);
+  if (!match) throw new Error(`Unreadable boil setting: ${text}`);
+  return { fps: Number(match[1]), strength: Number(match[2]) };
+}
+
+/** Reads the Lab's orb preset, e.g. "Amber Hexagon · Cyan Squircle", into colours and shapes. */
+export function parseOrbPreset(
+  text: string,
+): ReadonlyArray<{ readonly palette: VoiceOrbPalette; readonly shape: VoiceOrbShape }> {
+  return text.split("·").map((entry) => {
+    const [palette, shape] = entry.trim().toLowerCase().split(/\s+/);
+    if (!ORB_PALETTES.includes(palette as VoiceOrbPalette)) {
+      throw new Error(`Unknown orb colour in preset: ${entry}`);
+    }
+    if (!ORB_SHAPE_KINDS.includes(shape as VoiceOrbShape)) {
+      throw new Error(`Unknown orb shape in preset: ${entry}`);
+    }
+    return { palette: palette as VoiceOrbPalette, shape: shape as VoiceOrbShape };
+  });
+}
+
+/** Orbs 1, 2, 3… on "auto" wear these looks in order. */
+export const ORB_PRESET_ORDER = parseOrbPreset(VOICE_CAPTION_EXPORT.orbs.preset);
+export const CAPTION_BOIL = parseBoil(VOICE_CAPTION_EXPORT.orbs.boil);
+
+/**
+ * Where the ticker wants the track's RIGHT edge, in px from the caption's left edge. Centred while
+ * the text fits; once longer, the newest word sits just inside the right fade. Measuring from the
+ * right edge means trimming old words from the front never moves what is on screen.
+ */
+export function tickerRightTarget(input: {
+  readonly widthPx: number;
+  readonly textPx: number;
+  readonly fadePct?: number;
+}): number {
+  const { widthPx, textPx } = input;
+  const zone = ((input.fadePct ?? VOICE_CAPTION_EXPORT.fade.inPointPct) / 100) * widthPx;
+  return textPx <= widthPx - zone * 0.8 ? (widthPx + textPx) / 2 : widthPx - zone * 0.4;
+}
+
+/**
+ * How many characters at the start of `next` were already on screen at the end of `prev`, or -1
+ * when `next` is a new caption. A rolling caption drops words at the front and adds them at the
+ * back; only the added words should glide in.
+ */
+export function captionKeptLength(prev: string, next: string): number {
+  if (!prev) return -1;
+  for (let start = 0; start < prev.length; start++) {
+    const tail = prev.slice(start);
+    if (tail.length < Math.min(prev.length, 12)) break;
+    if (next.startsWith(tail)) return tail.length;
+  }
+  return -1;
+}
+
+/** One frame of the ticker's glide: at least 40 px/s, faster the further it has to go. */
+export function tickerStep(current: number, target: number, dtMs: number): number {
+  const diff = target - current;
+  const step = Math.max(40, Math.abs(diff) * 2.2) * (dtMs / 1000);
+  return current + Math.max(-step, Math.min(step, diff));
+}
+
+/** Caption's CSS left (inside the cluster) and width, centred under the speaking orb. */
+export function captionPlacement(input: {
+  readonly orbCenterX: number;
+  readonly clusterLeft: number;
+  readonly viewportWidth: number;
+  readonly maxWidthPx?: number;
+}): { readonly left: number; readonly width: number } {
+  const width = Math.min(
+    input.maxWidthPx ?? VOICE_CAPTION_EXPORT.maxWidthPx,
+    input.viewportWidth - CAPTION_EDGE_PX * 2,
+  );
+  const center = Math.max(
+    CAPTION_EDGE_PX + width / 2,
+    Math.min(input.viewportWidth - CAPTION_EDGE_PX - width / 2, input.orbCenterX),
+  );
+  return { left: center - width / 2 - input.clusterLeft, width };
+}

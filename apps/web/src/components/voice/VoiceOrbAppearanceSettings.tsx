@@ -10,7 +10,7 @@ import { Switch } from "../ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
 import { OrbPalettePicker, OrbShapePicker } from "./VoiceOrbPickers";
-import { assignThreadOrbAppearance, type VoiceOrbState } from "./voiceOrbModel";
+import { ORB_GAP_PX, assignThreadOrbAppearance, type VoiceOrbState } from "./voiceOrbModel";
 
 type PreviewMode = "idle" | "listening" | "speaking";
 
@@ -103,7 +103,8 @@ export function VoiceOrbAppearanceSettings() {
         >
           <div
             data-voice-orb-preview
-            className="flex flex-wrap items-center justify-center gap-7 py-3 max-sm:gap-4"
+            style={{ gap: ORB_GAP_PX }}
+            className="flex flex-wrap items-center justify-center py-3 max-sm:gap-4!"
           >
             {PREVIEW_THREADS.map(({ key }, index) => {
               const look = threads[key];

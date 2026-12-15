@@ -7,25 +7,26 @@ import {
   type VoiceOrbShape,
 } from "../../voice-mode/voiceOrbAppearance";
 import type { VoiceMicPhase, VoiceThreadPhase } from "../../voice-mode/voiceModeStore";
+import { CAPTION_BOIL, ORB_PRESET_ORDER, VOICE_CAPTION_EXPORT } from "./voiceCaptionStyle";
 
 export type { VoiceOrbPalette, VoiceOrbShape } from "../../voice-mode/voiceOrbAppearance";
 export { ORB_PALETTES, ORB_SHAPE_KINDS } from "../../voice-mode/voiceOrbAppearance";
 
 /**
- * Daniel's handcrafted orb, dialled in the Voice Orbs lab (call/checks/voice-orbs-lab.html).
- * Every size, speed and stroke below comes from here.
+ * Handcrafted orb appearance.
+ * Look, size, gap, boil and stroke come from the Design Lab export in voiceCaptionStyle.ts.
  */
 export const ORB_PRESET = {
-  palette: "amber",
-  shape: "hexagon",
+  palette: ORB_PRESET_ORDER[0]!.palette,
+  shape: ORB_PRESET_ORDER[0]!.shape,
   /** Pencil-boil wobble; 1 is the lab's full-strength boil. */
-  boilStrength: 0.5,
+  boilStrength: CAPTION_BOIL.strength,
   /** Hand-drawn frames shown per second. */
-  boilFps: 5,
+  boilFps: CAPTION_BOIL.fps,
   /** Space between orbs in the cluster, px (desktop). */
-  orbGap: 28,
+  orbGap: VOICE_CAPTION_EXPORT.orbs.spacingPx,
   /** Shape width, px. */
-  size: 48,
+  size: VOICE_CAPTION_EXPORT.orbs.sizePx,
   /** How far the mouth reaches past each side of the shape, px. */
   overhang: 12,
   barCount: 13,
@@ -36,7 +37,7 @@ export const ORB_PRESET = {
   /** Speaking wave flow, radians per second. */
   waveSpeed: 9.6,
   /** Mouth stroke, px (whispers draw thinner). */
-  strokeWidth: 3,
+  strokeWidth: VOICE_CAPTION_EXPORT.orbs.waveStrokePx,
   /** Bar spring stiffness. */
   spring: 360,
 } as const;
@@ -83,7 +84,7 @@ export const ORB_STROKE_WIDTH = ORB_PRESET.strokeWidth;
 export const ORB_WHISPER_STROKE_WIDTH = 2.2;
 /** Bar spring stiffness. */
 export const ORB_SPRING = ORB_PRESET.spring;
-/** Desktop gap between orbs, px (`gap-7`). */
+/** Desktop gap between orbs, px. */
 export const ORB_GAP_PX = ORB_PRESET.orbGap;
 const BAR_SPACING = 4.3;
 const BAR_DOT = 0.01;
@@ -122,9 +123,9 @@ function firstFree<T>(list: ReadonlyArray<T>, start: number, taken: ReadonlySet<
 
 /**
  * Picks a colour and shape for each Thread Voice orb. A thread's own pick wins, then the thread
- * default. On "auto" the first orb wears Daniel's handcrafted amber hexagon; later orbs keep a
- * colour by hashing their voice (or thread) seed, and step past colours and shapes already on
- * screen so every orb stands apart.
+ * default. On "auto" the first orbs wear the Design Lab preset in order (amber hexagon, cyan
+ * squircle, violet diamond); later orbs keep a colour by hashing their voice (or thread) seed. All
+ * step past colours and shapes already on screen so every orb stands apart.
  */
 export function assignThreadOrbAppearance(
   seeds: ReadonlyArray<{ readonly key: string; readonly seed: string }>,
@@ -150,15 +151,15 @@ export function assignThreadOrbAppearance(
   const result: Record<string, VoiceOrbAppearance> = {};
   seeds.forEach(({ key, seed }, index) => {
     const override = overrides[key];
-    const first = index === 0;
+    const preset = ORB_PRESET_ORDER[index];
     const palette =
       override?.palette ??
       (defaultPalette !== "auto"
         ? defaultPalette
         : firstFree(
             THREAD_ORB_PALETTES,
-            first
-              ? THREAD_ORB_PALETTES.indexOf(ORB_PRESET.palette)
+            preset
+              ? THREAD_ORB_PALETTES.indexOf(preset.palette)
               : hashString(seed) % THREAD_ORB_PALETTES.length,
             takenPalettes,
           ));
@@ -169,7 +170,7 @@ export function assignThreadOrbAppearance(
         ? defaultShape
         : firstFree(
             ORB_SHAPE_KINDS,
-            ORB_SHAPE_KINDS.indexOf(first ? ORB_PRESET.shape : ORB_SHAPES[palette]),
+            ORB_SHAPE_KINDS.indexOf(preset ? preset.shape : ORB_SHAPES[palette]),
             takenShapes,
           ));
     takenShapes.add(shape);

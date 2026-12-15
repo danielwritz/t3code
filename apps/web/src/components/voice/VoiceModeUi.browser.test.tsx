@@ -358,8 +358,9 @@ describe("Voice Mode UI indicators & mute controls", () => {
     const palettes = orbButtons.map((orb) =>
       orb.querySelector("[data-voice-orb]")?.getAttribute("data-voice-orb-palette"),
     );
-    expect(new Set(palettes).size).toBe(2);
-    // The first thread orb wears Daniel's amber hexagon; no Call Desk orb joins the cluster.
+    // Design Lab preset order: amber first, cyan second.
+    expect(palettes).toEqual(["amber", "cyan"]);
+    // The first thread uses the amber hexagon.
     const firstGlyph = orbButtons[0]!.querySelector<HTMLElement>("[data-voice-orb]")!;
     expect(firstGlyph.dataset.voiceOrbPalette).toBe("amber");
     expect(firstGlyph.dataset.voiceOrbShape).toBe("hexagon");
@@ -447,7 +448,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
     expect(subtitle()?.textContent).toContain("check the build");
     expect(subtitle()?.textContent).toContain("status now");
 
-    // Whispered thinking: gentle wave on Vanguard's orb, italic muted subtitle.
+    // Whispered thinking: gentle wave on Vanguard's orb, italic caption in its colour, muted.
     await act(async () => {
       useVoiceModeStore.getState().setMicState({ micPhase: "idle", liveTranscript: "" });
       useVoiceModeStore.getState().setSpeakingState({
@@ -460,17 +461,20 @@ describe("Voice Mode UI indicators & mute controls", () => {
     expect(subtitle()?.dataset.voiceSubtitle).toBe("whisper");
     expect(subtitle()?.textContent).toBe("Maybe the cache is stale.");
     expect(subtitle()?.querySelector("span")?.classList.contains("italic")).toBe(true);
+    expect(subtitle()?.dataset.voiceOrbPalette).toBe(palettes[1]);
     await expect
       .element(page.getByRole("button", { name: "Vanguard voice: Whispering" }))
       .toBeInTheDocument();
 
-    // A real reply: deep colour, full sine, rolling edge-faded subtitle.
+    // A real reply: deep colour, full sine, a ticker caption with the sigmoid feather.
     await act(async () => {
       useVoiceModeStore.getState().setSpeakingState({ speakingKind: "reply", speakingLevel: 0.6 });
     });
     expect(orbState(keyB)).toBe("speaking");
     expect(subtitle()?.dataset.voiceSubtitle).toBe("speaking");
-    expect(subtitle()?.className).toContain("mask-image");
+    expect(
+      subtitle()?.querySelector<HTMLElement>("[data-voice-caption-mask]")?.style.maskImage,
+    ).toContain("0.18");
     expect(document.querySelector("[data-voice-whisper]")).toBeNull();
 
     // Leave all ends voice mode and the cluster goes away.

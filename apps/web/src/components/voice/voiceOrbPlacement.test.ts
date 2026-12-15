@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { CAPTION_BOX_PX } from "./voiceCaptionStyle";
 import {
   ORB_COMPACT_INSET_PX,
   ORB_STACK_GAP_PX,
@@ -22,6 +23,10 @@ describe("placeOrbs", () => {
       centerX: 700,
       bottom: viewportHeight - 700 + ORB_STACK_GAP_PX + ORB_SUBTITLE_ROOM_PX,
     });
+    // The speaker caption hanging under the row ends above the stack, never over a request card.
+    expect(placement.bottom - CAPTION_BOX_PX).toBeGreaterThanOrEqual(
+      viewportHeight - 700 + ORB_STACK_GAP_PX,
+    );
   });
 
   it("follows the stack up when a question box makes it taller", () => {

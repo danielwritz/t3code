@@ -1,6 +1,6 @@
 // Fork-only: the floating Voice Orbs, mounted at the root `_chat` layout.
 // One draggable cluster holds one orb per Thread Voice session. It sits just above everything T3 stacks on the
-// composer (voiceOrbPlacement.ts), centred on the chat pane, and shrinks to a small row when there is no room. A single-line subtitle under the orbs shows what is being said; hovering an orb raises
+// composer (voiceOrbPlacement.ts), centred on the chat pane, and shrinks to a small row when there is no room. A single-line caption under the orbs (inline in the small row) shows what is being said; hovering an orb raises
 // its frosted card, and clicking a live orb mutes or unmutes the microphone.
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useGT } from "gt-react";
@@ -21,8 +21,12 @@ import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
 import { ORB_CARD_WIDTH, ThreadVoiceCard, VoiceOrbPopover } from "./VoiceOrbPopover";
+import { VoiceSpeakerCaption } from "./VoiceSpeakerCaption";
+import { CAPTION_EDGE_PX } from "./voiceCaptionStyle";
 import {
+  ORB_GAP_PX,
   ORB_NEUTRAL_TONE,
+  ORB_PRESET,
   assignThreadOrbAppearance,
   clampDragDelta,
   rollingTail,
@@ -122,6 +126,10 @@ function VoiceOrbCluster() {
   const spotLeft = spot.mode === "above" ? spot.centerX : spot.left;
   // The full row is centred on its `left` by a -50% translate; the small row starts there.
   const visualLeft = `${spotLeft + offset.x}px${spot.mode === "above" ? " - 50%" : ""}`;
+  // The small row's caption shrinks to what is left of the window, so the controls stay on screen.
+  const compactMaxWidth = compact
+    ? `calc(100vw - ${spotLeft + offset.x + CAPTION_EDGE_PX}px)`
+    : null;
 
   const appearances = assignThreadOrbAppearance(
     sessionOrder.map((key) => ({ key, seed: perThreadVoice[key]?.voiceId ?? key })),
@@ -227,6 +235,7 @@ function VoiceOrbCluster() {
         bottom: `${spot.bottom}px`,
         left: `${spotLeft}px`,
         transform: `translate(${offset.x}px, ${offset.y}px)`,
+        ...(compactMaxWidth ? { maxWidth: compactMaxWidth } : {}),
       }}
       className={cn(
         "group/orbs fixed z-110 [-webkit-app-region:no-drag]",
@@ -277,13 +286,14 @@ function VoiceOrbCluster() {
         {/* Generous gaps so the mouth tails that reach past each shape never crowd the next orb. */}
         <div
           data-voice-orbs-row
-          className={cn("flex items-center", compact ? "gap-3" : "gap-7 max-sm:gap-4")}
+          style={compact ? undefined : { gap: ORB_GAP_PX }}
+          className={cn("flex items-center", compact ? "gap-3" : "max-sm:gap-4!")}
         >
           {sessionOrder.map((key) => (
             <ThreadOrb
               key={key}
               threadKey={key}
-              appearance={appearances[key] ?? { palette: "amber", shape: "hexagon" }}
+              appearance={appearances[key] ?? ORB_PRESET}
               crowded={sessionOrder.length > 1}
               compact={compact}
               expanded={shownKey === key}
@@ -349,9 +359,12 @@ function VoiceOrbCluster() {
       </div>
 
       {compact ? (
-        <VoiceSubtitle inline />
+        <VoiceSubtitle inline appearances={appearances} />
       ) : (
-        <VoiceSubtitle left={edgeClampedLeftAt(SUBTITLE_WIDTH, visualLeft)} />
+        <VoiceSubtitle
+          left={edgeClampedLeftAt(SUBTITLE_WIDTH, visualLeft)}
+          appearances={appearances}
+        />
       )}
     </div>
   );
@@ -455,13 +468,12 @@ function ThreadOrb(
 
 type SubtitleKind = "speaking" | "whisper" | "live" | "status" | "error";
 
-function useVoiceSubtitle(): {
+function useVoiceSubtitle(speakingThreadKey: string | null): {
   readonly kind: SubtitleKind;
   readonly text: string;
   readonly tentative?: string;
 } | null {
   const gt = useGT();
-  const speakingThreadKey = useVoiceModeStore((s) => s.speakingThreadKey);
   const speakingKind = useVoiceModeStore((s) => s.speakingKind);
   const speakingCaption = useVoiceModeStore((s) => s.speakingCaption);
   const micPhase = useVoiceModeStore((s) => s.micPhase);
@@ -485,11 +497,9 @@ function useVoiceSubtitle(): {
   );
 
   // A real spoken reply wins over a whisper of the agent's thinking.
-  const threadCaption = speakingThreadKey !== null && speakingCaption ? speakingCaption : null;
-  if (threadCaption && speakingKind !== "whisper") {
-    return { kind: "speaking", text: rollingTail(threadCaption) };
+  if (speakingThreadKey !== null && speakingCaption) {
+    return { kind: speakingKind === "whisper" ? "whisper" : "speaking", text: speakingCaption };
   }
-  if (threadCaption) return { kind: "whisper", text: rollingTail(threadCaption) };
   const liveWords = Boolean(liveTranscript.trim() || liveTranscriptTentative.trim());
   if (
     hasSessions &&
@@ -513,15 +523,31 @@ function useVoiceSubtitle(): {
 }
 
 /** The single line under the orbs: rolling, edge-faded speech, or a quiet status. */
-function VoiceSubtitle(props: { readonly left?: string; readonly inline?: boolean }) {
-  const subtitle = useVoiceSubtitle();
+function VoiceSubtitle(props: {
+  readonly left?: string;
+  /** In the small row, after the controls, instead of hanging under the orbs over the composer. */
+  readonly inline?: boolean;
+  readonly appearances: Readonly<Record<string, VoiceOrbAppearance>>;
+}) {
+  const speakerKey = useVoiceModeStore((s) => s.speakingThreadKey);
+  const subtitle = useVoiceSubtitle(speakerKey);
   if (!subtitle) return null;
-  const rolling =
-    subtitle.kind === "speaking" || subtitle.kind === "whisper" || subtitle.kind === "live";
+  if (subtitle.kind === "speaking" || subtitle.kind === "whisper") {
+    const palette = speakerKey ? props.appearances[speakerKey]?.palette : undefined;
+    return (
+      <VoiceSpeakerCaption
+        kind={subtitle.kind}
+        text={subtitle.text}
+        speakerKey={speakerKey}
+        palette={palette ?? ORB_PRESET.palette}
+        inline={props.inline ?? false}
+      />
+    );
+  }
+  const rolling = subtitle.kind === "live";
   return (
     <p
       data-voice-subtitle={subtitle.kind}
-      data-voice-whisper={subtitle.kind === "whisper" ? "true" : undefined}
       data-voice-live-transcript={subtitle.kind === "live" ? "true" : undefined}
       style={props.inline ? undefined : { left: props.left }}
       className={cn(
@@ -537,8 +563,6 @@ function VoiceSubtitle(props: { readonly left?: string; readonly inline?: boolea
         className={cn(
           props.inline ? "mr-auto" : "mx-auto",
           "shrink-0 rounded-full bg-background/55 px-3 whitespace-nowrap backdrop-blur-sm",
-          subtitle.kind === "speaking" && "text-foreground",
-          subtitle.kind === "whisper" && "text-muted-foreground italic",
           subtitle.kind === "live" && "text-foreground",
           subtitle.kind === "status" && "text-muted-foreground",
           subtitle.kind === "error" && "text-destructive",
