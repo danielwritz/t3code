@@ -2,8 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   canStitchUtterances,
   MAX_UTTERANCE_SAMPLES,
+  readVoiceMicChunk,
   stitchVoiceUtterances,
   VoiceActivityDetector,
+  voiceMicChunkAtMs,
 } from "./voiceMicCapture";
 
 function toneChunk(amplitude: number, samples = 1_600): Float32Array {
@@ -206,5 +208,32 @@ describe("dead air and stitching", () => {
     const long = clip(MAX_UTTERANCE_SAMPLES - 2_880 - 100, 0.1);
     expect(canStitchUtterances(long, clip(100, 0.1))).toBe(true);
     expect(canStitchUtterances(long, clip(101, 0.1))).toBe(false);
+  });
+});
+
+describe("mic chunk messages", () => {
+  it("reads a bare chunk and a timed chunk", () => {
+    const pcm = new Float32Array(1_600);
+    expect(readVoiceMicChunk(pcm)).toEqual({ pcm, startTime: null });
+    expect(readVoiceMicChunk({ pcm, startTime: 2.5 })).toEqual({ pcm, startTime: 2.5 });
+  });
+
+  it("drops the start time when it is not a finite number", () => {
+    const pcm = new Float32Array(1_600);
+    expect(readVoiceMicChunk({ pcm, startTime: Number.NaN })).toEqual({ pcm, startTime: null });
+    expect(readVoiceMicChunk({ pcm })).toEqual({ pcm, startTime: null });
+  });
+
+  it("ignores messages without samples", () => {
+    expect(readVoiceMicChunk(undefined)).toBeNull();
+    expect(readVoiceMicChunk({ startTime: 1 })).toBeNull();
+    expect(readVoiceMicChunk({ pcm: [0, 0], startTime: 1 })).toBeNull();
+  });
+
+  it("places a chunk on the wall clock only when the audio clock is finite", () => {
+    expect(voiceMicChunkAtMs(2, 2.5, 10_000)).toBe(9_500);
+    expect(voiceMicChunkAtMs(null, 2.5, 10_000)).toBeNull();
+    expect(voiceMicChunkAtMs(2, Number.NaN, 10_000)).toBeNull();
+    expect(voiceMicChunkAtMs(2, undefined as unknown as number, 10_000)).toBeNull();
   });
 });

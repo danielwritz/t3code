@@ -7,6 +7,7 @@ import { AudioLinesIcon, HeadphonesIcon, MicOffIcon, VolumeXIcon } from "lucide-
 import { memo } from "react";
 
 import { cn } from "~/lib/utils";
+import { noteHumanCall } from "../../voice-mode/recording/evaluation";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { VoiceEqualizerGlyph } from "./VoiceEqualizerGlyph";
@@ -68,7 +69,11 @@ export const ThreadVoiceCallButton = memo(function ThreadVoiceCallButton(props: 
             }
             aria-pressed={active}
             aria-label={active ? gt`End call (${{ status: statusLabel }})` : gt`Start a call`}
-            onClick={() => toggleThread({ threadRef: props.threadRef, title: props.threadTitle })}
+            onClick={(event) => {
+              if (toggleThread({ threadRef: props.threadRef, title: props.threadTitle })) {
+                noteHumanCall(event.nativeEvent, key);
+              }
+            }}
             className={cn(
               "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:h-6 [-webkit-app-region:no-drag]",
               !active && "text-muted-foreground hover:bg-accent hover:text-foreground",

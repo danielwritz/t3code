@@ -1,3 +1,5 @@
+export const VOICE_EVALUATION_ENABLED = "desktop:voice-evaluation-enabled";
+export const APPEND_VOICE_EVALUATION = "desktop:append-voice-evaluation";
 export const PICK_FOLDER_CHANNEL = "desktop:pick-folder";
 export const TO_LOCAL_BACKEND_PATH_CHANNEL = "desktop:to-local-backend-path";
 export const SET_NOTIFICATION_BADGE_CHANNEL = "desktop:set-notification-badge";

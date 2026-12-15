@@ -5,6 +5,7 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { startSpeechSynthesis } from "@t3tools/client-runtime/voice-input";
 import {
+  SPEECH_SYNTHESIS_AUDIO_PATH,
   speechSpeedAppliedByProvider,
   type EnvironmentId,
   type SpeechSynthesisCatalog,
@@ -28,6 +29,12 @@ import {
   type VoiceSpeakingKind,
   type VoiceTtsProvider,
 } from "./voiceModeStore";
+import { traceCall } from "./recording/evaluation";
+import {
+  beginPlaybackReference,
+  loopbackOrigin,
+  type PlaybackScope,
+} from "./recording/playbackReference";
 import { NEUTRAL_VOICE_TONE, playbackLevelsAndTone, quantizeVoiceTone } from "./voiceTone";
 
 export interface NarrationItem {
@@ -75,6 +82,7 @@ interface PreparedAudioHandle {
 }
 
 interface QueuedEntry {
+  readonly joinedAt: number;
   readonly item: NarrationItem;
   readonly effectiveText: string;
   readonly backend: ResolvedTtsBackend;
@@ -99,15 +107,25 @@ export interface NarrationQueueDrivers {
   readonly synthesizeLocalKokoro: (
     payload: { readonly text: string; readonly voice: string; readonly speed: number },
     signal: AbortSignal,
-  ) => Promise<{ readonly url: string; readonly revoke?: () => void }>;
+  ) => Promise<{
+    readonly url: string;
+    readonly verifiedLocal?: boolean;
+    readonly revoke?: () => void;
+  }>;
   readonly probeLocalKokoro: () => Promise<{ readonly available: boolean }>;
-  readonly createStreamPlayer: (url: string, speed: number, volume: number) => PreparedAudioHandle;
+  readonly createStreamPlayer: (
+    url: string,
+    speed: number,
+    volume: number,
+    scope: PlaybackScope,
+  ) => PreparedAudioHandle;
   readonly createSystemPlayer: (
     text: string,
     voice: string,
     speed: number,
     language: string,
     volume: number,
+    scope: PlaybackScope,
   ) => PreparedAudioHandle;
   readonly playChime: (tone: "switch" | "alert" | "ready") => void;
   readonly resolveConnection: (environmentId: EnvironmentId) => PreparedConnection | null;
@@ -146,7 +164,12 @@ export function playSoftVoiceChime(tone: "switch" | "alert" | "ready"): void {
   }
 }
 
-function defaultStreamPlayer(url: string, speed: number, volume: number): PreparedAudioHandle {
+function defaultStreamPlayer(
+  url: string,
+  speed: number,
+  volume: number,
+  scope: PlaybackScope,
+): PreparedAudioHandle {
   const audio = new Audio();
   audio.crossOrigin = "anonymous";
   audio.src = url;
@@ -154,6 +177,7 @@ function defaultStreamPlayer(url: string, speed: number, volume: number): Prepar
   audio.playbackRate = speed;
   audio.volume = volume;
   let stopLevels: (() => void) | null = null;
+  let stopReference: ReturnType<typeof beginPlaybackReference>;
   let settle: (() => void) | null = null;
 
   return {
@@ -162,23 +186,34 @@ function defaultStreamPlayer(url: string, speed: number, volume: number): Prepar
       new Promise<void>((resolve, reject) => {
         settle = resolve;
         stopLevels = playbackLevelsAndTone(audio, onLevel);
+        audio.onplaying = () => {
+          stopReference?.();
+          stopReference = beginPlaybackReference(scope, audio);
+        };
+        audio.onwaiting = () => stopReference?.();
         audio.onended = () => {
+          stopReference?.(false);
           stopLevels?.();
           onLevel(0);
           resolve();
         };
         audio.onerror = () => {
+          stopReference?.();
           stopLevels?.();
           onLevel(0);
           reject(new Error("Could not play generated voice audio."));
         };
         void audio.play().catch((error) => {
+          stopReference?.();
           stopLevels?.();
           onLevel(0);
           reject(error instanceof Error ? error : new Error("Audio playback blocked."));
         });
       }),
     stop: () => {
+      audio.onplaying = null;
+      audio.onwaiting = null;
+      stopReference?.();
       audio.onended = null;
       audio.onerror = null;
       stopLevels?.();
@@ -198,7 +233,9 @@ function defaultSystemPlayer(
   speed: number,
   language: string,
   volume: number,
+  scope: PlaybackScope,
 ): PreparedAudioHandle {
+  let stopReference: ReturnType<typeof beginPlaybackReference>;
   let done: (() => void) | null = null;
   let utterance: SpeechSynthesisUtterance | null = null;
   let levelTimer: number | null = null;
@@ -239,11 +276,16 @@ function defaultSystemPlayer(
           }
           onLevel(0);
         };
+        nextUtterance.onstart = () => {
+          stopReference = beginPlaybackReference(scope);
+        };
         nextUtterance.onend = () => {
+          stopReference?.(false);
           cleanup();
           resolve();
         };
         nextUtterance.onerror = () => {
+          stopReference?.();
           cleanup();
           resolve();
         };
@@ -255,7 +297,9 @@ function defaultSystemPlayer(
         window.clearInterval(levelTimer);
         levelTimer = null;
       }
+      stopReference?.();
       if (utterance) {
+        utterance.onstart = null;
         utterance.onend = null;
         utterance.onerror = null;
       }
@@ -272,9 +316,16 @@ const DEFAULT_DRIVERS: NarrationQueueDrivers = {
   startStreamSynthesis: (prepared, provider, payload, signal) =>
     runEnvironmentSpeech(startSpeechSynthesis(prepared, provider, payload), { signal }),
   synthesizeLocalKokoro: async (payload, signal) => {
-    const blob = await synthesizeLocalKokoroWav({ ...payload, signal });
+    let verifiedLocal = false;
+    const blob = await synthesizeLocalKokoroWav({
+      ...payload,
+      signal,
+      onSourceVerified: () => {
+        verifiedLocal = true;
+      },
+    });
     const url = URL.createObjectURL(blob);
-    return { url, revoke: () => URL.revokeObjectURL(url) };
+    return { url, verifiedLocal, revoke: () => URL.revokeObjectURL(url) };
   },
   probeLocalKokoro: () => probeLocalKokoroTts(),
   createStreamPlayer: defaultStreamPlayer,
@@ -563,6 +614,7 @@ export class VoiceNarrationQueue {
     const effectiveText = shouldPrefixSpeaker && shortTitle ? `In ${shortTitle}: ${text}` : text;
 
     const entry: QueuedEntry = {
+      joinedAt: session.joinedAt,
       item: { ...input, id: `vn-${this.nextId++}`, text },
       effectiveText,
       backend,
@@ -696,6 +748,7 @@ export class VoiceNarrationQueue {
     if (entry.preparedPromise) return entry.preparedPromise;
 
     const { backend } = entry;
+    if (!isWhisper(entry)) traceCall(entry.item.threadKey, "synthesis", entry);
     entry.preparedPromise =
       backend.provider === "local-kokoro"
         ? this.prepareLocalKokoroOrFallback(entry, backend)
@@ -788,6 +841,11 @@ export class VoiceNarrationQueue {
       started.url,
       whisper ? WHISPER_RATE_MULTIPLIER : 1,
       whisper ? WHISPER_VOLUME : 1,
+      {
+        threadKey: entry.item.threadKey,
+        joinedAt: entry.joinedAt,
+        local: !whisper && started.verifiedLocal === true && started.url.startsWith("blob:"),
+      },
     );
     return {
       kind: inner.kind,
@@ -806,6 +864,15 @@ export class VoiceNarrationQueue {
     const { effectiveText, abort } = entry;
     const whisper = isWhisper(entry);
     const volume = whisper ? WHISPER_VOLUME : 1;
+    const scope = {
+      threadKey: entry.item.threadKey,
+      joinedAt: entry.joinedAt,
+      local:
+        !whisper &&
+        backend.provider === "local" &&
+        backend.prepared?.environmentId === entry.item.environmentId &&
+        backend.prepared.target?._tag === "PrimaryConnectionTarget",
+    };
     const rateFor = (speed: number) =>
       whisper ? Math.min(MAX_PLAYBACK_RATE, speed * WHISPER_RATE_MULTIPLIER) : speed;
     if (backend.provider === "system" || backend.provider === "local-kokoro" || !backend.prepared) {
@@ -815,6 +882,7 @@ export class VoiceNarrationQueue {
         rateFor(backend.speed),
         backend.language,
         volume,
+        scope,
       );
     }
     try {
@@ -833,7 +901,12 @@ export class VoiceNarrationQueue {
       const catalog = this.catalogs[backend.provider];
       const playbackRate =
         catalog && speechSpeedAppliedByProvider(catalog, backend.model) ? 1 : backend.speed;
-      return this.drivers.createStreamPlayer(started.url, rateFor(playbackRate), volume);
+      const origin = scope.local && loopbackOrigin(backend.prepared.httpBaseUrl);
+      const local = !!origin && started.url.split("?")[0] === origin + SPEECH_SYNTHESIS_AUDIO_PATH;
+      return this.drivers.createStreamPlayer(started.url, rateFor(playbackRate), volume, {
+        ...scope,
+        local,
+      });
     } catch (error) {
       if (abort.signal.aborted) throw error;
       // Graceful instant fallback to System voice so the user never gets stuck in silence.
@@ -847,6 +920,7 @@ export class VoiceNarrationQueue {
         rateFor(backend.speed),
         backend.language,
         volume,
+        scope,
       );
     }
   }

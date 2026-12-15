@@ -128,6 +128,10 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   getClientPlatform: () => clientPlatform,
+  voiceEvaluation: {
+    enabled: () => ipcRenderer.invoke(IpcChannels.VOICE_EVALUATION_ENABLED),
+    append: (batch: string) => ipcRenderer.invoke(IpcChannels.APPEND_VOICE_EVALUATION, batch),
+  },
   restartAudioService: () => ipcRenderer.invoke(IpcChannels.RESTART_AUDIO_SERVICE_CHANNEL),
   setNotificationBadge: (badge) =>
     ipcRenderer.invoke(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, badge),
