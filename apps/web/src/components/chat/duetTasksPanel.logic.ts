@@ -163,7 +163,6 @@ export function canSettleTaskShell(
 ) {
   if (!shell) return false;
   const state = classify(status, shell);
-  if (helperDone(state, shell, isHelperShell(shell))) return false;
   return (
     (state === "ready" || state === "needs_input") &&
     !shell.pendingRuntimeRequest &&

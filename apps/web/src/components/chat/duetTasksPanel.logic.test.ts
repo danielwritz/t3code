@@ -402,7 +402,8 @@ describe("Finished helpers", () => {
     expect(resolved.map((t) => [t.title, t.canSettle, t.canReopen, t.threadId])).toEqual(
       shells.map((s) => [s.title, false, false, s.id]),
     );
-    expect(canSettleTaskShell(helper("subagent"))).toBe(false);
+    // The thread itself can still be settled: a subagent Daniel started keeps Settle.
+    expect(canSettleTaskShell(helper("subagent"))).toBe(true);
   });
 
   it("keeps a finished helper with an open PR or a plan to approve Ready for review", () => {
