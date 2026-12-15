@@ -5,12 +5,11 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { msg } from "gt-react";
+import { type M, msg, useMessages } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useThreadRouteRef } from "../hooks/useThreadRouteTarget";
-import { m } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
 import { buildThreadRouteParams } from "../threadRoutes";
@@ -37,7 +36,7 @@ interface EndedRun {
 const sameThread = (a: ScopedThreadRef | null, b: ScopedThreadRef) =>
   a !== null && a.environmentId === b.environmentId && a.threadId === b.threadId;
 
-function threadTitle(ref: ScopedThreadRef): string {
+function threadTitle(ref: ScopedThreadRef, m: M): string {
   return (
     appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref))?.title ||
     m(msg("another thread"))
@@ -91,6 +90,7 @@ function ThreadFocusWatcher({
 /** Mounted once in the chat layout. Watches the open thread, threads on a call, and threads it saw start a run. */
 export function ThreadFocusFollower() {
   const navigate = useNavigate();
+  const m = useMessages();
   const routeRef = useThreadRouteRef();
   const sessions = useVoiceModeStore((state) => state.sessions);
   const [held, setHeld] = useState<ReadonlyMap<string, ScopedThreadRef>>(new Map());
@@ -129,8 +129,8 @@ export function ThreadFocusFollower() {
     const target = pickTarget(decision.candidates);
     const where = routeRefRef.current;
     if (sameThread(where, target)) return;
-    const from = threadTitle(self);
-    const to = threadTitle(target);
+    const from = threadTitle(self, m);
+    const to = threadTitle(target, m);
     if (decision.kind === "move" && (sameThread(where, self) || isOnCall(self))) {
       goTo(target);
       const toastId = toastManager.add(
