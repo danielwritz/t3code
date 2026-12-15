@@ -7,6 +7,7 @@ import { DIRECT_AUDIO_BRIEF_PROMPT } from "./voiceMessageFormat";
 import type { VoiceMicCaptureConfig } from "./voiceMicCapture";
 import { VoiceModeRuntime, type VoiceRuntimeDrivers } from "./VoiceModeRuntime";
 import { useVoiceModeStore } from "./voiceModeStore";
+import { VoiceNarrationQueue } from "./voiceNarrationQueue";
 import { lookupVoiceTranscript, useVoiceTranscriptStore } from "./voiceTranscriptStore";
 import { dispatchVoiceUtterance } from "./voiceTurnDispatch";
 
@@ -404,6 +405,36 @@ describe("VoiceModeRuntime regressions", () => {
     );
   });
 
+  it("stops narration when the user starts talking, even without the barge-in flag (#22)", async () => {
+    using harness = createTestHarness();
+    harness.setProjection(makeProjection({ turnItems: [] }));
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+
+    harness.setProjection(
+      makeProjection({
+        turnItems: [
+          {
+            id: "msg-progress",
+            type: "assistant_message",
+            ordinal: 2,
+            text: "Now running the slow tests. And then",
+            streaming: true,
+          },
+        ],
+      }),
+    );
+    await screen.rerender(<VoiceModeRuntime drivers={harness.drivers} />);
+    expect(harness.enqueueSpy).toHaveBeenCalledTimes(1);
+    expect(harness.drivers.narrationQueue!.isSpeaking()).toBe(true);
+
+    await act(async () => {
+      harness.getMicConfig()!.onSpeechStart(false);
+    });
+    expect(harness.drivers.narrationQueue!.isSpeaking()).toBe(false);
+    expect(useVoiceModeStore.getState().micPhase).toBe("speech-detected");
+  });
+
   it("prewarms local speech on join, streams live partial transcripts while speaking, and cancels on short-click abort", async () => {
     using harness = createTestHarness();
     const prewarmSpy = vi.fn();
@@ -745,6 +776,80 @@ describe("Voice clip stitching", () => {
     ]);
     expect(harness.streams[0]!.cancelCount()).toBe(0);
     expect(useVoiceModeStore.getState().stitchPending).toBe(false);
+  });
+
+  it("a progress line in the pause waits, so resuming joins the clip instead of sending half (#22)", async () => {
+    using harness = stitchHarness();
+    const plays: Array<{ text: string; finish: () => void }> = [];
+    const narrationQueue = new VoiceNarrationQueue({
+      playChime: () => {},
+      createSystemPlayer: (text) => {
+        let finish: () => void = () => {};
+        const done = new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return {
+          kind: "system",
+          play: () => {
+            plays.push({ text, finish });
+            return done;
+          },
+          stop: () => finish(),
+        };
+      },
+    });
+    const drivers = { ...harness.drivers, narrationQueue };
+    harness.setProjection(makeProjection({ turnItems: [] }));
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    useVoiceModeStore.getState().updateSettings({ ttsProvider: "system" });
+    await using screen = await render(<VoiceModeRuntime drivers={drivers} />);
+    using _timers = fakeTimers();
+
+    // The user pauses mid-sentence: the clip is held.
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.mic().onUtterance(makeUtterance(1));
+    });
+    expect(useVoiceModeStore.getState().stitchPending).toBe(true);
+
+    // The busy agent posts a progress line in that pause. It must wait.
+    harness.setProjection(
+      makeProjection({
+        turnItems: [
+          {
+            id: "msg-progress",
+            type: "assistant_message",
+            ordinal: 2,
+            text: "Now running the slow tests.",
+            streaming: false,
+          },
+        ],
+      }),
+    );
+    await screen.rerender(<VoiceModeRuntime drivers={drivers} />);
+    await act(async () => {});
+    expect(plays).toEqual([]);
+    // The mic keeps its normal threshold, so it hears the user go on.
+    expect(harness.mic().isAgentSpeaking()).toBe(false);
+
+    await advance(500);
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+    });
+    await advance(5_000);
+    expect(harness.dispatched).toEqual([]);
+    expect(plays).toEqual([]);
+
+    await act(async () => {
+      harness.mic().onUtterance(makeUtterance(2));
+    });
+    await advance(850);
+    expect(harness.dispatched).toHaveLength(1);
+    expect(harness.dispatched[0]).toMatchObject({ samples: 1_600 + 2_880 + 1_600 });
+    // Only now, with the user done, does the line play.
+    await act(async () => {});
+    expect(plays.map((p) => p.text)).toEqual(["Now running the slow tests."]);
+    narrationQueue.stopAll();
   });
 
   it("keeps a held clip through a noise blip and sends it when the hold ends", async () => {

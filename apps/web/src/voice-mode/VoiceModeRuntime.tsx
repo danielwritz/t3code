@@ -1088,7 +1088,9 @@ export function VoiceModeRuntime(
         const store = useVoiceModeStore.getState();
         const targetKey = store.micTargetKey;
         utteranceTargetKeyRef.current = targetKey;
-        if (bargeIn && store.settings.bargeInEnabled) {
+        // Never speak over the user: whatever plays stops, even if the mic did not flag it as
+        // barge-in (the line began while the user was already talking).
+        if (bargeIn || driversRef.current.narrationQueue.isSpeaking()) {
           driversRef.current.narrationQueue.stopAll();
         }
         // Talking again after a pause continues the held clip: same live stream, same words.
