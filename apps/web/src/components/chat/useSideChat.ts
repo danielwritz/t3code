@@ -38,11 +38,15 @@ export type SideChatMessage = Pick<
 > & { readonly titleSeed: string };
 
 /** What a new side chat starts with: a message it sends, or a prompt left unsent in its composer. */
-type SideChatStart = { readonly message?: SideChatMessage; readonly draft?: string };
+type SideChatStart = {
+  readonly message?: SideChatMessage;
+  readonly draft?: string;
+  readonly openTab?: boolean;
+};
 
 /**
  * Starts side chats from `threadRef`, or offers none when it is null. `open` forks the thread,
- * sends `message` with `readSettings()` and shows the tab; it resolves false when the side chat did
+ * sends `message` with `readSettings()` and shows the tab unless openTab is false. It returns false if it did
  * not start. `openDraft` leaves `draft` unsent in the side chat's composer instead, and returns false
  * at once when another side chat is still starting, so the caller can keep what it would have sent.
  */
@@ -168,7 +172,8 @@ export function useSideChat(input: {
       if (modelSelection !== undefined) drafts.setModelSelection(targetRef, modelSelection);
       if (draft !== undefined) drafts.setPrompt(targetRef, draft);
     }
-    useRightPanelStore.getState().openThread(threadRef, targetThreadId);
+    if (content.openTab !== false)
+      useRightPanelStore.getState().openThread(threadRef, targetThreadId);
     return true;
   };
   const begin = async (content: SideChatStart) => {
@@ -181,7 +186,9 @@ export function useSideChat(input: {
   };
   return {
     available: input.threadRef !== null,
-    open: useStableCallback((message?: SideChatMessage) => begin(message ? { message } : {})),
+    open: useStableCallback((message?: SideChatMessage, options?: { openTab?: boolean }) =>
+      begin(message ? { message, ...options } : {}),
+    ),
     openDraft: useStableCallback((draft: string) => {
       if (!input.threadRef || pendingRef.current) return false;
       void begin({ draft });

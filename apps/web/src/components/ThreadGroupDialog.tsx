@@ -1,3 +1,4 @@
+import { useDuetWorkspace } from "~/duetWorkspace";
 import { randomUUID } from "../lib/utils";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -19,6 +20,8 @@ import {
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { textDirection } from "../textDirection";
+import { getClientSettings } from "../hooks/useSettings";
+import { emptyGroupChoices } from "./sidebar/duetEmptyGroups.logic";
 import { Button } from "./ui/button";
 import { DialogWindow } from "./DialogWindow";
 import {
@@ -77,9 +80,12 @@ export function ungrouped(threads: readonly Thread[]): GroupChange[] {
 export function joinableGroups(threads: readonly Thread[]): ThreadGroup[] | null {
   if (!threads.every((thread) => readEnvironmentThreadGroupsEnabled(thread.environmentId)))
     return null;
-  return listedThreadGroups(filterVisibleThreadListThreads(readThreadShells())).filter((group) =>
-    threads.some((thread) => thread.group?.id !== group.id),
-  );
+  const groups = listedThreadGroups(filterVisibleThreadListThreads(readThreadShells()));
+  if (getClientSettings().duetWorkspaceEnabled) {
+    groups.push(...emptyGroupChoices());
+    groups.sort((a, b) => a.name.localeCompare(b.name));
+  }
+  return groups.filter((group) => threads.some((thread) => thread.group?.id !== group.id));
 }
 
 /**
@@ -119,6 +125,7 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
     delegatedUnderParent: useDelegatedUnderParent(),
   });
   const groups = listedThreadGroups(all);
+  if (useDuetWorkspace()) groups.push(...emptyGroupChoices());
   const [name, setName] = useState(request.kind === "rename" ? request.group.name : "");
   // The heading may miss the icon when a filter hides the member that holds it.
   const [icon, setIcon] = useState<ThreadGroup["icon"] | null>(

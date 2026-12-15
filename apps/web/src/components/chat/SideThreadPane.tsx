@@ -64,20 +64,25 @@ import {
   resolvePanelSubagentStopTarget,
   toSubagentElapsedInput,
 } from "./threadSubagentsPanel.logic";
+import { DuetTasksBack, useDuetTasksBack } from "./DuetTasksContext";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function SubagentPaneHeader(props: {
   readonly title: string;
   readonly leading?: ReactNode;
   readonly trailing?: ReactNode;
+  readonly onBackToTasks?: (() => void) | null;
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onOpenInMainView?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const backToTasks = props.onBackToTasks;
   return (
     <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-border/60 pr-1.5 pl-2">
-      {props.onBackToSubagents ? (
+      {backToTasks ? (
+        <DuetTasksBack back={backToTasks} />
+      ) : props.onBackToSubagents ? (
         <SharedTooltipTrigger
           render={
             <Button
@@ -140,6 +145,7 @@ export default function SideThreadPane(props: {
   readonly onOpenInMainView?: (() => void) | undefined;
 }) {
   const { parentRef, surface } = props;
+  const backToTasks = useDuetTasksBack();
   const { threadId } = surface;
   const gt = useGT();
   const m = useMessages();
@@ -348,6 +354,7 @@ export default function SideThreadPane(props: {
     >
       {isSideChat ? (
         <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border pr-1 pl-3">
+          {backToTasks && <DuetTasksBack back={backToTasks} />}
           <h2 className="min-w-0 flex-1 truncate text-xs font-medium" dir={textDirection(title)}>
             {title}
           </h2>
@@ -390,6 +397,7 @@ export default function SideThreadPane(props: {
       ) : (
         <SubagentPaneHeader
           title={title}
+          onBackToTasks={backToTasks}
           onBackToSubagents={props.onBackToSubagents}
           onOpenInMainView={thread !== null ? props.onOpenInMainView : undefined}
           onClose={props.onClose}

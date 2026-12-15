@@ -1596,6 +1596,7 @@ function logicalProjectDraftKey(logicalProjectKey: string): string {
 }
 
 const GROUP_DRAFT_KEY_SEPARATOR = "\ngroup:";
+export const PRIVATE_DRAFT_PREFIX = "\0draft:";
 
 /**
  * The key a project's draft is mapped under. A group draft has its own key, so a logical project
@@ -3030,7 +3031,13 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             scopedThreadKey(scopeThreadRef(draftThread.environmentId, draftThread.threadId)),
           ),
         setLogicalProjectDraftThreadId: (logicalProjectKey, projectRef, draftId, options) => {
-          const normalizedLogicalProjectKey = logicalProjectDraftKey(logicalProjectKey);
+          // Moving a private draft must not replace the destination project's ordinary draft.
+          const slot = get().draftThreadsByThreadKey[draftId]?.logicalProjectKey;
+          const normalizedLogicalProjectKey =
+            slot?.startsWith(PRIVATE_DRAFT_PREFIX) &&
+            get().logicalProjectDraftThreadKeyByLogicalProjectKey[slot] === draftId
+              ? slot
+              : logicalProjectDraftKey(logicalProjectKey);
           if (normalizedLogicalProjectKey.length === 0 || draftId.length === 0) {
             return;
           }

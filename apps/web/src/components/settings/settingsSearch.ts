@@ -1,3 +1,4 @@
+import { DUET_WORKSPACE_SEARCH_ITEMS } from "./duetWorkspaceSettingSearch";
 import { GROUPED_WORKING_SEARCH_ITEMS } from "./groupedWorkingSettingSearch";
 import { WAIT_AGE_SEARCH_ITEMS } from "./waitAgeSettingSearch";
 import { MODEL_PICKER_USAGE_SEARCH_ITEMS } from "./modelPickerUsageSettingsSearch";
@@ -557,6 +558,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/general",
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
+  ...DUET_WORKSPACE_SEARCH_ITEMS,
   ...GROUPED_WORKING_SEARCH_ITEMS,
   ...WAIT_AGE_SEARCH_ITEMS,
   {

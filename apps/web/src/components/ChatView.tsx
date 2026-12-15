@@ -1,3 +1,4 @@
+import { useDuetWorkspace } from "~/duetWorkspace";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
@@ -190,6 +191,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { isElectron } from "../env";
+import { DuetTasksContext } from "./chat/DuetTasksContext";
 import { useActiveThreadRef } from "../hooks/useActiveThreadRef";
 import { composerRequiresModifier, formatAssistantCitationForComposer } from "../composer-logic";
 import {
@@ -1332,6 +1334,7 @@ export default function ChatView(props: ChatViewProps) {
   if (anchorRunSettled) {
     setTimelineAnchor({ threadKey: activeThreadKey, messageId: null });
   }
+  const duetEnabled = useDuetWorkspace();
   const storedRightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
   );
@@ -1368,7 +1371,7 @@ export default function ChatView(props: ChatViewProps) {
     rightPanelOpen && activeThreadRef !== null,
     storedRightPanelState,
     panelAnimationsActive,
-    activeThreadKey,
+    duetEnabled ? `duet:${activeThreadKey}` : activeThreadKey,
     panelAnimationDurationMs,
   );
   const rightPanelPresent = rightPanelPresence.present;
@@ -2861,6 +2864,7 @@ export default function ChatView(props: ChatViewProps) {
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
+    toggleTasks,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,
@@ -3975,6 +3979,14 @@ export default function ChatView(props: ChatViewProps) {
     onToggleTerminal: toggleTerminalVisibilityStable,
     onToggleThreadPanel: toggleThreadPanelStable,
     onToggleRightPanel: toggleRightPanelStable,
+    ...(duetEnabled
+      ? {
+          tasks: {
+            pressed: rightPanelOpen && activeRightPanelSurface?.kind === "tasks",
+            toggle: toggleTasks,
+          },
+        }
+      : {}),
   } satisfies PanelLayoutControlsProps;
   const rightPanelMaximizeShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -4058,7 +4070,10 @@ export default function ChatView(props: ChatViewProps) {
             {isElectron && rightPanelControlsAtRoot ? (
               <span
                 aria-hidden
-                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+                className={cn(
+                  "pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] [-webkit-app-region:no-drag]",
+                  duetEnabled ? "w-48 max-sm:w-36" : "w-28",
+                )}
               />
             ) : null}
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
@@ -4076,6 +4091,7 @@ export default function ChatView(props: ChatViewProps) {
               activeProject={activeProject ?? null}
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}
+              duetEnabled={duetEnabled}
               rightPanelOpen={inlineRightPanelOwnsTitleBar}
               // A pop-out is pinned to its thread, so its project is a label there.
               {...(poppedOut ? {} : { onNewThreadInProject: handleNewThreadInActiveProjectStable })}
@@ -4836,7 +4852,21 @@ export default function ChatView(props: ChatViewProps) {
       checkpoints={serverProjection?.checkpoints}
       checkpointScopes={serverProjection?.checkpointScopes}
     >
-      {content}
+      <DuetTasksContext
+        value={
+          duetEnabled
+            ? {
+                threadRef: activeThreadRef,
+                isServerThread,
+                sideChat,
+                sideChatDisabledReason,
+                hasTasksTab: rightPanelState.surfaces.some((tab) => tab.kind === "tasks"),
+              }
+            : null
+        }
+      >
+        {content}
+      </DuetTasksContext>
     </FileMetadataThreadProvider>
   );
 }

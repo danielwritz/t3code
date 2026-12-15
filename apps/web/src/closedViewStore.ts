@@ -24,6 +24,10 @@ export type ClosedView =
 
 export type ClosedViewEntry = ClosedView & { id: string };
 
+export function canReopenView(entry: ClosedView, duetEnabled: boolean) {
+  return duetEnabled || entry.kind !== "panel-tab" || entry.surface.kind !== "tasks";
+}
+
 interface ClosedViewStoreState {
   entries: ClosedViewEntry[];
   remember: (view: ClosedView) => string;
@@ -65,6 +69,7 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
     case "diff":
     case "files":
     case "pull-requests":
+    case "tasks":
     case "subagents":
       return surface.id === surface.kind;
     case "preview":
@@ -169,7 +174,8 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
           return createMemoryStorage();
         }
       }),
-      version: 3,
+      // Use the panel store version offset so rollback also discards closed Tasks tabs.
+      version: 3 + 10_000,
       migrate: (persisted) => {
         const entries = (persisted as Partial<Pick<ClosedViewStoreState, "entries">> | null)
           ?.entries;

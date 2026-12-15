@@ -18,6 +18,7 @@ function stubReleasedDesktop() {
       getClientSettings: async () => saved,
       setClientSettings: async (settings: ClientSettings) => {
         const {
+          duetWorkspaceEnabled: _duet,
           sidebarWorkingShelfGrouped: _grouped,
           sidebarActiveWaitAge: _waitAge,
           modelPickerUsageWeekly: _weekly,
@@ -36,6 +37,28 @@ afterEach(() => {
 });
 
 describe("fork client settings on the released desktop app", () => {
+  it("defaults Duet to off and keeps both choices when the desktop drops the field", async () => {
+    const items = stubReleasedDesktop();
+    expect(DEFAULT_CLIENT_SETTINGS.duetWorkspaceEnabled).toBe(false);
+    for (const duetWorkspaceEnabled of [true, false]) {
+      await createLocalApi().persistence.setClientSettings({
+        ...DEFAULT_CLIENT_SETTINGS,
+        duetWorkspaceEnabled,
+      });
+      expect(await createLocalApi().persistence.getClientSettings()).toMatchObject({
+        duetWorkspaceEnabled,
+      });
+    }
+    items.set(
+      "t3code:fork-client-settings:v1",
+      JSON.stringify({ sidebarWorkingShelfGrouped: true }),
+    );
+    expect(await createLocalApi().persistence.getClientSettings()).toMatchObject({
+      duetWorkspaceEnabled: false,
+      sidebarWorkingShelfGrouped: true,
+    });
+  });
+
   it("keeps the model picker usage choices across a reload", async () => {
     stubReleasedDesktop();
     await createLocalApi().persistence.setClientSettings({

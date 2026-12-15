@@ -1,4 +1,5 @@
 import * as ModelPickerUsageSettings from "./modelPickerUsageSettings.ts";
+import * as DuetWorkspaceSettings from "./duetWorkspaceSettings.ts";
 import * as SidebarGroupedWorkingSettings from "./sidebarGroupedWorkingSettings.ts";
 import * as SidebarWaitAgeSettings from "./sidebarWaitAgeSettings.ts";
 import { ReadAloudPreference } from "./readAloud.ts";
@@ -434,6 +435,7 @@ export const VoiceTranscriptionDestination = Schema.Union([
 export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
 
 export const ClientSettingsSchema = Schema.Struct({
+  ...DuetWorkspaceSettings.clientSettingsFields,
   ...SidebarGroupedWorkingSettings.clientSettingsFields,
   ...SidebarWaitAgeSettings.clientSettingsFields,
   ...ModelPickerUsageSettings.clientSettingsFields,
