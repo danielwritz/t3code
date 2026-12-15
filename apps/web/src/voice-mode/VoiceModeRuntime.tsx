@@ -418,7 +418,8 @@ function VoiceThreadWatcher({
         subagentStatusesRef.current.set(sub.id, sub.status);
         const wasWorking = previous === "running" || previous === "pending";
         if (wasWorking && (sub.status === "completed" || sub.status === "failed")) {
-          const taskLabel = (sub.title || m(msg("Background task"))).slice(0, 56);
+          // A helper's title is an internal label ("Garden fix 1: …"), not words for the call. It
+          // stays on screen; the thread's own reply tells the news in plain words (#19).
           if (store.settings.speakerChimes && !store.speakerMuted && !currentSession.muted) {
             drivers.playChime("ready");
           }
@@ -428,8 +429,8 @@ function VoiceThreadWatcher({
             environmentId: threadRef.environmentId,
             text:
               sub.status === "completed"
-                ? m(msg`${{ taskLabel }} finished.`)
-                : m(msg`${{ taskLabel }} ran into an error.`),
+                ? m(msg("A helper finished."))
+                : m(msg("A helper ran into a problem.")),
             announceSpeaker: true,
           });
         }
