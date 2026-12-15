@@ -500,7 +500,13 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
     set((state) => ({
       micMuted: !state.micMuted,
       ...(!state.micMuted
-        ? { micLevel: 0, pttActive: false, liveTranscript: "", liveTranscriptTentative: "" }
+        ? {
+            micLevel: 0,
+            micError: null,
+            pttActive: false,
+            liveTranscript: "",
+            liveTranscriptTentative: "",
+          }
         : {}),
     }));
   },
@@ -509,7 +515,13 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
     set(() => ({
       micMuted: muted,
       ...(muted
-        ? { micLevel: 0, pttActive: false, liveTranscript: "", liveTranscriptTentative: "" }
+        ? {
+            micLevel: 0,
+            micError: null,
+            pttActive: false,
+            liveTranscript: "",
+            liveTranscriptTentative: "",
+          }
         : {}),
     }));
   },

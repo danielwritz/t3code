@@ -26,6 +26,7 @@ import { usePrimaryEnvironmentId } from "../../state/environments";
 import {
   CALL_DESK_START_COMMAND,
   installCallDeskDrivers,
+  useCallDeskStore,
   type CallDeskDrivers,
 } from "../../voice-mode/callDeskClient";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
@@ -352,7 +353,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
     });
   });
 
-  it("shows each Thread Voice session as its own coloured orb with a hover card that pins on click", async () => {
+  it("shows each Thread Voice session as its own coloured orb with a hover card that pins from its header", async () => {
     using _voiceStore = useCleanVoiceStore();
     // Start mic-muted so headless browser never prompts for microphone permissions during UI test.
     useVoiceModeStore.getState().setMicMuted(true);
@@ -392,8 +393,11 @@ describe("Voice Mode UI indicators & mute controls", () => {
     await commands.resetPointer();
     await expect.element(card).not.toBeInTheDocument();
 
-    // A click pins Hub's card: hovering Vanguard shows it for a moment, then Hub's card returns.
-    await orbA.click();
+    // Hovering Hub and pinning from the card header keeps Hub's card open; hovering Vanguard
+    // previews it for a moment, then Hub's card returns.
+    await orbA.hover();
+    await expect.element(card).toMatchTextContent(/Hub/);
+    await card.getByRole("button", { name: "Pin card open" }).click();
     await expect.element(orbA).toHaveAttribute("data-orb-pinned", "true");
     await orbB.hover();
     await expect.element(card).toMatchTextContent(/Astra direct audio/);
@@ -517,8 +521,8 @@ describe("Voice Mode UI indicators & mute controls", () => {
       expect(rect.top).toBeLessThan(40);
     });
 
-    // Near the top, the card opens downwards so it stays on screen.
-    await page.getByRole("button", { name: /^Hub voice:/ }).click();
+    // Near the top, opening voice controls puts the card downwards so it stays on screen.
+    await page.getByRole("button", { name: "Open voice controls" }).click();
     const card = page.getByRole("region", { name: "Voice card" });
     await expect.element(card).toHaveAttribute("data-placement", "below");
     const cardRect = card.element().getBoundingClientRect();
@@ -542,12 +546,49 @@ describe("Voice Mode UI indicators & mute controls", () => {
       .toHaveAttribute("data-voice-orbs-offset", "0,0");
     await expect.element(card).toHaveAttribute("data-placement", "above");
   });
+
+  it("clicks a Thread Voice orb to mute and unmute the mic in one click without opening a popover", async () => {
+    await page.viewport(1280, 800);
+    using _voiceStore = useCleanVoiceStore();
+    // Start muted so headless browser does not prompt for a real mic before the click.
+    useVoiceModeStore.getState().setMicMuted(true);
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+
+    await using _screen = await render(<GlobalVoiceDock />);
+
+    const orbButton = page.getByRole("button", { name: /^Hub voice:/ });
+    const card = page.getByRole("region", { name: "Voice card" });
+    const glyph = () =>
+      document.querySelector<HTMLElement>(`[data-voice-orb-button="${keyA}"] [data-voice-orb]`)!;
+
+    expect(useVoiceModeStore.getState().micMuted).toBe(true);
+    expect(glyph().dataset.orbState).toBe("muted");
+    expect(glyph().dataset.orbBadge).toBe("mic-off");
+    await expect.element(orbButton).toHaveAttribute("aria-pressed", "true");
+
+    // One click unmutes immediately without opening or pinning the card.
+    await orbButton.click();
+    expect(useVoiceModeStore.getState().micMuted).toBe(false);
+    await expect.element(orbButton).toHaveAttribute("aria-pressed", "false");
+    await expect.element(orbButton).toHaveAttribute("data-orb-pinned", "false");
+    await expect.element(card).not.toBeInTheDocument();
+
+    // Clicking again mutes immediately and restores the muted look + mic-off badge.
+    await orbButton.click();
+    expect(useVoiceModeStore.getState().micMuted).toBe(true);
+    expect(glyph().dataset.orbState).toBe("muted");
+    expect(glyph().dataset.orbBadge).toBe("mic-off");
+    await expect.element(orbButton).toHaveAttribute("aria-pressed", "true");
+    await expect.element(orbButton).toHaveAttribute("data-orb-pinned", "false");
+    await expect.element(card).not.toBeInTheDocument();
+  });
 });
 
 /** A Call Desk server that is down until `online` is set, with a phone line the test drives. */
 function fakeCallDesk() {
   const server = { online: false };
   const speaker = { playing: false, level: 0 };
+  const micMutedHistory: boolean[] = [];
   const requests: string[] = [];
   const sent: Array<Record<string, unknown>> = [];
   let socket: Parameters<CallDeskDrivers["openSocket"]>[0] | null = null;
@@ -589,7 +630,9 @@ function fakeCallDesk() {
       play: () => {},
       flush: () => {},
       setOutputRate: () => {},
-      setMicMuted: () => {},
+      setMicMuted: (muted: boolean) => {
+        micMutedHistory.push(muted);
+      },
       setSpeakerMuted: () => {},
       isPlaying: () => speaker.playing,
       outputLevel: () => speaker.level,
@@ -600,6 +643,7 @@ function fakeCallDesk() {
   return {
     server,
     speaker,
+    micMutedHistory,
     requests,
     sent,
     isDialed: () => socket !== null,
@@ -796,9 +840,39 @@ describe("Call Desk orb", () => {
       useVoiceModeStore.getState().leaveAll();
     });
 
-    // On a phone the card covers the thread, so opening a board card unpins it.
-    await page.viewport(390, 800);
+    // Once the desk finishes its reply, it returns to Listening; clicking the live orb mutes
+    // and unmutes its mic directly without opening the card.
+    await desk.receive({
+      type: "agent_response",
+      agent_response_event: { agent_response: "On it." },
+    });
+    await expect
+      .element(page.getByRole("button", { name: "Call Desk: Listening" }))
+      .toBeInTheDocument();
     await deskOrb.click();
+    expect(useCallDeskStore.getState().micMuted).toBe(true);
+    expect(desk.micMutedHistory.at(-1)).toBe(true);
+    expect(
+      document
+        .querySelector('[data-call-desk="orb"] [data-voice-orb]')
+        ?.getAttribute("data-orb-state"),
+    ).toBe("muted");
+    expect(
+      document
+        .querySelector('[data-call-desk="orb"] [data-voice-orb]')
+        ?.getAttribute("data-orb-badge"),
+    ).toBe("mic-off");
+    await expect.element(deskOrb).toHaveAttribute("aria-pressed", "true");
+    await expect.element(card).not.toBeInTheDocument();
+    await deskOrb.click();
+    expect(useCallDeskStore.getState().micMuted).toBe(false);
+    expect(desk.micMutedHistory.at(-1)).toBe(false);
+    await expect.element(deskOrb).toHaveAttribute("aria-pressed", "false");
+    await expect.element(card).not.toBeInTheDocument();
+
+    // On a phone the card covers the thread, so the controls button opens it and a board card unpins it.
+    await page.viewport(390, 800);
+    await page.getByRole("button", { name: "Open voice controls" }).click();
     await expect.element(transcript).toMatchTextContent("Just the icons.");
     await card.getByRole("button", { name: /Icons/ }).click();
     await vi.waitFor(() =>
@@ -810,7 +884,7 @@ describe("Call Desk orb", () => {
     await commands.resetPointer();
     await expect.element(card).not.toBeInTheDocument();
 
-    await deskOrb.click();
+    await page.getByRole("button", { name: "Open voice controls" }).click();
     await card.getByRole("button", { name: "Hang up" }).click();
     await expect.element(card.getByRole("button", { name: "Start call" })).toBeVisible();
     await card.getByRole("button", { name: "Close Call Desk" }).click();
