@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { recallableComposerPrompt } from "../components/chat/composerPromptHistory";
 import {
   BRIEF_VOICE_TEXT_HINT,
   CONCISE_VOICE_TEXT_HINT,
@@ -12,6 +13,7 @@ import {
   stripVoiceConciseHint,
   voiceClipDurationSeconds,
   voiceTextHintForStyle,
+  withoutVoiceCallNotes,
 } from "./voiceMessageFormat";
 
 describe("voiceMessageFormat", () => {
@@ -89,7 +91,7 @@ describe("voiceMessageFormat", () => {
       expect(note).toContain("including replies to agent messages and reports from other threads");
       expect(note).toContain("until a user message arrives without this note");
       expect(note).toContain("2–5 word acknowledgement");
-      expect(note.split(/\s+/).length).toBeLessThanOrEqual(90);
+      expect(note.split(/\s+/).length).toBeLessThanOrEqual(120);
     }
     expect(BRIEF_VOICE_TEXT_HINT).toContain("no tables, bullet lists, bold, code, file paths");
   });
@@ -116,5 +118,47 @@ describe("voiceMessageFormat", () => {
         'Listen to the attached voice clip. The user is on a live voice call listening aloud. If the request needs tools or multi-step work, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running tools. Then give the direct answer in 1–3 short spoken sentences (under ~45 words), with no bullet lists, tables, file paths, or recaps unless asked.',
       ),
     ).toBe(true);
+  });
+
+  it("asks every call note for news in the agent's own words, without internal names", () => {
+    for (const note of [
+      BRIEF_VOICE_TEXT_HINT,
+      CONCISE_VOICE_TEXT_HINT,
+      DIRECT_AUDIO_BRIEF_PROMPT,
+      DIRECT_AUDIO_CONCISE_PROMPT,
+    ]) {
+      expect(note).toContain("Tell news in your own words");
+      expect(note).toContain("Never quote a report or say task titles");
+    }
+  });
+
+  // The exact notes #56 sent on live calls. Written out in full so this test fails if a later
+  // wording change stops matching them.
+  const SENT_BY_56 = {
+    brief:
+      '[Voice call: This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Then answer in 1–3 short spoken sentences (under ~45 words), with no tables, bullet lists, bold, code, file paths, or recaps unless asked.]',
+    normal:
+      '[Voice call: This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Keep every reply concise, clear, and natural to hear spoken aloud, with no tables or code dumps unless asked.]',
+    clipBrief:
+      'Listen to the attached voice clip. This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Then answer in 1–3 short spoken sentences (under ~45 words), with no tables, bullet lists, bold, code, file paths, or recaps unless asked.',
+    clipNormal:
+      'Listen to the attached voice clip. This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Keep every reply concise, clear, and natural to hear spoken aloud, with no tables or code dumps unless asked.',
+  };
+
+  it("keeps hiding the notes #56 sent, alone, stacked, on recall and in edits", () => {
+    for (const note of [SENT_BY_56.brief, SENT_BY_56.normal]) {
+      expect(stripVoiceConciseHint(`Deploy the fix\n\n${note}`)).toEqual({
+        stripped: true,
+        text: "Deploy the fix",
+      });
+      expect(withoutVoiceCallNotes(`Deploy the fix\n\n${note}\n\n${BRIEF_VOICE_TEXT_HINT}`)).toBe(
+        "Deploy the fix",
+      );
+      expect(recallableComposerPrompt(`Deploy the fix\n\n${note}`)).toBe("Deploy the fix");
+    }
+    const beforeAnd56 = `Deploy the fix\n\n[Voice call: keep your reply concise, clear, and natural to hear spoken aloud.]\n\n${SENT_BY_56.brief}`;
+    expect(withoutVoiceCallNotes(beforeAnd56)).toBe("Deploy the fix");
+    expect(isDirectAudioBoilerplateText(SENT_BY_56.clipBrief)).toBe(true);
+    expect(isDirectAudioBoilerplateText(SENT_BY_56.clipNormal)).toBe(true);
   });
 });

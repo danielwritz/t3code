@@ -9,6 +9,8 @@ import type { VoiceReplyStyle } from "./voiceModeStore";
 // without it. Agent-sent turns are built on T3's server, so the web cannot add a note to them.
 const CALL_STATE =
   "This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally.";
+const NEWS_IN_OWN_WORDS =
+  "Tell news in your own words: what changed for the user, then what's next. Never quote a report or say task titles, issue numbers, branch names, or commit ids.";
 const ACK_BEFORE_TOOLS =
   'If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them.';
 const BRIEF_LENGTH =
@@ -17,22 +19,33 @@ const NORMAL_LENGTH =
   "Keep every reply concise, clear, and natural to hear spoken aloud, with no tables or code dumps unless asked.";
 
 /** Appended to transcribed (STT) turns when Brief spoken replies are selected (default). */
-export const BRIEF_VOICE_TEXT_HINT = `[Voice call: ${CALL_STATE} ${ACK_BEFORE_TOOLS} ${BRIEF_LENGTH}]`;
+export const BRIEF_VOICE_TEXT_HINT = `[Voice call: ${CALL_STATE} ${NEWS_IN_OWN_WORDS} ${ACK_BEFORE_TOOLS} ${BRIEF_LENGTH}]`;
 /** Appended to transcribed (STT) turns for Normal spoken replies. */
-export const CONCISE_VOICE_TEXT_HINT = `[Voice call: ${CALL_STATE} ${ACK_BEFORE_TOOLS} ${NORMAL_LENGTH}]`;
+export const CONCISE_VOICE_TEXT_HINT = `[Voice call: ${CALL_STATE} ${NEWS_IN_OWN_WORDS} ${ACK_BEFORE_TOOLS} ${NORMAL_LENGTH}]`;
 /** Sent with a Direct Provider Audio clip when Brief spoken replies are selected (default). */
-export const DIRECT_AUDIO_BRIEF_PROMPT = `Listen to the attached voice clip. ${CALL_STATE} ${ACK_BEFORE_TOOLS} ${BRIEF_LENGTH}`;
+export const DIRECT_AUDIO_BRIEF_PROMPT = `Listen to the attached voice clip. ${CALL_STATE} ${NEWS_IN_OWN_WORDS} ${ACK_BEFORE_TOOLS} ${BRIEF_LENGTH}`;
 /** Sent with a Direct Provider Audio clip when Normal spoken replies are selected. */
-export const DIRECT_AUDIO_CONCISE_PROMPT = `Listen to the attached voice clip. ${CALL_STATE} ${ACK_BEFORE_TOOLS} ${NORMAL_LENGTH}`;
+export const DIRECT_AUDIO_CONCISE_PROMPT = `Listen to the attached voice clip. ${CALL_STATE} ${NEWS_IN_OWN_WORDS} ${ACK_BEFORE_TOOLS} ${NORMAL_LENGTH}`;
 /** Sent with a Direct Provider Audio clip when voice length guidance is off. */
 export const DIRECT_AUDIO_PLAIN_PROMPT = "Listen to the attached voice clip and respond.";
 
-/** Notes older builds sent; still matched so earlier turns in the timeline read clean. */
+/**
+ * Notes older builds sent; still matched so earlier turns in the timeline read clean. Each is
+ * written out in full, never built from the constants above, so a wording change cannot drop one.
+ */
 const LEGACY_VOICE_TEXT_HINTS: ReadonlyArray<string> = [
+  // Sent from #56 (Dec 15, 2026) until the "own words" line was added.
+  '[Voice call: This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Then answer in 1–3 short spoken sentences (under ~45 words), with no tables, bullet lists, bold, code, file paths, or recaps unless asked.]',
+  '[Voice call: This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Keep every reply concise, clear, and natural to hear spoken aloud, with no tables or code dumps unless asked.]',
+  // Sent before #56.
   '[Voice call: the user is listening aloud. If the request needs tools or multi-step work, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running tools. Then give the direct answer in 1–3 short spoken sentences (under ~45 words), with no bullet lists, tables, file paths, or recaps unless asked.]',
   "[Voice call: keep your reply concise, clear, and natural to hear spoken aloud.]",
 ];
 const LEGACY_DIRECT_AUDIO_PROMPTS: ReadonlyArray<string> = [
+  // Sent from #56 (Dec 15, 2026) until the "own words" line was added.
+  'Listen to the attached voice clip. This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Then answer in 1–3 short spoken sentences (under ~45 words), with no tables, bullet lists, bold, code, file paths, or recaps unless asked.',
+  'Listen to the attached voice clip. This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Keep every reply concise, clear, and natural to hear spoken aloud, with no tables or code dumps unless asked.',
+  // Sent before #56.
   'Listen to the attached voice clip. The user is on a live voice call listening aloud. If the request needs tools or multi-step work, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running tools. Then give the direct answer in 1–3 short spoken sentences (under ~45 words), with no bullet lists, tables, file paths, or recaps unless asked.',
   "Listen to the attached voice clip and reply concisely in clear spoken prose (avoid raw markdown tables or long code dumps unless asked).",
 ];

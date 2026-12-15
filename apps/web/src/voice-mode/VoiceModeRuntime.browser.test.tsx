@@ -405,6 +405,67 @@ describe("VoiceModeRuntime regressions", () => {
     );
   });
 
+  it("tells a helper's finish plainly and never reads an agent report that lands mid-turn (#19)", async () => {
+    using harness = createTestHarness();
+    const helperTitle = "Garden fix 1: water the tomatoes";
+    const report = [
+      "Garden fix 1 memo: tomatoes watered.",
+      "",
+      "| Bed | Before | Now |",
+      "| --- | --- | --- |",
+      "| north | 4 L | 2 L |",
+      "| south | 3 L | 2 L |",
+      "",
+      "**Water per day** stays the same.",
+      "",
+      "| Plant | Count |",
+      "| --- | --- |",
+      "| basil | 6 |",
+      "",
+      "x".repeat(3_000),
+    ].join("\n");
+    const reply = [
+      "The tomatoes are watered.",
+      "The roses come next.",
+      "The hose needs one more fix.",
+      "The north bed is still drying.",
+    ];
+    const projectionWith = (helperStatus: string, turnItems: ReadonlyArray<unknown>) => ({
+      ...makeProjection({ turnItems: [] }),
+      subagents: [{ id: "subagent-garden-fix", title: helperTitle, status: helperStatus }],
+      turnItems,
+    });
+
+    harness.setProjection(projectionWith("running", []));
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+
+    // The helper finishes, its report arrives as an agent message, then the thread answers.
+    harness.setProjection(
+      projectionWith("completed", [
+        { id: "agent-report", type: "user_message", ordinal: 2, text: report, streaming: false },
+        {
+          id: "reply-after-report",
+          type: "assistant_message",
+          ordinal: 3,
+          text: reply.join(" "),
+          streaming: false,
+        },
+      ]),
+    );
+    await screen.rerender(<VoiceModeRuntime drivers={harness.drivers} />);
+
+    const spoken = harness.enqueueSpy.mock.calls.map(([item]) => (item as { text: string }).text);
+    expect(spoken.filter((text) => text === "A helper finished.")).toHaveLength(1);
+    expect(spoken.filter((text) => text !== "A helper finished.")).toEqual(reply);
+    for (const text of spoken) {
+      expect(text).not.toContain("Garden fix");
+      expect(text).not.toContain("|");
+      expect(text).not.toContain("memo");
+      expect(text).not.toContain("Water per day");
+    }
+  });
+
   it("stops narration when the user starts talking, even without the barge-in flag (#22)", async () => {
     using harness = createTestHarness();
     harness.setProjection(makeProjection({ turnItems: [] }));
