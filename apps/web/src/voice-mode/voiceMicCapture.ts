@@ -13,7 +13,12 @@ const SAMPLE_RATE = 16_000;
 /** Keep 400 ms of rolling pre-speech PCM so the first syllable is never clipped when VAD opens. */
 const PRE_ROLL_CHUNKS = 4;
 const MIN_UTTERANCE_SAMPLES = Math.round(SAMPLE_RATE * 0.28);
-const MAX_UTTERANCE_SAMPLES = SAMPLE_RATE * 90;
+/** The longest single clip Voice Mode sends (90 s); stitching never goes past it. */
+export const MAX_UTTERANCE_SAMPLES = SAMPLE_RATE * 90;
+/** Quiet kept after the last word so soft final consonants are never clipped. */
+const TRAILING_SILENCE_KEEP_SAMPLES = Math.round(SAMPLE_RATE * 0.25);
+/** A short breath between two stitched clips, so speech models hear a natural pause. */
+const STITCH_GAP_MS = 180;
 
 export interface CapturedVoiceUtterance {
   readonly pcm16k: Float32Array<ArrayBuffer>;
@@ -52,6 +57,36 @@ export function concatFloat32Chunks(
   return out;
 }
 
+/** Silent 16 kHz PCM lasting `gapMs`. */
+export function silentVoiceSpacer(gapMs: number = STITCH_GAP_MS): Float32Array<ArrayBuffer> {
+  const samples = Math.max(0, Math.round((gapMs / 1000) * SAMPLE_RATE));
+  return new Float32Array(new ArrayBuffer(samples * 4));
+}
+
+/** True when two clips joined by a `gapMs` breath still fit in one clip. */
+export function canStitchUtterances(
+  first: CapturedVoiceUtterance,
+  second: CapturedVoiceUtterance,
+  gapMs: number = STITCH_GAP_MS,
+): boolean {
+  const gapSamples = Math.max(0, Math.round((gapMs / 1000) * SAMPLE_RATE));
+  return first.pcm16k.length + gapSamples + second.pcm16k.length <= MAX_UTTERANCE_SAMPLES;
+}
+
+/** Joins two 16 kHz clips into one, with a `gapMs` silent breath between them. */
+export function stitchVoiceUtterances(
+  first: CapturedVoiceUtterance,
+  second: CapturedVoiceUtterance,
+  gapMs: number = STITCH_GAP_MS,
+): CapturedVoiceUtterance {
+  const pcm16k = concatFloat32Chunks([first.pcm16k, silentVoiceSpacer(gapMs), second.pcm16k]);
+  return {
+    pcm16k,
+    sampleRate: SAMPLE_RATE,
+    durationMs: Math.round((pcm16k.length / SAMPLE_RATE) * 1000),
+  };
+}
+
 export function chunkRmsLevel(chunk: Float32Array): number {
   if (chunk.length === 0) return 0;
   let sumSq = 0;
@@ -72,6 +107,8 @@ export class VoiceActivityDetector {
   private speechSamples = 0;
   private inSpeech = false;
   private silenceMs = 0;
+  /** Quiet chunks in a row at the end of the current speech. */
+  private trailingSilentChunks = 0;
   private bargeInFrames = 0;
   private noiseFloor = 0.015;
   private idleFrames = 0;
@@ -82,6 +119,7 @@ export class VoiceActivityDetector {
     this.speechSamples = 0;
     this.inSpeech = false;
     this.silenceMs = 0;
+    this.trailingSilentChunks = 0;
     this.bargeInFrames = 0;
     this.idleFrames = 0;
   }
@@ -140,6 +178,7 @@ export class VoiceActivityDetector {
           if (this.bargeInFrames >= 2) {
             this.inSpeech = true;
             this.silenceMs = 0;
+            this.trailingSilentChunks = 0;
             this.speechChunks = [...this.preRoll];
             this.speechSamples = this.speechChunks.reduce((n, c) => n + c.length, 0);
             this.preRoll = [];
@@ -174,6 +213,7 @@ export class VoiceActivityDetector {
       if (level >= adaptiveStart) {
         this.inSpeech = true;
         this.silenceMs = 0;
+        this.trailingSilentChunks = 0;
         this.speechChunks = [...this.preRoll];
         this.speechSamples = this.speechChunks.reduce((n, c) => n + c.length, 0);
         this.preRoll = [];
@@ -205,12 +245,16 @@ export class VoiceActivityDetector {
     const adaptiveContinue = Math.max(thresholds.speechContinue, this.noiseFloor * 1.8);
     if (level >= adaptiveContinue) {
       this.silenceMs = 0;
+      this.trailingSilentChunks = 0;
     } else {
       this.silenceMs += chunkMs;
+      this.trailingSilentChunks++;
     }
 
-    if (this.silenceMs >= input.silenceLimitMs || this.speechSamples >= MAX_UTTERANCE_SAMPLES) {
-      const utterance = this.flush();
+    const endedBySilence = this.silenceMs >= input.silenceLimitMs;
+    if (endedBySilence || this.speechSamples >= MAX_UTTERANCE_SAMPLES) {
+      // Only a pause leaves dead air at the end; a 90 s cut is mid-speech.
+      const utterance = this.flush({ trimTrailingSilence: endedBySilence });
       return {
         level,
         speechStarted: false,
@@ -233,12 +277,18 @@ export class VoiceActivityDetector {
     };
   }
 
-  flush(): CapturedVoiceUtterance | null {
+  flush(options?: { readonly trimTrailingSilence?: boolean }): CapturedVoiceUtterance | null {
     if (!this.inSpeech && this.speechChunks.length === 0) return null;
-    const chunks = this.speechChunks;
-    const samples = this.speechSamples;
+    let chunks = this.speechChunks;
+    let samples = this.speechSamples;
+    if (options?.trimTrailingSilence === true && this.trailingSilentChunks > 0) {
+      const trimmed = trimTrailingSilence(chunks, samples, this.trailingSilentChunks);
+      chunks = trimmed.chunks;
+      samples = trimmed.samples;
+    }
     this.inSpeech = false;
     this.silenceMs = 0;
+    this.trailingSilentChunks = 0;
     this.speechChunks = [];
     this.speechSamples = 0;
     this.bargeInFrames = 0;
@@ -250,6 +300,33 @@ export class VoiceActivityDetector {
       durationMs: Math.round((pcm16k.length / SAMPLE_RATE) * 1000),
     };
   }
+}
+
+/**
+ * Drops the dead air the silence hang-time leaves at the end of a clip, keeping about 250 ms of
+ * it and never cutting the clip below the shortest one Voice Mode sends.
+ */
+function trimTrailingSilence(
+  chunks: ReadonlyArray<Float32Array>,
+  samples: number,
+  quietChunks: number,
+): { readonly chunks: Float32Array[]; readonly samples: number } {
+  const quietStart = Math.max(0, chunks.length - quietChunks);
+  let end = quietStart;
+  let keptQuiet = 0;
+  while (end < chunks.length && keptQuiet < TRAILING_SILENCE_KEEP_SAMPLES) {
+    keptQuiet += chunks[end]!.length;
+    end++;
+  }
+  let total = samples;
+  for (let index = chunks.length - 1; index >= end; index--) {
+    total -= chunks[index]!.length;
+  }
+  while (total < MIN_UTTERANCE_SAMPLES && end < chunks.length) {
+    total += chunks[end]!.length;
+    end++;
+  }
+  return { chunks: chunks.slice(0, end), samples: total };
 }
 
 export interface VoiceMicCaptureConfig {

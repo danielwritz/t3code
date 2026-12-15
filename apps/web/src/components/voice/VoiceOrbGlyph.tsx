@@ -276,7 +276,12 @@ function OrbBadge({ badge }: { readonly badge: NonNullable<VoiceOrbBadge> }) {
   return (
     <span
       aria-hidden
-      className="absolute right-1.5 bottom-0 inline-flex size-4 items-center justify-center rounded-full bg-popover text-muted-foreground ring-1 ring-border max-sm:right-1"
+      className={cn(
+        "absolute right-1.5 bottom-0 inline-flex size-4.5 items-center justify-center rounded-full max-sm:right-1",
+        badge === "mic-off"
+          ? "bg-destructive text-destructive-foreground ring-2 ring-background"
+          : "bg-popover text-muted-foreground ring-1 ring-border",
+      )}
     >
       <Icon className="size-2.5" />
     </span>

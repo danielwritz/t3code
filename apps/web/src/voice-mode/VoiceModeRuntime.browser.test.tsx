@@ -2,10 +2,13 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { act, render } from "../../test/render";
+import { act, fakeTimers, render } from "../../test/render";
+import { DIRECT_AUDIO_CONCISE_PROMPT } from "./voiceMessageFormat";
 import type { VoiceMicCaptureConfig } from "./voiceMicCapture";
 import { VoiceModeRuntime, type VoiceRuntimeDrivers } from "./VoiceModeRuntime";
 import { useVoiceModeStore } from "./voiceModeStore";
+import { lookupVoiceTranscript, useVoiceTranscriptStore } from "./voiceTranscriptStore";
+import { dispatchVoiceUtterance } from "./voiceTurnDispatch";
 
 const envId = "env-local" as EnvironmentId;
 const refA = scopeThreadRef(envId, "thread-a" as ThreadId);
@@ -61,6 +64,8 @@ function createTestHarness() {
       }) as never,
     getShell: () => null,
     readProviders: () => undefined,
+    // These cases send each clip at once; the stitching cases below turn the hold on.
+    stitchGraceMs: 0,
     readConnection: () => null,
     readTranscriptionDestination: () => ({}),
     playChime: () => {},
@@ -618,5 +623,344 @@ describe("VoiceModeRuntime regressions", () => {
     expect(harness.stopWhispersSpy).toHaveBeenCalledWith(keyA);
     await show(thinking("think-5", 22, "This one is not whispered. Nor", true));
     expect(harness.enqueueSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+/** A live speech stream that records what it was fed and whether it was cancelled. */
+function makeFakeLiveStream() {
+  const fed: number[] = [];
+  let cancelled = 0;
+  let onPartial:
+    | ((text: { readonly committed: string; readonly tentative: string }) => void)
+    | null = null;
+  const handle = {
+    feed: (pcm: Float32Array) => fed.push(pcm.length),
+    finish: async () => ({ text: "streamed words", routeLabel: "Live Local STT" }),
+    cancel: () => {
+      cancelled++;
+    },
+    closed: Promise.resolve(),
+  };
+  return {
+    handle,
+    fed,
+    cancelCount: () => cancelled,
+    partial: (committed: string) => onPartial?.({ committed, tentative: "" }),
+    bind: (callback: typeof onPartial) => {
+      onPartial = callback;
+    },
+  };
+}
+
+function stitchHarness(options: { readonly graceMs?: number } = {}) {
+  const harness = createTestHarness();
+  const streams: Array<ReturnType<typeof makeFakeLiveStream>> = [];
+  const dispatched: Array<{
+    readonly samples: number;
+    readonly firstSample: number;
+    readonly thread: string;
+    readonly liveStream: unknown;
+  }> = [];
+  harness.dispatchSpy.mockImplementation(
+    async (
+      utterance: { readonly pcm16k: Float32Array },
+      context: { readonly threadRef: { readonly threadId: string }; readonly liveStream?: unknown },
+    ) => {
+      dispatched.push({
+        samples: utterance.pcm16k.length,
+        firstSample: Math.round(utterance.pcm16k[0] ?? 0),
+        thread: context.threadRef.threadId,
+        liveStream: context.liveStream ?? null,
+      });
+      return { route: "local-stt", transcript: "sent", routeLabel: "Local STT" };
+    },
+  );
+  const drivers: Partial<VoiceRuntimeDrivers> = {
+    ...harness.drivers,
+    stitchGraceMs: options.graceMs ?? 850,
+    readConnection: () => ({ httpBaseUrl: "http://127.0.0.1:3773" }) as never,
+    prewarmSpeech: () => {},
+    createLiveSpeechStream: (input) => {
+      const stream = makeFakeLiveStream();
+      stream.bind(input.onPartial);
+      streams.push(stream);
+      return stream.handle;
+    },
+  };
+  return Object.assign(harness, {
+    drivers,
+    streams,
+    dispatched,
+    mic: () => harness.getMicConfig()!,
+  });
+}
+
+const advance = (ms: number) =>
+  act(async () => {
+    vi.advanceTimersByTime(ms);
+  });
+
+describe("Voice clip stitching", () => {
+  it("joins a pause and a resume into one clip on one live stream, sent once after the hold", async () => {
+    using harness = stitchHarness();
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using _screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+    using _timers = fakeTimers();
+
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.streams[0]!.partial("so I was thinking");
+      harness.mic().onUtterance(makeUtterance(1));
+    });
+    expect(harness.dispatched).toEqual([]);
+    expect(useVoiceModeStore.getState().stitchPending).toBe(true);
+    await advance(500);
+    expect(harness.dispatched).toEqual([]);
+
+    // Talking again before the hold ends continues the same clip and keeps the words on screen.
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+    });
+    expect(harness.streams).toHaveLength(1);
+    expect(harness.streams[0]!.fed).toEqual([1_600, 2_880, 1_600]);
+    expect(useVoiceModeStore.getState().liveTranscript).toBe("so I was thinking");
+    await advance(5_000);
+    expect(harness.dispatched).toEqual([]);
+
+    await act(async () => {
+      harness.mic().onUtterance(makeUtterance(2));
+    });
+    await advance(849);
+    expect(harness.dispatched).toEqual([]);
+    await advance(1);
+    expect(harness.dispatched).toEqual([
+      {
+        samples: 1_600 + 2_880 + 1_600,
+        firstSample: 1,
+        thread: "thread-a",
+        liveStream: harness.streams[0]!.handle,
+      },
+    ]);
+    expect(harness.streams[0]!.cancelCount()).toBe(0);
+    expect(useVoiceModeStore.getState().stitchPending).toBe(false);
+  });
+
+  it("keeps a held clip through a noise blip and sends it when the hold ends", async () => {
+    using harness = stitchHarness();
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using _screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+    using _timers = fakeTimers();
+
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.mic().onUtterance(makeUtterance(1));
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.mic().onSpeechCancel?.();
+    });
+    expect(harness.streams[0]!.cancelCount()).toBe(0);
+    expect(useVoiceModeStore.getState().stitchPending).toBe(true);
+    await advance(850);
+    expect(harness.dispatched).toEqual([
+      {
+        samples: 1_600,
+        firstSample: 1,
+        thread: "thread-a",
+        liveStream: harness.streams[0]!.handle,
+      },
+    ]);
+  });
+
+  it("sends a held clip at once on Mic Mute, and to its own thread when the mic moves", async () => {
+    using harness = stitchHarness();
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    useVoiceModeStore
+      .getState()
+      .joinThread({ threadRef: refB, title: "Thread B", focusMic: false });
+    await using _screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+    using _timers = fakeTimers();
+
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.mic().onUtterance(makeUtterance(1));
+    });
+    await act(async () => {
+      useVoiceModeStore.getState().setMicMuted(true);
+    });
+    expect(harness.dispatched.map((entry) => [entry.firstSample, entry.thread])).toEqual([
+      [1, "thread-a"],
+    ]);
+
+    await act(async () => {
+      useVoiceModeStore.getState().setMicMuted(false);
+    });
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.mic().onUtterance(makeUtterance(2));
+    });
+    await act(async () => {
+      useVoiceModeStore.getState().setMicTarget(scopedThreadKey(refB));
+    });
+    expect(harness.dispatched.map((entry) => [entry.firstSample, entry.thread])).toEqual([
+      [1, "thread-a"],
+      [2, "thread-a"],
+    ]);
+    expect(useVoiceModeStore.getState().stitchPending).toBe(false);
+  });
+
+  it("drops a held clip when its thread is left", async () => {
+    using harness = stitchHarness();
+    useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Thread B" });
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using _screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+    using _timers = fakeTimers();
+
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.mic().onUtterance(makeUtterance(1));
+    });
+    await act(async () => {
+      useVoiceModeStore.getState().leaveThread(keyA);
+    });
+    expect(harness.streams[0]!.cancelCount()).toBe(1);
+    await advance(5_000);
+    expect(harness.dispatched).toEqual([]);
+    expect(useVoiceModeStore.getState().stitchPending).toBe(false);
+  });
+
+  it("sends at once in push-to-talk or with Stitch pauses off", async () => {
+    using harness = stitchHarness();
+    useVoiceModeStore.getState().updateSettings({ captureMode: "push-to-talk" });
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using _screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.mic().onUtterance(makeUtterance(1));
+    });
+    expect(harness.dispatched.map((entry) => entry.firstSample)).toEqual([1]);
+
+    await act(async () => {
+      useVoiceModeStore
+        .getState()
+        .updateSettings({ captureMode: "hands-free", stitchPauses: false });
+    });
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.mic().onUtterance(makeUtterance(2));
+    });
+    expect(harness.dispatched.map((entry) => entry.firstSample)).toEqual([1, 2]);
+    expect(useVoiceModeStore.getState().stitchPending).toBe(false);
+  });
+
+  it("joins clips for the same thread that queue up behind a turn still sending", async () => {
+    using harness = stitchHarness({ graceMs: 0 });
+    const releases: Array<() => void> = [];
+    harness.dispatchSpy.mockImplementation(
+      (
+        utterance: { readonly pcm16k: Float32Array },
+        context: {
+          readonly threadRef: { readonly threadId: string };
+          readonly liveStream?: unknown;
+        },
+      ) => {
+        harness.dispatched.push({
+          samples: utterance.pcm16k.length,
+          firstSample: Math.round(utterance.pcm16k[0] ?? 0),
+          thread: context.threadRef.threadId,
+          liveStream: context.liveStream ?? null,
+        });
+        return new Promise((resolve) =>
+          releases.push(() =>
+            resolve({ route: "local-stt", transcript: "sent", routeLabel: "Local STT" }),
+          ),
+        );
+      },
+    );
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using _screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+
+    await act(async () => {
+      for (const id of [1, 2, 3]) {
+        harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+        harness.mic().onUtterance(makeUtterance(id));
+      }
+    });
+    // #1 is sending; #2 and #3 wait as one joined clip, transcribed whole.
+    expect(harness.dispatched.map((entry) => entry.firstSample)).toEqual([1]);
+    expect(harness.streams[1]!.cancelCount()).toBe(1);
+    expect(harness.streams[2]!.cancelCount()).toBe(1);
+
+    await act(async () => {
+      releases[0]!();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(harness.dispatched.slice(1)).toEqual([
+      { samples: 1_600 + 2_880 + 1_600, firstSample: 2, thread: "thread-a", liveStream: null },
+    ]);
+  });
+
+  it("starts a Direct Provider Audio turn without waiting for its transcript, then fills it in", async () => {
+    using harness = stitchHarness({ graceMs: 0 });
+    useVoiceTranscriptStore.getState().resetForTests();
+    const events: string[] = [];
+    const transcript = Promise.withResolvers<string | null>();
+    let backgroundStream: unknown = null;
+    let sentText = "";
+    harness.dispatchSpy.mockImplementation((utterance, context) =>
+      dispatchVoiceUtterance(utterance, {
+        ...context,
+        modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" } as never,
+        providers: [{ instanceId: "antigravity", driver: "antigravity", models: [] }] as never,
+        drivers: {
+          newMessageId: () => "message-voice-1" as never,
+          uploadWav: async () => {
+            events.push("upload");
+            return {
+              type: "file",
+              id: "attachment-voice-1",
+              name: "voice-mxo377rn.wav",
+              mimeType: "audio/wav",
+              sizeBytes: 44 + 64_000,
+            } as never;
+          },
+          transcribeInBackground: (input) => {
+            events.push("transcribe");
+            backgroundStream = input.liveStream;
+            return transcript.promise;
+          },
+          startTurn: async (input) => {
+            events.push("startTurn");
+            sentText = input.input.message.text;
+          },
+        },
+      }),
+    );
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using _screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.mic().onUtterance(makeUtterance(1));
+    });
+    await vi.waitFor(() => expect(events).toContain("startTurn"));
+    expect(events).toEqual(["upload", "transcribe", "startTurn"]);
+    expect(sentText).toBe(DIRECT_AUDIO_CONCISE_PROMPT);
+    // The live stream opened while speaking feeds the transcript, never the turn.
+    expect(backgroundStream).toBe(harness.streams[0]!.handle);
+    const lookup = () =>
+      lookupVoiceTranscript(useVoiceTranscriptStore.getState(), {
+        attachmentName: "voice-mxo377rn.wav",
+      });
+    expect(lookup()?.status).toBe("pending");
+
+    await act(async () => {
+      transcript.resolve("Ship the build tonight");
+      await transcript.promise;
+    });
+    expect(
+      lookupVoiceTranscript(useVoiceTranscriptStore.getState(), { messageId: "message-voice-1" }),
+    ).toMatchObject({ status: "ready", text: "Ship the build tonight" });
+    useVoiceTranscriptStore.getState().resetForTests();
   });
 });

@@ -16,6 +16,7 @@ import {
   type ScopedThreadRef,
   type ServerProvider,
 } from "@t3tools/contracts";
+import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
 import { encodeSpeechPcm16 } from "@t3tools/shared/speech";
 
 import { msg } from "gt-react";
@@ -38,14 +39,36 @@ import {
   invalidateCachedSpeechStatus,
   type LiveSpeechStreamHandle,
 } from "./voiceLiveTranscriber";
+import {
+  CONCISE_VOICE_TEXT_HINT,
+  DIRECT_AUDIO_CONCISE_PROMPT,
+  DIRECT_AUDIO_PLAIN_PROMPT,
+} from "./voiceMessageFormat";
 import type { CapturedVoiceUtterance } from "./voiceMicCapture";
 import type { VoiceInputMode } from "./voiceModeStore";
+import { useVoiceTranscriptStore, type VoiceTranscriptKeys } from "./voiceTranscriptStore";
 
-const CONCISE_VOICE_TEXT_HINT =
-  "[Voice call: keep your reply concise, clear, and natural to hear spoken aloud.]";
-const DIRECT_AUDIO_CONCISE_PROMPT =
-  "Listen to the attached voice clip and reply concisely in clear spoken prose (avoid raw markdown tables or long code dumps unless asked).";
-const DIRECT_AUDIO_PLAIN_PROMPT = "Listen to the attached voice clip and respond.";
+interface StartTurnInput {
+  readonly environmentId: EnvironmentId;
+  readonly input: StartThreadTurnInput;
+}
+
+/** Writes what a Direct Provider Audio clip said, without ever holding up the turn itself. */
+export type VoiceBackgroundTranscriber = (input: {
+  readonly utterance: CapturedVoiceUtterance;
+  readonly environmentId: EnvironmentId;
+  readonly liveStream: LiveSpeechStreamHandle | null;
+  readonly cloudSpeechProvider?: CloudSpeechProvider;
+  readonly cloudSpeechModel?: string;
+  readonly signal: AbortSignal;
+}) => Promise<string | null>;
+
+export interface VoiceDispatchDrivers {
+  readonly uploadWav: typeof uploadVoiceWavAttachment;
+  readonly startTurn: (input: StartTurnInput, fallbackMessage: string) => Promise<void>;
+  readonly transcribeInBackground: VoiceBackgroundTranscriber;
+  readonly newMessageId: typeof newMessageId;
+}
 
 export interface VoiceDispatchContext {
   readonly threadRef: ScopedThreadRef;
@@ -61,6 +84,8 @@ export interface VoiceDispatchContext {
   readonly liveStream?: LiveSpeechStreamHandle | null;
   readonly onStatus?: (status: string) => void;
   readonly signal?: AbortSignal;
+  /** Tests swap the upload, the turn and the background transcriber here. */
+  readonly drivers?: Partial<VoiceDispatchDrivers>;
 }
 
 export interface VoiceDispatchResult {
@@ -101,7 +126,7 @@ function combineTimeoutSignal(
   };
 }
 
-async function transcribeViaT3(input: {
+export async function transcribeViaT3(input: {
   readonly environmentId: EnvironmentId;
   readonly pcm16k: Float32Array<ArrayBuffer>;
   readonly preferredCloud?: CloudSpeechProvider;
@@ -204,6 +229,89 @@ async function transcribeViaT3(input: {
   }
 }
 
+async function startTurnViaAtom(input: StartTurnInput, fallbackMessage: string): Promise<void> {
+  const result = await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, input, {
+    reportFailure: false,
+  });
+  if (result._tag === "Failure") {
+    const error = squashAtomCommandFailure(result);
+    throw error instanceof Error ? error : new Error(fallbackMessage);
+  }
+}
+
+/**
+ * Default background transcriber: the live stream fed during capture if it finishes with words,
+ * otherwise one batch request through T3's own speech-to-text.
+ */
+const transcribeVoiceClipInBackground: VoiceBackgroundTranscriber = async (input) => {
+  if (input.liveStream) {
+    const streamed = await input.liveStream.finish(input.signal).catch(() => null);
+    if (streamed?.text) return streamed.text;
+  }
+  if (input.signal.aborted) return null;
+  const batch = await transcribeViaT3({
+    environmentId: input.environmentId,
+    pcm16k: input.utterance.pcm16k,
+    ...(input.cloudSpeechProvider ? { preferredCloud: input.cloudSpeechProvider } : {}),
+    ...(input.cloudSpeechModel ? { preferredCloudModel: input.cloudSpeechModel } : {}),
+    signal: input.signal,
+  });
+  return batch.text;
+};
+
+const DEFAULT_DISPATCH_DRIVERS: VoiceDispatchDrivers = {
+  uploadWav: uploadVoiceWavAttachment,
+  startTurn: startTurnViaAtom,
+  transcribeInBackground: transcribeVoiceClipInBackground,
+  newMessageId,
+};
+
+/**
+ * Marks the clip "pending", then quietly fills in its words. Any failure only marks it
+ * "unavailable": the call itself never sees an error from here.
+ */
+function startBackgroundTranscript(input: {
+  readonly drivers: VoiceDispatchDrivers;
+  readonly keys: VoiceTranscriptKeys;
+  readonly utterance: CapturedVoiceUtterance;
+  readonly context: VoiceDispatchContext;
+}): AbortController {
+  const abort = new AbortController();
+  const transcripts = useVoiceTranscriptStore.getState();
+  transcripts.setPendingTranscript(input.keys);
+  let task: Promise<string | null>;
+  try {
+    task = input.drivers.transcribeInBackground({
+      utterance: input.utterance,
+      environmentId: input.context.threadRef.environmentId,
+      liveStream: input.context.liveStream ?? null,
+      ...(input.context.cloudSpeechProvider
+        ? { cloudSpeechProvider: input.context.cloudSpeechProvider }
+        : {}),
+      ...(input.context.cloudSpeechModel
+        ? { cloudSpeechModel: input.context.cloudSpeechModel }
+        : {}),
+      signal: abort.signal,
+    });
+  } catch {
+    task = Promise.resolve(null);
+  }
+  void task.then(
+    (text) => {
+      if (abort.signal.aborted || !text?.trim()) {
+        useVoiceTranscriptStore.getState().setUnavailableTranscript(input.keys);
+        return;
+      }
+      useVoiceTranscriptStore.getState().setReadyTranscript(input.keys, text);
+    },
+    () => useVoiceTranscriptStore.getState().setUnavailableTranscript(input.keys),
+  );
+  abort.signal.addEventListener("abort", () => input.context.liveStream?.cancel(), {
+    once: true,
+  });
+  return abort;
+}
+
 /**
  * Dispatches one captured voice utterance to `context.threadRef`.
  * Automatically picks Direct Provider Audio (Neon/Astra) when configured & supported, or
@@ -221,43 +329,63 @@ export async function dispatchVoiceUtterance(
   const useDirectAudio =
     capability.supported && (context.inputMode === "direct-audio" || context.inputMode === "auto");
 
+  const drivers: VoiceDispatchDrivers = context.drivers
+    ? { ...DEFAULT_DISPATCH_DRIVERS, ...context.drivers }
+    : DEFAULT_DISPATCH_DRIVERS;
   const dispatchMode = context.threadRunning ? "steer" : "queue";
   const runtimeMode = context.runtimeMode ?? DEFAULT_RUNTIME_MODE;
 
   if (useDirectAudio) {
-    context.liveStream?.cancel();
     context.onStatus?.(`Uploading audio to ${capability.providerLabel}…`);
+    const messageId = drivers.newMessageId();
     const wavBlob = encodePcmFloat32ToWavBlob(utterance.pcm16k, utterance.sampleRate);
-    const attachment = await uploadVoiceWavAttachment({
-      environmentId: context.threadRef.environmentId,
-      wavBlob,
-      ...(context.signal ? { signal: context.signal } : {}),
+    let attachment: Awaited<ReturnType<typeof uploadVoiceWavAttachment>>;
+    try {
+      attachment = await drivers.uploadWav({
+        environmentId: context.threadRef.environmentId,
+        wavBlob,
+        ...(context.signal ? { signal: context.signal } : {}),
+      });
+    } catch (error) {
+      context.liveStream?.cancel();
+      throw error;
+    }
+    const transcriptKeys: VoiceTranscriptKeys = {
+      messageId,
+      attachmentId: attachment.id,
+      attachmentName: attachment.name,
+    };
+    // The words come later and never hold up the clip: the turn starts right away.
+    const background = startBackgroundTranscript({
+      drivers,
+      keys: transcriptKeys,
+      utterance,
+      context,
     });
     const text = context.conciseVoiceHint ? DIRECT_AUDIO_CONCISE_PROMPT : DIRECT_AUDIO_PLAIN_PROMPT;
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      threadEnvironment.startTurn,
-      {
-        environmentId: context.threadRef.environmentId,
-        input: {
-          threadId: context.threadRef.threadId,
-          message: {
-            messageId: newMessageId(),
-            role: "user",
-            text,
-            attachments: [attachment],
+    try {
+      await drivers.startTurn(
+        {
+          environmentId: context.threadRef.environmentId,
+          input: {
+            threadId: context.threadRef.threadId,
+            message: {
+              messageId,
+              role: "user",
+              text,
+              attachments: [attachment],
+            },
+            ...(context.modelSelection ? { modelSelection: context.modelSelection } : {}),
+            runtimeMode,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            dispatchMode,
           },
-          ...(context.modelSelection ? { modelSelection: context.modelSelection } : {}),
-          runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
-          dispatchMode,
         },
-      },
-      { reportFailure: false },
-    );
-    if (result._tag === "Failure") {
-      const error = squashAtomCommandFailure(result);
-      throw error instanceof Error ? error : new Error("Could not send voice clip to thread.");
+        "Could not send voice clip to thread.",
+      );
+    } catch (error) {
+      background.abort();
+      throw error;
     }
     return {
       route: "direct-audio",
@@ -303,15 +431,13 @@ export async function dispatchVoiceUtterance(
     ? `${transcribed.text}\n\n${CONCISE_VOICE_TEXT_HINT}`
     : transcribed.text;
 
-  const result = await runAtomCommand(
-    appAtomRegistry,
-    threadEnvironment.startTurn,
+  await drivers.startTurn(
     {
       environmentId: context.threadRef.environmentId,
       input: {
         threadId: context.threadRef.threadId,
         message: {
-          messageId: newMessageId(),
+          messageId: drivers.newMessageId(),
           role: "user",
           text: outgoingText,
           attachments: [],
@@ -322,12 +448,8 @@ export async function dispatchVoiceUtterance(
         dispatchMode,
       },
     },
-    { reportFailure: false },
+    "Could not send voice message to thread.",
   );
-  if (result._tag === "Failure") {
-    const error = squashAtomCommandFailure(result);
-    throw error instanceof Error ? error : new Error("Could not send voice message to thread.");
-  }
 
   return {
     route: transcribed.route,
