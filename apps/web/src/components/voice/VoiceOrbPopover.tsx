@@ -72,7 +72,7 @@ export function VoiceOrbPopover(props: {
   );
 }
 
-export function OrbCardHeader(props: {
+function OrbCardHeader(props: {
   readonly title: ReactNode;
   readonly pinned: boolean;
   readonly onTogglePin: () => void;

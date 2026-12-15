@@ -1,5 +1,6 @@
 // Fork-only: inline Voice Mode settings popover (input route, VAD/PTT, TTS engine/model/voice,
-// per-thread voice assignment, ElevenLabs key setup, and live voice audition).
+// free local Kokoro voices, per-thread voice assignment, ElevenLabs key setup, and live voice
+// audition).
 import { getCloudSpeechKeys, getSpeechSynthesisModels } from "@t3tools/client-runtime/voice-input";
 import {
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
@@ -11,6 +12,7 @@ import { useGT } from "gt-react";
 import { KeyRoundIcon, PlayIcon, SlidersHorizontalIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { useClientSettings } from "../../hooks/useSettings";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { useEnvironment } from "../../state/environments";
 import { usePreparedConnection } from "../../state/session";
@@ -23,7 +25,8 @@ import {
   type VoiceTtsProvider,
   type VoiceVadSensitivity,
 } from "../../voice-mode/voiceModeStore";
-import { voiceNarrationQueue } from "../../voice-mode/voiceNarrationQueue";
+import { KOKORO_VOICES, probeLocalKokoroTts } from "../../voice-mode/localKokoroTts";
+import { prefersLocalKokoro, voiceNarrationQueue } from "../../voice-mode/voiceNarrationQueue";
 import { ReadAloudKeyDialog } from "../settings/ReadAloudKeyDialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -62,12 +65,23 @@ export function VoiceSettingsPopover(props: {
     readonly data: SpeechSynthesisCatalog;
   } | null>(null);
   const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [kokoroAvailable, setKokoroAvailable] = useState(false);
+  const readAloudProvider = useClientSettings((s) => s.readAloud.provider);
 
   const environment = useEnvironment(props.environmentId);
   const prepared = Option.getOrNull(usePreparedConnection(props.environmentId));
 
-  const effectiveCatalogProvider =
-    settings.ttsProvider === "elevenlabs" || settings.ttsProvider === "local"
+  // The same choice the narration queue makes, so the voices shown are the ones that will speak.
+  const kokoroActive = prefersLocalKokoro({
+    preferredProvider: settings.ttsProvider,
+    preferredModel: settings.ttsModel,
+    localKokoroAvailable: kokoroAvailable,
+    readAloudProvider,
+  });
+
+  const effectiveCatalogProvider = kokoroActive
+    ? null
+    : settings.ttsProvider === "elevenlabs" || settings.ttsProvider === "local"
       ? settings.ttsProvider
       : settings.ttsProvider === "auto" && elevenLabsConfigured
         ? "elevenlabs"
@@ -88,6 +102,19 @@ export function VoiceSettingsPopover(props: {
     refresh();
     window.speechSynthesis.addEventListener("voiceschanged", refresh);
     return () => window.speechSynthesis.removeEventListener("voiceschanged", refresh);
+  }, [open]);
+
+  // Ask the local voice server whether free Kokoro is ready each time the popover opens.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes the local Kokoro voice server while the settings popover is open
+  useEffect(() => {
+    if (!open) return;
+    const abort = new AbortController();
+    void probeLocalKokoroTts({ signal: abort.signal }).then((status) => {
+      if (abort.signal.aborted) return;
+      setKokoroAvailable(status.available);
+      voiceNarrationQueue.setEnvironmentCapabilities({ localKokoroAvailable: status.available });
+    });
+    return () => abort.abort();
   }, [open]);
 
   // Check ElevenLabs key presence when popover opens.
@@ -146,12 +173,14 @@ export function VoiceSettingsPopover(props: {
     catalog.models.find((entry) => entry.id === activeModelId) ?? catalog.models[0];
 
   const availableVoices: ReadonlyArray<{ readonly id: string; readonly name: string }> =
-    settings.ttsProvider === "system" || !effectiveCatalogProvider
-      ? systemVoices.map((v) => ({ id: v.voiceURI, name: v.name }))
-      : (activeModelEntry?.voices ?? []).map((id) => ({
-          id,
-          name: activeModelEntry?.voiceNames?.[id] ?? id,
-        }));
+    kokoroActive
+      ? KOKORO_VOICES
+      : settings.ttsProvider === "system" || !effectiveCatalogProvider
+        ? systemVoices.map((v) => ({ id: v.voiceURI, name: v.name }))
+        : (activeModelEntry?.voices ?? []).map((id) => ({
+            id,
+            name: activeModelEntry?.voiceNames?.[id] ?? id,
+          }));
 
   const currentThreadVoice = props.activeThreadKey
     ? (settings.perThreadVoice[props.activeThreadKey]?.voiceId ?? "__default__")
@@ -358,7 +387,14 @@ export function VoiceSettingsPopover(props: {
             {/* Narration TTS engine */}
             <div className="grid gap-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-foreground">{gt`Narration voice`}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="font-medium text-foreground">{gt`Narration voice`}</span>
+                  {kokoroActive ? (
+                    <Badge variant="success" size="sm" data-voice-kokoro-badge>
+                      {gt`Local Kokoro (free)`}
+                    </Badge>
+                  ) : null}
+                </span>
                 {environment ? (
                   <Button
                     type="button"

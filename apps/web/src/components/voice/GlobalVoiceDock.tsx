@@ -1,6 +1,6 @@
 // Fork-only: the floating Voice Orbs, mounted at the root `_chat` layout.
-// One draggable cluster above the composer (high enough that its subtitle clears it) holds the Call Desk orb and one orb per Thread Voice
-// session. A single-line subtitle under the orbs shows what is being said; hovering an orb raises
+// One draggable cluster above the composer (high enough that its subtitle clears it) holds one orb
+// per Thread Voice session. A single-line subtitle under the orbs shows what is being said; hovering an orb raises
 // its frosted card, and clicking a live orb mutes or unmutes the microphone.
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useGT } from "gt-react";
@@ -16,25 +16,14 @@ import {
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
 import { cn } from "~/lib/utils";
 import { useThreadShell } from "../../state/entities";
-import {
-  isCallLive,
-  setDrawerOpen,
-  toggleMicMuted as toggleCallDeskMicMuted,
-  useCallDeskStore,
-} from "../../voice-mode/callDeskClient";
 import { VoiceModeRuntime } from "../../voice-mode/VoiceModeRuntime";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
-import { CallDeskCard, useCallDeskStatusLabel } from "./CallDeskCard";
-import { CallDeskThreadOpener } from "./CallDeskPanels";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
 import { ORB_CARD_WIDTH, ThreadVoiceCard, VoiceOrbPopover } from "./VoiceOrbPopover";
 import {
-  CALL_DESK_ORB_KEY,
   ORB_NEUTRAL_TONE,
-  ORB_TALKING_LEVEL,
   assignThreadOrbAppearance,
-  callDeskOrbView,
   clampDragDelta,
   edgeClampedLeft,
   rollingTail,
@@ -44,7 +33,6 @@ import {
 
 const HOVER_OPEN_MS = 220;
 const HOVER_GRACE_MS = 220;
-const PAUSE_HOLD_MS = 1_100;
 const SUBTITLE_WIDTH = "min(28rem, calc(100vw - 2rem))";
 /** Room kept under the orb row for the subtitle when clamping a drag. */
 const SUBTITLE_ROOM_PX = 30;
@@ -55,7 +43,6 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
   return (
     <>
       <VoiceModeRuntime {...(props.hidden !== undefined ? { paused: props.hidden } : {})} />
-      <CallDeskThreadOpener />
       {props.hidden ? null : <VoiceOrbCluster />}
     </>
   );
@@ -84,14 +71,10 @@ function VoiceOrbCluster() {
   const sessionOrder = useVoiceModeStore((s) => s.sessionOrder);
   const micTargetKey = useVoiceModeStore((s) => s.micTargetKey);
   const perThreadVoice = useVoiceModeStore((s) => s.settings.perThreadVoice);
-  const callDeskPalette = useVoiceModeStore((s) => s.settings.callDeskOrbPalette);
-  const callDeskShape = useVoiceModeStore((s) => s.settings.callDeskOrbShape);
   const threadOrbPalette = useVoiceModeStore((s) => s.settings.threadOrbPalette);
   const threadOrbShape = useVoiceModeStore((s) => s.settings.threadOrbShape);
   const perThreadOrb = useVoiceModeStore((s) => s.settings.perThreadOrb);
   const joinThread = useVoiceModeStore((s) => s.joinThread);
-  const drawerOpen = useCallDeskStore((s) => s.drawerOpen);
-  const callPhase = useCallDeskStore((s) => s.callPhase);
 
   const [hoverKey, setHoverKey] = useState<string | null>(null);
   const [threadPin, setThreadPin] = useState<string | null>(null);
@@ -116,30 +99,19 @@ function VoiceOrbCluster() {
     };
   }, []);
 
-  const callDeskShown = drawerOpen || callPhase !== "idle";
-  const orbKeys = [...(callDeskShown ? [CALL_DESK_ORB_KEY] : []), ...sessionOrder];
-  if (orbKeys.length === 0) return null;
+  if (sessionOrder.length === 0) return null;
 
   const appearances = assignThreadOrbAppearance(
     sessionOrder.map((key) => ({ key, seed: perThreadVoice[key]?.voiceId ?? key })),
-    {
-      callDesk: { palette: callDeskPalette, shape: callDeskShape },
-      palette: threadOrbPalette,
-      shape: threadOrbShape,
-      overrides: perThreadOrb,
-    },
+    { palette: threadOrbPalette, shape: threadOrbShape, overrides: perThreadOrb },
   );
-  const pinnedKey = drawerOpen
-    ? CALL_DESK_ORB_KEY
-    : threadPin !== null && sessionOrder.includes(threadPin)
-      ? threadPin
-      : null;
-  const shownKey = hoverKey !== null && orbKeys.includes(hoverKey) ? hoverKey : pinnedKey;
+  const pinnedKey = threadPin !== null && sessionOrder.includes(threadPin) ? threadPin : null;
+  const shownKey = hoverKey !== null && sessionOrder.includes(hoverKey) ? hoverKey : pinnedKey;
   const canAddShownThread =
     shownThreadRef !== null && shownThreadKey !== null && !sessionOrder.includes(shownThreadKey);
 
   const defaultCardKey =
-    micTargetKey !== null && sessionOrder.includes(micTargetKey) ? micTargetKey : orbKeys[0]!;
+    micTargetKey !== null && sessionOrder.includes(micTargetKey) ? micTargetKey : sessionOrder[0]!;
 
   const hoverIn = (key: string) => {
     clearTimeout(hoverTimer.current);
@@ -153,39 +125,17 @@ function VoiceOrbCluster() {
     clearTimeout(hoverTimer.current);
     hoverTimer.current = setTimeout(() => setHoverKey(null), HOVER_GRACE_MS);
   };
-  const pin = (key: string) => {
-    if (key === CALL_DESK_ORB_KEY) {
-      setThreadPin(null);
-      setDrawerOpen(true);
-      return;
-    }
-    setThreadPin(key);
-    if (drawerOpen && callPhase !== "error") setDrawerOpen(false);
-  };
+  const pin = (key: string) => setThreadPin(key);
   const unpin = (key: string) => {
-    if (key === CALL_DESK_ORB_KEY) setDrawerOpen(false);
-    else if (threadPin === key) setThreadPin(null);
+    if (threadPin === key) setThreadPin(null);
   };
   const close = (key: string) => {
     clearTimeout(hoverTimer.current);
     setHoverKey(null);
     unpin(key);
   };
-  const toggleOrb = (key: string) => {
-    if (pinnedKey === key) close(key);
-    else pin(key);
-  };
   const handleOrbClick = (key: string) => {
     clearTimeout(hoverTimer.current);
-    if (key === CALL_DESK_ORB_KEY) {
-      if (isCallLive(callPhase)) {
-        toggleCallDeskMicMuted();
-        if (pinnedKey !== CALL_DESK_ORB_KEY) setHoverKey(null);
-        return;
-      }
-      toggleOrb(CALL_DESK_ORB_KEY);
-      return;
-    }
     useVoiceModeStore.getState().toggleMicMuted();
     if (pinnedKey !== key) setHoverKey(null);
   };
@@ -252,7 +202,7 @@ function VoiceOrbCluster() {
         <VoiceOrbPopover
           key={shownKey}
           orbKey={shownKey}
-          label={shownKey === CALL_DESK_ORB_KEY ? gt`Call Desk` : gt`Voice card`}
+          label={gt`Voice card`}
           placement={placement}
           left={edgeClampedLeft(ORB_CARD_WIDTH, offset.x)}
           maxHeightPx={cardMaxPx}
@@ -262,22 +212,12 @@ function VoiceOrbCluster() {
             if (pinnedKey !== shownKey) pin(shownKey);
           }}
         >
-          {shownKey === CALL_DESK_ORB_KEY ? (
-            <CallDeskCard
-              pinned={pinnedKey === CALL_DESK_ORB_KEY}
-              onTogglePin={() =>
-                pinnedKey === CALL_DESK_ORB_KEY ? unpin(CALL_DESK_ORB_KEY) : pin(CALL_DESK_ORB_KEY)
-              }
-              onClose={() => close(CALL_DESK_ORB_KEY)}
-            />
-          ) : (
-            <ThreadVoiceCard
-              threadKey={shownKey}
-              pinned={pinnedKey === shownKey}
-              onTogglePin={() => (pinnedKey === shownKey ? unpin(shownKey) : pin(shownKey))}
-              onClose={() => close(shownKey)}
-            />
-          )}
+          <ThreadVoiceCard
+            threadKey={shownKey}
+            pinned={pinnedKey === shownKey}
+            onTogglePin={() => (pinnedKey === shownKey ? unpin(shownKey) : pin(shownKey))}
+            onClose={() => close(shownKey)}
+          />
         </VoiceOrbPopover>
       ) : null}
 
@@ -298,22 +238,12 @@ function VoiceOrbCluster() {
 
         {/* Generous gaps so the mouth tails that reach past each shape never crowd the next orb. */}
         <div data-voice-orbs-row className="flex items-center gap-7 max-sm:gap-4">
-          {callDeskShown ? (
-            <CallDeskOrb
-              crowded={orbKeys.length > 1}
-              expanded={shownKey === CALL_DESK_ORB_KEY}
-              pinned={pinnedKey === CALL_DESK_ORB_KEY}
-              onHoverIn={() => hoverIn(CALL_DESK_ORB_KEY)}
-              onHoverOut={hoverOut}
-              onClick={() => handleOrbClick(CALL_DESK_ORB_KEY)}
-            />
-          ) : null}
           {sessionOrder.map((key) => (
             <ThreadOrb
               key={key}
               threadKey={key}
-              appearance={appearances[key] ?? { palette: "cyan", shape: "squircle" }}
-              crowded={orbKeys.length > 1}
+              appearance={appearances[key] ?? { palette: "amber", shape: "hexagon" }}
+              crowded={sessionOrder.length > 1}
               expanded={shownKey === key}
               pinned={pinnedKey === key}
               onHoverIn={() => hoverIn(key)}
@@ -398,7 +328,6 @@ function OrbButton(
     <button
       type="button"
       data-voice-orb-button={props.orbKey}
-      data-call-desk={props.orbKey === CALL_DESK_ORB_KEY ? "orb" : undefined}
       data-orb-pinned={props.pinned ? "true" : "false"}
       data-orb-mic-muted={props.micMuted ? "true" : undefined}
       aria-label={props.label}
@@ -415,68 +344,6 @@ function OrbButton(
     >
       {props.children}
     </button>
-  );
-}
-
-/** True while `value` is true and for `holdMs` after it last was. */
-function useHeldTrue(value: boolean, holdMs: number): boolean {
-  const [held, setHeld] = useState(false);
-  const [previous, setPrevious] = useState(value);
-  if (previous !== value) {
-    setPrevious(value);
-    if (!value) setHeld(true);
-  }
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- timer that ends the pause hold after the user stops talking
-  useEffect(() => {
-    if (!held || value) return;
-    const timer = setTimeout(() => setHeld(false), holdMs);
-    return () => clearTimeout(timer);
-  }, [held, value, holdMs]);
-  return value || held;
-}
-
-function CallDeskOrb(props: OrbButtonProps) {
-  const gt = useGT();
-  const phase = useCallDeskStore((s) => s.callPhase);
-  const micMuted = useCallDeskStore((s) => s.micMuted);
-  const speakerMuted = useCallDeskStore((s) => s.speakerMuted);
-  const micLevel = useCallDeskStore((s) => s.micLevel);
-  const speakerLevel = useCallDeskStore((s) => s.speakerLevel);
-  const micTone = useCallDeskStore((s) => s.micTone);
-  const speakerTone = useCallDeskStore((s) => s.speakerTone);
-  const offline = useCallDeskStore((s) => s.serverStatus === "offline");
-  const hasError = useCallDeskStore((s) => s.error !== null);
-  const palette = useVoiceModeStore((s) => s.settings.callDeskOrbPalette);
-  const shape = useVoiceModeStore((s) => s.settings.callDeskOrbShape);
-  const status = useCallDeskStatusLabel();
-  const talking = phase === "listening" && !micMuted && micLevel >= ORB_TALKING_LEVEL;
-  const talkedRecently = useHeldTrue(talking, PAUSE_HOLD_MS);
-  const view = callDeskOrbView({
-    phase,
-    micMuted,
-    speakerMuted,
-    micLevel,
-    talkedRecently,
-    offline,
-    hasError,
-  });
-  return (
-    <OrbButton
-      {...props}
-      orbKey={CALL_DESK_ORB_KEY}
-      micMuted={isCallLive(phase) ? micMuted : undefined}
-      label={gt`Call Desk: ${{ status }}`}
-    >
-      <VoiceOrbGlyph
-        palette={palette}
-        shape={shape}
-        state={view.state}
-        badge={view.badge}
-        level={phase === "speaking" ? speakerLevel : micLevel}
-        tone={phase === "speaking" ? speakerTone : micTone}
-        highlighted={props.crowded && isCallLive(phase) && !micMuted}
-      />
-    </OrbButton>
   );
 }
 
@@ -562,20 +429,11 @@ function useVoiceSubtitle(): {
       s.sessionOrder.map((key) => s.sessions[key]?.lastError).find((error) => Boolean(error)) ??
       null,
   );
-  const deskPhase = useCallDeskStore((s) => s.callPhase);
-  const deskError = useCallDeskStore((s) => s.error);
-  const deskLast = useCallDeskStore((s) => s.transcript.at(-1) ?? null);
-  const deskLastAgent = useCallDeskStore(
-    (s) => s.transcript.findLast((line) => line.kind === "agent")?.text ?? null,
-  );
 
   // A real spoken reply wins over a whisper of the agent's thinking.
   const threadCaption = speakingThreadKey !== null && speakingCaption ? speakingCaption : null;
   if (threadCaption && speakingKind !== "whisper") {
     return { kind: "speaking", text: rollingTail(threadCaption) };
-  }
-  if (deskPhase === "speaking" && deskLastAgent) {
-    return { kind: "speaking", text: rollingTail(deskLastAgent) };
   }
   if (threadCaption) return { kind: "whisper", text: rollingTail(threadCaption) };
   const liveWords = Boolean(liveTranscript.trim() || liveTranscriptTentative.trim());
@@ -592,16 +450,10 @@ function useVoiceSubtitle(): {
   }
   // A pause mid-thought: the clip waits a moment in case the user keeps talking.
   if (hasSessions && stitchPending) return { kind: "status", text: gt`Holding pause…` };
-  if (deskPhase === "connecting") return { kind: "status", text: gt`Connecting…` };
-  if (deskPhase === "thinking") {
-    const toolBusy =
-      deskLast?.kind === "tool" && deskLast.text.endsWith("…") ? deskLast.text : null;
-    return { kind: "status", text: toolBusy ?? gt`Working on it…` };
-  }
   if (hasSessions && micPhase === "processing") return { kind: "status", text: gt`Sending…` };
   if (threadWorking === "sending") return { kind: "status", text: gt`Sending…` };
   if (threadWorking === "thinking") return { kind: "status", text: gt`Working on it…` };
-  const error = (hasSessions ? micError : null) || threadError || deskError;
+  const error = (hasSessions ? micError : null) || threadError;
   if (error) return { kind: "error", text: rollingTail(error, 90) };
   return null;
 }

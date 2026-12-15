@@ -4,8 +4,6 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { create } from "zustand";
 
 import {
-  DEFAULT_CALL_DESK_ORB_PALETTE,
-  DEFAULT_CALL_DESK_ORB_SHAPE,
   isVoiceOrbPalette,
   isVoiceOrbShape,
   sanitizePerThreadOrb,
@@ -66,8 +64,6 @@ export interface VoiceModeSettings {
   readonly speakerChimes: boolean;
   readonly whisperThinking: boolean;
   readonly perThreadVoice: Readonly<Record<string, VoiceThreadVoiceAssignment>>;
-  readonly callDeskOrbPalette: VoiceOrbPalette;
-  readonly callDeskOrbShape: VoiceOrbShape;
   /** Colour every Thread Voice orb wears; "auto" gives each its own. */
   readonly threadOrbPalette: "auto" | VoiceOrbPalette;
   /** Shape every Thread Voice orb wears; "auto" gives each its own. */
@@ -212,8 +208,6 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   speakerChimes: true,
   whisperThinking: true,
   perThreadVoice: {},
-  callDeskOrbPalette: DEFAULT_CALL_DESK_ORB_PALETTE,
-  callDeskOrbShape: DEFAULT_CALL_DESK_ORB_SHAPE,
   threadOrbPalette: "auto",
   threadOrbShape: "auto",
   perThreadOrb: {},
@@ -237,6 +231,7 @@ function clampSilenceMs(value: unknown): number {
   return Math.max(MIN_SILENCE_MS, Math.min(MAX_SILENCE_MS, Math.round(num)));
 }
 
+/** Builds settings from known keys only, so retired ones (the Call Desk orb's look) just drop. */
 function sanitizeSettings(raw: unknown): VoiceModeSettings {
   if (!raw || typeof raw !== "object") return DEFAULT_VOICE_MODE_SETTINGS;
   const obj = raw as Record<string, unknown>;
@@ -319,12 +314,6 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
         ? obj.whisperThinking
         : DEFAULT_VOICE_MODE_SETTINGS.whisperThinking,
     perThreadVoice,
-    callDeskOrbPalette: isVoiceOrbPalette(obj.callDeskOrbPalette)
-      ? obj.callDeskOrbPalette
-      : DEFAULT_VOICE_MODE_SETTINGS.callDeskOrbPalette,
-    callDeskOrbShape: isVoiceOrbShape(obj.callDeskOrbShape)
-      ? obj.callDeskOrbShape
-      : DEFAULT_VOICE_MODE_SETTINGS.callDeskOrbShape,
     threadOrbPalette:
       obj.threadOrbPalette === "auto" || isVoiceOrbPalette(obj.threadOrbPalette)
         ? obj.threadOrbPalette

@@ -1,5 +1,5 @@
-// Fork-only: Settings → Voice → "Voice orbs": pick the Call Desk orb's shape and colour, and the
-// default look of Thread Voice orbs, with a live animated preview. Saved on this device.
+// Fork-only: Settings → Voice → "Voice orbs": pick the default look of Thread Voice orbs, with a
+// live animated preview. Saved on this device.
 import { useGT } from "gt-react";
 import { useState } from "react";
 
@@ -10,12 +10,7 @@ import { Switch } from "../ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
 import { OrbPalettePicker, OrbShapePicker } from "./VoiceOrbPickers";
-import {
-  DEFAULT_CALL_DESK_ORB_PALETTE,
-  DEFAULT_CALL_DESK_ORB_SHAPE,
-  assignThreadOrbAppearance,
-  type VoiceOrbState,
-} from "./voiceOrbModel";
+import { assignThreadOrbAppearance, type VoiceOrbState } from "./voiceOrbModel";
 
 type PreviewMode = "idle" | "listening" | "speaking";
 
@@ -31,10 +26,11 @@ const PREVIEW_LEVEL: Readonly<Record<PreviewMode, number>> = {
   speaking: 0.6,
 };
 
-/** Two sample threads, so the preview shows how "auto" orbs stand apart from the Call Desk. */
+/** Three sample threads, so the preview shows how "auto" orbs stand apart from each other. */
 const PREVIEW_THREADS = [
   { key: "preview-thread-1", seed: "preview-thread-1" },
   { key: "preview-thread-2", seed: "preview-thread-2" },
+  { key: "preview-thread-3", seed: "preview-thread-3" },
 ] as const;
 
 export function VoiceOrbAppearanceSettings() {
@@ -43,15 +39,11 @@ export function VoiceOrbAppearanceSettings() {
   const updateSettings = useVoiceModeStore((s) => s.updateSettings);
   const [mode, setMode] = useState<PreviewMode>("speaking");
 
-  const callDesk = { palette: settings.callDeskOrbPalette, shape: settings.callDeskOrbShape };
   const threads = assignThreadOrbAppearance(PREVIEW_THREADS, {
-    callDesk,
     palette: settings.threadOrbPalette,
     shape: settings.threadOrbShape,
   });
   const customized =
-    settings.callDeskOrbPalette !== DEFAULT_CALL_DESK_ORB_PALETTE ||
-    settings.callDeskOrbShape !== DEFAULT_CALL_DESK_ORB_SHAPE ||
     settings.threadOrbPalette !== "auto" ||
     settings.threadOrbShape !== "auto" ||
     Object.keys(settings.perThreadOrb).length > 0;
@@ -65,7 +57,7 @@ export function VoiceOrbAppearanceSettings() {
     <SettingsSection
       id="voice-orbs-section"
       title={gt`Voice orbs`}
-      description={gt`The floating orbs for Call Desk and Thread Voice. Saved on this device.`}
+      description={gt`The floating orbs for Thread Voice. Saved on this device.`}
       headerAction={
         customized ? (
           <Button
@@ -75,8 +67,6 @@ export function VoiceOrbAppearanceSettings() {
             data-voice-orb-settings-reset
             onClick={() =>
               updateSettings({
-                callDeskOrbPalette: DEFAULT_CALL_DESK_ORB_PALETTE,
-                callDeskOrbShape: DEFAULT_CALL_DESK_ORB_SHAPE,
                 threadOrbPalette: "auto",
                 threadOrbShape: "auto",
                 perThreadOrb: {},
@@ -91,7 +81,7 @@ export function VoiceOrbAppearanceSettings() {
       <SettingsSearchTarget id="voice-orbs">
         <SettingsRow
           title={gt({ context: "noun, a live sample of the orbs" })`Preview`}
-          description={gt`Call Desk first, then two sample thread orbs.`}
+          description={gt`Three sample thread orbs. The first wears the amber hexagon on Auto.`}
           control={
             <ToggleGroup
               aria-label={gt`Preview state`}
@@ -115,18 +105,6 @@ export function VoiceOrbAppearanceSettings() {
             data-voice-orb-preview
             className="flex flex-wrap items-center justify-center gap-7 py-3 max-sm:gap-4"
           >
-            <span
-              className="flex flex-col items-center gap-1"
-              data-voice-orb-preview-item="call-desk"
-            >
-              <VoiceOrbGlyph
-                palette={callDesk.palette}
-                shape={callDesk.shape}
-                state={PREVIEW_STATE[mode]}
-                level={PREVIEW_LEVEL[mode]}
-              />
-              <span className="text-2xs text-muted-foreground">{gt`Call Desk`}</span>
-            </span>
             {PREVIEW_THREADS.map(({ key }, index) => {
               const look = threads[key];
               if (!look) return null;
@@ -136,7 +114,12 @@ export function VoiceOrbAppearanceSettings() {
                   className="flex flex-col items-center gap-1"
                   data-voice-orb-preview-item={key}
                 >
-                  <VoiceOrbGlyph palette={look.palette} shape={look.shape} state="idle" />
+                  <VoiceOrbGlyph
+                    palette={look.palette}
+                    shape={look.shape}
+                    state={index === 0 ? PREVIEW_STATE[mode] : "idle"}
+                    level={index === 0 ? PREVIEW_LEVEL[mode] : 0}
+                  />
                   <span className="text-2xs text-muted-foreground">
                     {gt`Thread ${{ number: index + 1 }}`}
                   </span>
@@ -146,42 +129,12 @@ export function VoiceOrbAppearanceSettings() {
           </div>
         </SettingsRow>
         <SettingsRow
-          title={gt`Call Desk shape`}
-          description={gt`The silhouette of the Call Desk orb.`}
-        >
-          <div className="pb-2">
-            <OrbShapePicker
-              label={gt`Call Desk shape`}
-              value={settings.callDeskOrbShape}
-              palette={settings.callDeskOrbPalette}
-              onChange={(value) => {
-                if (value !== "auto") updateSettings({ callDeskOrbShape: value });
-              }}
-            />
-          </div>
-        </SettingsRow>
-        <SettingsRow
-          title={gt`Call Desk colour`}
-          description={gt`Thread orbs on "Auto" skip this colour so the Call Desk stands apart.`}
-        >
-          <div className="pb-2">
-            <OrbPalettePicker
-              label={gt`Call Desk colour`}
-              value={settings.callDeskOrbPalette}
-              shape={settings.callDeskOrbShape}
-              onChange={(value) => {
-                if (value !== "auto") updateSettings({ callDeskOrbPalette: value });
-              }}
-            />
-          </div>
-        </SettingsRow>
-        <SettingsRow
-          title={gt`Thread voice shape`}
+          title={gt`Orb shape`}
           description={gt`"Auto" gives every thread its own shape. A thread's card can still pick its own.`}
         >
           <div className="pb-2">
             <OrbShapePicker
-              label={gt`Thread voice shape`}
+              label={gt`Orb shape`}
               value={settings.threadOrbShape}
               palette={settings.threadOrbPalette === "auto" ? null : settings.threadOrbPalette}
               allowAuto
@@ -190,12 +143,12 @@ export function VoiceOrbAppearanceSettings() {
           </div>
         </SettingsRow>
         <SettingsRow
-          title={gt`Thread voice colour`}
+          title={gt`Orb colour`}
           description={gt`"Auto" gives every thread its own colour.`}
         >
           <div className="pb-2">
             <OrbPalettePicker
-              label={gt`Thread voice colour`}
+              label={gt`Orb colour`}
               value={settings.threadOrbPalette}
               shape={settings.threadOrbShape === "auto" ? null : settings.threadOrbShape}
               allowAuto
