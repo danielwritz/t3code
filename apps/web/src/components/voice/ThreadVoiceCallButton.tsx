@@ -55,9 +55,7 @@ export const ThreadVoiceCallButton = memo(function ThreadVoiceCallButton(props: 
   const phase = session?.phase ?? null;
   const statusLabel = useThreadVoiceStatusLabel(key);
 
-  const tooltip = !active
-    ? gt`Start live voice mode on this thread`
-    : gt`Leave voice mode on this thread`;
+  const tooltip = !active ? gt`Start a call on this thread` : gt`End the call on this thread`;
 
   return (
     <span className="inline-flex shrink-0 items-center gap-1 max-sm:mr-3">
@@ -69,9 +67,7 @@ export const ThreadVoiceCallButton = memo(function ThreadVoiceCallButton(props: 
               active ? (isSpeaking ? "speaking" : muted ? "muted" : "active") : "idle"
             }
             aria-pressed={active}
-            aria-label={
-              active ? gt`Leave voice mode (${{ status: statusLabel }})` : gt`Start voice mode`
-            }
+            aria-label={active ? gt`End call (${{ status: statusLabel }})` : gt`Start a call`}
             onClick={() => toggleThread({ threadRef: props.threadRef, title: props.threadTitle })}
             className={cn(
               "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:h-6 [-webkit-app-region:no-drag]",

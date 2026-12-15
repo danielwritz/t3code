@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   capWhisperText,
   formatMarkdownForSpeech,
+  SPOKEN_WORD_BUDGET,
   StreamingSentenceExtractor,
   takeCompleteSpokenSentences,
   trimUnfinishedMarkdownTail,
@@ -202,5 +203,106 @@ describe("StreamingSentenceExtractor", () => {
     const unbroken = capWhisperText("word ".repeat(60));
     expect(unbroken.length).toBeLessThanOrEqual(141);
     expect(unbroken.endsWith("word.")).toBe(true);
+  });
+});
+
+/** A reply shaped like the one Daniel heard read aloud on a call (issue #19). */
+const DANIEL_TABLE_REPLY = [
+  "The goal thread finished its part, and it's live.",
+  "",
+  "| | Before (ElevenLabs) | Now (local voice) |",
+  "|---|---|---|",
+  "| **Cost per minute** | about **8 cents** | about **0.2 cents** |",
+  "| **Reply delay** | about **1.2 seconds** | **1.2 to 1.6 seconds** |",
+  "",
+  "Also live now:",
+  "",
+  "- **Voice hand-offs** come to this thread.",
+  '- **Settling a thread by saying "Yeah"** works now, with a safety net on the server.',
+  '- **Spoken acknowledgments:** it says "Let me check" or "On it" while it works, and "Still working on it" during long jobs.',
+  "",
+  "Still left: the voice call thread adds a **cost badge**, an **on/off switch for acknowledgments**, and the proper fix for settling by voice. Then you make **one real call** with the orbs. After that, the old Call Desk page retires.",
+  "",
+  "**Calls are now about 40 times cheaper, and only a little slower.**",
+].join("\n");
+
+function streamInSteps(extractor: StreamingSentenceExtractor, full: string, step = 7): string[] {
+  const spoken: string[] = [];
+  for (let end = step; end < full.length; end += step) {
+    spoken.push(...extractor.push(full.slice(0, end)));
+  }
+  spoken.push(...extractor.push(full));
+  spoken.push(...extractor.flush(full));
+  return spoken;
+}
+
+describe("spoken version of a long reply", () => {
+  it("reads Daniel's table reply without cells or marks, skips the middle, and ends on the answer", () => {
+    const spoken = streamInSteps(
+      new StreamingSentenceExtractor({ skipCodeBlocks: true }),
+      DANIEL_TABLE_REPLY,
+    );
+    expect(spoken).toEqual([
+      "The goal thread finished its part, and it's live.",
+      "Also live now: Voice hand-offs come to this thread.",
+      'Settling a thread by saying "Yeah" works now, with a safety net on the server.',
+      'Spoken acknowledgments: it says "Let me check" or "On it" while it works, and "Still working on it" during long jobs.',
+      "Still left: the voice call thread adds a cost badge, an on/off switch for acknowledgments, and the proper fix for settling by voice.",
+      "The rest is on screen.",
+      "Calls are now about 40 times cheaper, and only a little slower.",
+    ]);
+    const joined = spoken.join(" ");
+    for (const markup of ["|", "**", "8 cents", "ElevenLabs", "Reply delay", "Call Desk"]) {
+      expect(joined).not.toContain(markup);
+    }
+  });
+
+  it("reads a short reply whole, and a long one whole when the budget is off", () => {
+    const short = "Done. The build passed and the fix is live.";
+    expect(streamInSteps(new StreamingSentenceExtractor(), short)).toEqual([
+      "Done.",
+      "The build passed and the fix is live.",
+    ]);
+    const unbudgeted = streamInSteps(
+      new StreamingSentenceExtractor({ spokenWordBudget: null }),
+      DANIEL_TABLE_REPLY,
+    );
+    expect(unbudgeted).not.toContain("The rest is on screen.");
+    expect(unbudgeted.join(" ")).toContain("After that, the old Call Desk page retires.");
+  });
+
+  it("does not announce a skip when only the closing lines were left to read", () => {
+    const words = (count: number) => Array.from({ length: count }, () => "word").join(" ");
+    const reply = `${words(SPOKEN_WORD_BUDGET - 2)} end.\n\nThe answer is yes.`;
+    expect(streamInSteps(new StreamingSentenceExtractor(), reply)).toEqual([
+      `${words(SPOKEN_WORD_BUDGET - 2)} end.`,
+      "The answer is yes.",
+    ]);
+  });
+
+  it("reads only the last two sentences of a long final paragraph", () => {
+    const filler = Array.from(
+      { length: 8 },
+      (_, i) => `Point ${i + 1} covers one more small detail here.`,
+    );
+    const reply = `${filler.join(" ")}\n\nFirst close. Second close. The answer is to ship it.`;
+    const spoken = new StreamingSentenceExtractor().flush(reply);
+    expect(spoken.slice(-3)).toEqual([
+      "The rest is on screen.",
+      "Second close.",
+      "The answer is to ship it.",
+    ]);
+  });
+
+  it("speaks symbols as words or drops them", () => {
+    expect(formatMarkdownForSpeech("✅ Tests pass → ready to merge ⚠️")).toBe(
+      "Tests pass to ready to merge",
+    );
+    expect(formatMarkdownForSpeech("It takes ~45 seconds & costs ≈ 2 cents.")).toBe(
+      "It takes about 45 seconds and costs about 2 cents.",
+    );
+    expect(formatMarkdownForSpeech("- [x] Ship it\n- [ ] Tell Daniel\n1) Rest")).toBe(
+      "Ship it. Tell Daniel. Rest",
+    );
   });
 });

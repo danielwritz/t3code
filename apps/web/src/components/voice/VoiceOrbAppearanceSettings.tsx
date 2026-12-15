@@ -57,7 +57,7 @@ export function VoiceOrbAppearanceSettings() {
     <SettingsSection
       id="voice-orbs-section"
       title={gt`Voice orbs`}
-      description={gt`The floating orbs for Thread Voice. Saved on this device.`}
+      description={gt`Each call shows as a floating orb. Saved on this device.`}
       headerAction={
         customized ? (
           <Button

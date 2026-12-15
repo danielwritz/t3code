@@ -53,7 +53,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
       </div>,
     );
 
-    const headerButton = page.getByRole("button", { name: "Start voice mode" });
+    const headerButton = page.getByRole("button", { name: "Start a call" });
     await expect.element(headerButton).toBeInTheDocument();
     await expect.element(headerButton).toHaveAttribute("data-voice-call-button", "idle");
     // The retired Call Desk button is gone: the header holds only the Voice button.
@@ -66,7 +66,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
     // Join voice call.
     await headerButton.click();
 
-    const activeHeader = page.getByRole("button", { name: /Leave voice mode/i });
+    const activeHeader = page.getByRole("button", { name: /End call/i });
     await expect.element(activeHeader).toHaveAttribute("data-voice-call-button", "active");
     await expect.element(activeHeader).toHaveAttribute("aria-pressed", "true");
 
