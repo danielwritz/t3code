@@ -19,6 +19,7 @@ import {
   useVoiceModeStore,
   type VoiceCaptureMode,
   type VoiceInputMode,
+  type VoiceReplyStyle,
   type VoiceTtsProvider,
   type VoiceVadSensitivity,
 } from "../../voice-mode/voiceModeStore";
@@ -175,6 +176,11 @@ export function VoiceSettingsPopover(props: {
     local: gt`Local TTS (free)`,
     elevenlabs: gt`ElevenLabs`,
     system: gt`System voice`,
+  };
+  const replyStyleLabels: Record<VoiceReplyStyle, string> = {
+    brief: gt`Brief (1–3 sentences)`,
+    normal: gt`Normal (short paragraph)`,
+    off: gt`Off (full replies)`,
   };
   const silenceLabel =
     silencePresets.find((preset) => preset.ms === settings.silenceMs)?.label ??
@@ -514,11 +520,24 @@ export function VoiceSettingsPopover(props: {
                 checked={settings.bargeInEnabled}
                 onCheckedChange={(checked) => updateSettings({ bargeInEnabled: checked })}
               />
-              <ToggleRow
-                label={gt`Ask agents for concise spoken replies`}
-                checked={settings.conciseVoiceHint}
-                onCheckedChange={(checked) => updateSettings({ conciseVoiceHint: checked })}
-              />
+              <div className="grid gap-1">
+                <span className="text-muted-foreground">{gt`Spoken reply length`}</span>
+                <Select
+                  value={settings.replyStyle}
+                  onValueChange={(value) => {
+                    if (value) updateSettings({ replyStyle: value as VoiceReplyStyle });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Spoken reply length`}>
+                    <SelectValue>{replyStyleLabels[settings.replyStyle]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="brief">{replyStyleLabels.brief}</SelectItem>
+                    <SelectItem value="normal">{replyStyleLabels.normal}</SelectItem>
+                    <SelectItem value="off">{replyStyleLabels.off}</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
               <ToggleRow
                 label={gt`Soft chimes on speaker switch`}
                 checked={settings.speakerChimes}

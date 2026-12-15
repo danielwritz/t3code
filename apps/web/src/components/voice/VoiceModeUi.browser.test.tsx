@@ -1132,5 +1132,18 @@ describe("Voice turns in the timeline", () => {
       .toBeVisible();
     await page.getByRole("switch", { name: /Stitch pauses/ }).click();
     expect(useVoiceModeStore.getState().settings.stitchPauses).toBe(false);
+
+    const replyLength = page.getByRole("combobox", { name: "Spoken reply length" });
+    await expect.element(replyLength).toHaveTextContent("Brief (1–3 sentences)");
+    await replyLength.click();
+    for (const label of [
+      "Brief (1–3 sentences)",
+      "Normal (short paragraph)",
+      "Off (full replies)",
+    ]) {
+      await expect.element(page.getByRole("option", { name: label })).toBeVisible();
+    }
+    await page.getByRole("option", { name: "Normal (short paragraph)" }).click();
+    expect(useVoiceModeStore.getState().settings.replyStyle).toBe("normal");
   });
 });

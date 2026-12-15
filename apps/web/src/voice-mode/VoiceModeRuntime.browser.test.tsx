@@ -3,7 +3,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, fakeTimers, render } from "../../test/render";
-import { DIRECT_AUDIO_CONCISE_PROMPT } from "./voiceMessageFormat";
+import { DIRECT_AUDIO_BRIEF_PROMPT } from "./voiceMessageFormat";
 import type { VoiceMicCaptureConfig } from "./voiceMicCapture";
 import { VoiceModeRuntime, type VoiceRuntimeDrivers } from "./VoiceModeRuntime";
 import { useVoiceModeStore } from "./voiceModeStore";
@@ -945,7 +945,7 @@ describe("Voice clip stitching", () => {
     });
     await vi.waitFor(() => expect(events).toContain("startTurn"));
     expect(events).toEqual(["upload", "transcribe", "startTurn"]);
-    expect(sentText).toBe(DIRECT_AUDIO_CONCISE_PROMPT);
+    expect(sentText).toBe(DIRECT_AUDIO_BRIEF_PROMPT);
     // The live stream opened while speaking feeds the transcript, never the turn.
     expect(backgroundStream).toBe(harness.streams[0]!.handle);
     const lookup = () =>
