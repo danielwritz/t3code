@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { createJournalWriter, privateVoiceDirectory } from "./voiceEvaluation.ts";
+import { createJournalWriter, prepareDirectory, privateVoiceDirectory } from "./voiceEvaluation.ts";
 
 const first = "11111111-1111-4111-8111-111111111111";
 const second = "22222222-2222-4222-8222-222222222222";
@@ -96,5 +96,38 @@ describe("private voice journal", () => {
     expect(await NodeFSP.readFile(slot(root, 0), "utf8")).toBe("unrelated");
     expect(await NodeFSP.readFile(slot(root, 1), "utf8")).toContain('"header":{}');
     expect(await NodeFSP.readFile(linked, "utf8")).toBe(original);
+  });
+});
+
+describe("private voice folder", () => {
+  it("creates the folder when the gate opens and keeps an existing one", async () => {
+    await using dir = await NodeFSP.mkdtempDisposable(
+      NodePath.join(NodeOS.tmpdir(), "t3-evaluation-"),
+    );
+    const root = NodePath.join(dir.path, "T3Code-PrivateVoice");
+    expect(await prepareDirectory(root, async () => true)).toBe(true);
+    expect((await NodeFSP.lstat(root)).isDirectory()).toBe(true);
+    await NodeFSP.writeFile(NodePath.join(root, "voice-v2-0.ndjson"), "kept");
+    expect(await prepareDirectory(root, async () => true)).toBe(true);
+    expect(await NodeFSP.readFile(NodePath.join(root, "voice-v2-0.ndjson"), "utf8")).toBe("kept");
+  });
+
+  it("never creates missing parents and refuses a file or link in its place", async () => {
+    await using dir = await NodeFSP.mkdtempDisposable(
+      NodePath.join(NodeOS.tmpdir(), "t3-evaluation-"),
+    );
+    const nested = NodePath.join(dir.path, "missing", "T3Code-PrivateVoice");
+    expect(await prepareDirectory(nested)).toBe(false);
+    await expect(NodeFSP.lstat(NodePath.join(dir.path, "missing"))).rejects.toThrow();
+
+    const file = NodePath.join(dir.path, "as-file");
+    await NodeFSP.writeFile(file, "");
+    expect(await prepareDirectory(file)).toBe(false);
+
+    const target = NodePath.join(dir.path, "elsewhere");
+    await NodeFSP.mkdir(target);
+    const link = NodePath.join(dir.path, "as-link");
+    await NodeFSP.symlink(target, link, "dir");
+    expect(await prepareDirectory(link)).toBe(false);
   });
 });

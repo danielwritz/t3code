@@ -37,12 +37,25 @@ const directory = Effect.fn("desktop.voiceEvaluation.directory")(function* () {
   return privateVoiceDirectory(env, enabled, local);
 });
 
-// The Windows deployment owner provisions this local directory with a user-only ACL.
 async function ready(root: string) {
   const info = await NodeFSP.lstat(root);
   if (!info.isDirectory() || NodePath.relative(root, await NodeFSP.realpath(root))) return false;
   const space = await NodeFSP.statfs(root);
   return space.bavail * space.bsize >= RESERVE + 512 * 1024;
+}
+
+/**
+ * Creates the recorder folder the first time the gate opens, so a configured machine needs no
+ * hand steps. Only the folder itself is made (never its parents), so it inherits the user-only
+ * permissions of the local profile folder. An existing file, link or junction there is refused.
+ */
+export async function prepareDirectory(root: string, checkSpace = ready) {
+  try {
+    await NodeFSP.mkdir(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+  }
+  return checkSpace(root).catch(() => false);
 }
 
 type Identity = {
@@ -227,7 +240,7 @@ export const voiceEvaluationEnabled = makeIpcMethod({
   result: Schema.Boolean,
   handler: Effect.fn("desktop.voiceEvaluation.enabled")(function* () {
     const root = yield* directory();
-    return !!root && (yield* Effect.promise(() => ready(root).catch(() => false)));
+    return !!root && (yield* Effect.promise(() => prepareDirectory(root)));
   }),
 });
 
