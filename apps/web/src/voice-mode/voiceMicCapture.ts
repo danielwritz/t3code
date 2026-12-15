@@ -7,6 +7,7 @@ import { chooseRecordingMicrophone } from "../speech/browserMicrophones";
 import workletUrl from "../speech/pcmWorklet.ts?worker&url";
 import { requestMicrophone } from "../speech/requestMicrophone";
 import type { VoiceCaptureMode, VoiceVadSensitivity } from "./voiceModeStore";
+import { zeroCrossingTone } from "./voiceTone";
 
 const SAMPLE_RATE = 16_000;
 /** Keep 400 ms of rolling pre-speech PCM so the first syllable is never clipped when VAD opens. */
@@ -259,6 +260,8 @@ export interface VoiceMicCaptureConfig {
   readonly isAgentSpeaking: () => boolean;
   readonly isBargeInEnabled: () => boolean;
   readonly onLevel: (level: number) => void;
+  /** Raw tone reading (0 deep … 1 bright) per chunk, or -1 when the chunk is too quiet. */
+  readonly onTone?: (reading: number) => void;
   readonly onSpeechStart: (bargeIn: boolean, initialChunks?: ReadonlyArray<Float32Array>) => void;
   readonly onSpeechChunk?: (chunk: Float32Array) => void;
   readonly onSpeechCancel?: () => void;
@@ -326,6 +329,7 @@ export class VoiceMicCapture {
           this.config.onLevel(data);
           return;
         }
+        this.config.onTone?.(zeroCrossingTone(data, SAMPLE_RATE));
         this.handlePcmChunk(data);
       };
 

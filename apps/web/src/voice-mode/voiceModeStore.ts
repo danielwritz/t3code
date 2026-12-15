@@ -3,6 +3,17 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { create } from "zustand";
 
+import {
+  DEFAULT_CALL_DESK_ORB_PALETTE,
+  DEFAULT_CALL_DESK_ORB_SHAPE,
+  isVoiceOrbPalette,
+  isVoiceOrbShape,
+  sanitizePerThreadOrb,
+  type VoiceOrbAppearanceOverride,
+  type VoiceOrbPalette,
+  type VoiceOrbShape,
+} from "./voiceOrbAppearance";
+
 export type VoiceInputMode = "auto" | "direct-audio" | "stt";
 export type VoiceCaptureMode = "hands-free" | "push-to-talk";
 export type VoiceTtsProvider = "auto" | "local" | "elevenlabs" | "system";
@@ -49,6 +60,14 @@ export interface VoiceModeSettings {
   readonly speakerChimes: boolean;
   readonly whisperThinking: boolean;
   readonly perThreadVoice: Readonly<Record<string, VoiceThreadVoiceAssignment>>;
+  readonly callDeskOrbPalette: VoiceOrbPalette;
+  readonly callDeskOrbShape: VoiceOrbShape;
+  /** Colour every Thread Voice orb wears; "auto" gives each its own. */
+  readonly threadOrbPalette: "auto" | VoiceOrbPalette;
+  /** Shape every Thread Voice orb wears; "auto" gives each its own. */
+  readonly threadOrbShape: "auto" | VoiceOrbShape;
+  /** One thread's own colour or shape, over the thread default. */
+  readonly perThreadOrb: Readonly<Record<string, VoiceOrbAppearanceOverride>>;
 }
 
 export interface VoiceThreadSession {
@@ -74,6 +93,8 @@ export interface VoiceModeState {
   readonly pttActive: boolean;
   readonly micPhase: VoiceMicPhase;
   readonly micLevel: number;
+  /** 0 deep/warm … 1 bright/crisp: the tone of the user's voice, for the orb's bars. */
+  readonly micTone: number;
   readonly micError: string | null;
   readonly liveTranscript: string;
   readonly liveTranscriptTentative: string;
@@ -81,6 +102,8 @@ export interface VoiceModeState {
   readonly speakingKind: VoiceSpeakingKind | null;
   readonly speakingCaption: string | null;
   readonly speakingLevel: number;
+  /** 0 deep/warm … 1 bright/crisp: the tone of the narration playing now, for the orb's wave. */
+  readonly speakingTone: number;
   readonly queuedSpeechCount: number;
   readonly effectiveTtsLabel: string | null;
   readonly dockCollapsed: boolean;
@@ -102,6 +125,14 @@ export interface VoiceModeState {
   toggleThreadMuted: (threadKey: string) => void;
   setThreadMuted: (threadKey: string, muted: boolean) => void;
   setThreadVoice: (threadKey: string, assignment: VoiceThreadVoiceAssignment | null) => void;
+  /** Sets one thread's orb colour or shape; `null` (or an empty patch) goes back to the default. */
+  setThreadOrb: (
+    threadKey: string,
+    appearance: {
+      readonly palette?: VoiceOrbPalette | undefined;
+      readonly shape?: VoiceOrbShape | undefined;
+    } | null,
+  ) => void;
   updateSettings: (patch: Partial<VoiceModeSettings>) => void;
   patchSession: (
     threadKey: string,
@@ -116,7 +147,12 @@ export interface VoiceModeState {
     patch: Partial<
       Pick<
         VoiceModeState,
-        "micPhase" | "micLevel" | "micError" | "liveTranscript" | "liveTranscriptTentative"
+        | "micPhase"
+        | "micLevel"
+        | "micTone"
+        | "micError"
+        | "liveTranscript"
+        | "liveTranscriptTentative"
       >
     >,
   ) => void;
@@ -128,6 +164,7 @@ export interface VoiceModeState {
         | "speakingKind"
         | "speakingCaption"
         | "speakingLevel"
+        | "speakingTone"
         | "queuedSpeechCount"
         | "effectiveTtsLabel"
       >
@@ -152,13 +189,18 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   ttsVoice: "",
   ttsSpeed: 1.05,
   vadSensitivity: "normal",
-  silenceMs: 650,
+  silenceMs: 1_150,
   bargeInEnabled: true,
   proactiveAnnouncements: true,
   conciseVoiceHint: true,
   speakerChimes: true,
   whisperThinking: true,
   perThreadVoice: {},
+  callDeskOrbPalette: DEFAULT_CALL_DESK_ORB_PALETTE,
+  callDeskOrbShape: DEFAULT_CALL_DESK_ORB_SHAPE,
+  threadOrbPalette: "auto",
+  threadOrbShape: "auto",
+  perThreadOrb: {},
 };
 
 function clampSpeed(value: unknown): number {
@@ -166,8 +208,14 @@ function clampSpeed(value: unknown): number {
   return Math.max(0.7, Math.min(1.5, Math.round(num * 100) / 100));
 }
 
+/** The old default split mid-thought pauses into several clips; no preset picks it any more. */
+const LEGACY_DEFAULT_SILENCE_MS = 650;
+
 function clampSilenceMs(value: unknown): number {
-  const num = typeof value === "number" && Number.isFinite(value) ? value : 650;
+  const num =
+    typeof value === "number" && Number.isFinite(value) && value !== LEGACY_DEFAULT_SILENCE_MS
+      ? value
+      : DEFAULT_VOICE_MODE_SETTINGS.silenceMs;
   return Math.max(400, Math.min(2_500, Math.round(num)));
 }
 
@@ -241,6 +289,21 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
         ? obj.whisperThinking
         : DEFAULT_VOICE_MODE_SETTINGS.whisperThinking,
     perThreadVoice,
+    callDeskOrbPalette: isVoiceOrbPalette(obj.callDeskOrbPalette)
+      ? obj.callDeskOrbPalette
+      : DEFAULT_VOICE_MODE_SETTINGS.callDeskOrbPalette,
+    callDeskOrbShape: isVoiceOrbShape(obj.callDeskOrbShape)
+      ? obj.callDeskOrbShape
+      : DEFAULT_VOICE_MODE_SETTINGS.callDeskOrbShape,
+    threadOrbPalette:
+      obj.threadOrbPalette === "auto" || isVoiceOrbPalette(obj.threadOrbPalette)
+        ? obj.threadOrbPalette
+        : DEFAULT_VOICE_MODE_SETTINGS.threadOrbPalette,
+    threadOrbShape:
+      obj.threadOrbShape === "auto" || isVoiceOrbShape(obj.threadOrbShape)
+        ? obj.threadOrbShape
+        : DEFAULT_VOICE_MODE_SETTINGS.threadOrbShape,
+    perThreadOrb: sanitizePerThreadOrb(obj.perThreadOrb),
   };
 }
 
@@ -274,6 +337,7 @@ function createInitialRuntimeState() {
     pttActive: false,
     micPhase: "idle" as VoiceMicPhase,
     micLevel: 0,
+    micTone: 0.5,
     micError: null as string | null,
     liveTranscript: "",
     liveTranscriptTentative: "",
@@ -281,6 +345,7 @@ function createInitialRuntimeState() {
     speakingKind: null as VoiceSpeakingKind | null,
     speakingCaption: null as string | null,
     speakingLevel: 0,
+    speakingTone: 0.5,
     queuedSpeechCount: 0,
     effectiveTtsLabel: null as string | null,
     dockCollapsed: false,
@@ -480,6 +545,19 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
         ...state.settings,
         perThreadVoice: nextPerThread,
       };
+      saveSettings(nextSettings);
+      return { settings: nextSettings };
+    });
+  },
+
+  setThreadOrb: (threadKey, appearance) => {
+    set((state) => {
+      const nextPerThread = { ...state.settings.perThreadOrb };
+      const merged = appearance === null ? {} : { ...nextPerThread[threadKey], ...appearance };
+      const clean = sanitizePerThreadOrb({ [threadKey]: merged })[threadKey];
+      if (clean) nextPerThread[threadKey] = clean;
+      else delete nextPerThread[threadKey];
+      const nextSettings: VoiceModeSettings = { ...state.settings, perThreadOrb: nextPerThread };
       saveSettings(nextSettings);
       return { settings: nextSettings };
     });
