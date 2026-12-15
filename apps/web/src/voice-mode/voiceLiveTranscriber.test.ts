@@ -149,6 +149,35 @@ describe("createLiveSpeechStream", () => {
     expect(res?.text).toBe("second sentence");
   });
 
+  it("keeps the final transcript when a final-text observer throws", async () => {
+    const drivers: LiveSpeechStreamDrivers = {
+      getSpeechStatus: async () => streamingReadyStatus,
+      getStreamUrl: async () => "ws://127.0.0.1:3773/api/voice/stream",
+      getTranscriptionOptions: () => defaultOptions,
+      handoffSettleMs: 0,
+      openStream: () => ({
+        feed: () => {},
+        finish: async () => "kept sentence",
+        cancel: () => {},
+      }),
+    };
+    const seen: string[] = [];
+    const live = createLiveSpeechStream({
+      prepared: fakePrepared,
+      onPartial: () => {},
+      onFinal: (text) => {
+        seen.push(text);
+        throw new Error("observer failed");
+      },
+      drivers,
+    });
+    live.feed(makeChunk(1));
+    const result = await live.finish();
+    expect(seen).toEqual(["kept sentence"]);
+    expect(result?.text).toBe("kept sentence");
+    await live.closed;
+  });
+
   it("returns null on transport failure so callers fall back cleanly to batch PCM16", async () => {
     const drivers: LiveSpeechStreamDrivers = {
       getSpeechStatus: async () => streamingReadyStatus,

@@ -369,7 +369,11 @@ export function createLiveSpeechStream(input: {
           throw makeAbortError();
         }
         markClosed();
-        input.onFinal?.(rawText);
+        try {
+          input.onFinal?.(rawText);
+        } catch {
+          // An observer of the final text can never cost the caller their transcript.
+        }
         return {
           text: rawText.trim(),
           routeLabel,
