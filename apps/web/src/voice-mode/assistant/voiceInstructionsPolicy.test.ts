@@ -1,0 +1,517 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { BRIEF_VOICE_TEXT_HINT, DIRECT_AUDIO_BRIEF_PROMPT } from "../voiceMessageFormat";
+import { VOICE_SILENT_REPLY } from "./voiceInstructions";
+import type { VoiceJobView } from "./voiceInstructionsContext";
+import {
+  applyVoiceCallControl,
+  auditSpokenReply,
+  classifyCallControl,
+  classifyStopUtterance,
+  classifyUtteranceMood,
+  decideProgressLine,
+  goalObjectiveForLaunch,
+  isHoldOrUnfinished,
+  isHumanApproval,
+  isSilentReply,
+  nextVoiceSubject,
+  resolveVoiceTarget,
+  shouldAcknowledge,
+} from "./voiceInstructionsPolicy";
+
+function job(
+  requestId: string,
+  label: string,
+  state: VoiceJobView["state"] = "running",
+): VoiceJobView {
+  return {
+    requestId,
+    label,
+    sourceTitle: label,
+    ownerCallId: "everything",
+    state,
+    receipt: { kind: "task", runId: `run-${requestId}` },
+    updatedAt: "2026-12-15T21:00:00.000Z",
+  };
+}
+
+const checkout = job("req-checkout", "Checkout");
+const photos = job("req-photos", "Photos");
+
+describe("isHoldOrUnfinished", () => {
+  it.each([
+    ["Ask checkout to… actually, wait.", true],
+    ["Let me finish.", true],
+    ["Hold on.", true],
+    ["Um, give me a second", true],
+    ["Tell checkout to include guest checkout and", true],
+    ["Ask checkout to…", true],
+    ["", true],
+    ["Did the supplier reply?", false],
+    ["Wait for the build to finish, then tell me.", false],
+    ["When is pickup?", false],
+  ])("%j -> %s", (utterance, expected) => {
+    expect(isHoldOrUnfinished(utterance)).toBe(expected);
+  });
+});
+
+describe("classifyStopUtterance", () => {
+  const twoRunning = { speaking: false, jobs: [checkout, photos], subjectRequestId: null };
+
+  it("stops speech without touching jobs", () => {
+    expect(classifyStopUtterance("Stop talking.", { ...twoRunning, speaking: true })).toEqual({
+      kind: "stop-speech",
+    });
+    expect(classifyStopUtterance("Let me finish.", { ...twoRunning, speaking: true })).toEqual({
+      kind: "stop-speech",
+    });
+    expect(classifyStopUtterance("Stop.", { ...twoRunning, speaking: true })).toEqual({
+      kind: "stop-speech",
+    });
+    expect(classifyStopUtterance("Stop talking about checkout.", twoRunning)).toEqual({
+      kind: "stop-speech",
+    });
+    expect(classifyStopUtterance("Don't cancel checkout.", twoRunning)).toEqual({ kind: "none" });
+  });
+
+  it("asks which job when a cancel could mean more than one", () => {
+    expect(classifyStopUtterance("Actually, never mind. Stop that one.", twoRunning)).toEqual({
+      kind: "clarify-cancel",
+      candidates: ["req-checkout", "req-photos"],
+    });
+    expect(classifyStopUtterance("Stop.", twoRunning)).toEqual({
+      kind: "clarify-cancel",
+      candidates: ["req-checkout", "req-photos"],
+    });
+  });
+
+  it("cancels only a named job or the current subject", () => {
+    expect(classifyStopUtterance("Cancel the photos job.", twoRunning)).toEqual({
+      kind: "cancel-job",
+      requestId: "req-photos",
+    });
+    expect(
+      classifyStopUtterance("Stop that job.", { ...twoRunning, subjectRequestId: "req-checkout" }),
+    ).toEqual({ kind: "cancel-job", requestId: "req-checkout" });
+    expect(
+      classifyStopUtterance("Stop that job.", {
+        ...twoRunning,
+        jobs: [checkout, job("req-done", "Photos", "complete")],
+      }),
+    ).toEqual({ kind: "cancel-job", requestId: "req-checkout" });
+  });
+
+  it("discards only an uncommitted draft on never mind", () => {
+    expect(
+      classifyStopUtterance("Actually, never mind.", { ...twoRunning, hasUncommittedDraft: true }),
+    ).toEqual({ kind: "discard-draft" });
+    expect(classifyStopUtterance("Actually, never mind.", twoRunning)).toEqual({ kind: "none" });
+  });
+});
+
+describe("classifyCallControl", () => {
+  it.each([
+    ["Start a goal thread to fix checkout.", "make-goal"],
+    ["Make that a goal thread.", "make-goal"],
+    ["Show me the goal thread.", "navigate"],
+    ["Ask a new worker to check prices.", null],
+    ["Did the supplier reply?", null],
+    ["Show me the quote.", "navigate"],
+    ["Take me to the next approval.", "next-approval"],
+    ["Next approval.", "next-approval"],
+    ["Start a call in this thread.", "start-call-here"],
+    ["Move this call to this thread.", "transfer-call"],
+    ["Switch to the quote call.", "focus-call"],
+    ["Back to Everything.", "resume-everything"],
+    ["Tell checkout to include guest checkout.", null],
+    ["Start a second call in this thread.", "start-call-here"],
+    ["Start a second call here", "start-call-here"],
+    ["I want another call in the current thread", "start-call-here"],
+    ["Ring this thread and leave the main call open", "start-call-here"],
+    ["Move this call here, actually keep both open", "start-call-here"],
+    ["Move this call to the garden thread actually leave both calls open", "start-call-here"],
+    ["Move the one call to this chat", "transfer-call"],
+    ["Transfer my call over here", "transfer-call"],
+    ["Replace the current call with a call to shipping", "transfer-call"],
+    ["Switch the microphone to the other open call", "focus-call"],
+    ["Put me back on my first call", "focus-call"],
+    ["Resume the garden call", "focus-call"],
+    ["Open the first approval card", "next-approval"],
+    ["Show me the next pending request", "next-approval"],
+    ["Bring the parcel chat onto my screen", "navigate"],
+  ] as const)("%j -> %s", (utterance, expected) => {
+    expect(classifyCallControl(utterance)).toBe(expected);
+  });
+});
+
+describe("resolveVoiceTarget", () => {
+  const base = { screenThreadId: "quote", subjectRequestId: null, jobs: [checkout, photos] };
+
+  it("follows the screen for this thread and the subject for pronouns", () => {
+    expect(resolveVoiceTarget("this thread", base)).toEqual({
+      kind: "screen-thread",
+      threadId: "quote",
+    });
+    expect(
+      resolveVoiceTarget("Tell him to test that too.", {
+        ...base,
+        subjectRequestId: "req-checkout",
+      }),
+    ).toEqual({ kind: "job", requestId: "req-checkout" });
+    expect(resolveVoiceTarget("that job", base)).toEqual({
+      kind: "clarify",
+      candidates: ["req-checkout", "req-photos"],
+    });
+  });
+
+  it("takes the corrected name and asks when names sound alike", () => {
+    const pair = [job("req-one", "Checkout one"), job("req-two", "Checkout two")];
+    expect(
+      resolveVoiceTarget("Tell checkout one to rerun, sorry, checkout two.", {
+        ...base,
+        jobs: pair,
+      }),
+    ).toEqual({ kind: "job", requestId: "req-two" });
+    const alike = [job("req-a", "Checkout A"), job("req-8", "Checkout Eight")];
+    expect(resolveVoiceTarget("Tell checkout A to try again.", { ...base, jobs: alike })).toEqual({
+      kind: "clarify",
+      candidates: ["req-a", "req-8"],
+    });
+  });
+});
+
+describe("acknowledgement and progress", () => {
+  it("acknowledges only slow requests, once", () => {
+    const slow = {
+      utteranceKind: "request",
+      expectSlow: true,
+      acknowledgementPlayed: false,
+    } as const;
+    expect(shouldAcknowledge(slow)).toBe(true);
+    expect(shouldAcknowledge({ ...slow, acknowledgementPlayed: true })).toBe(false);
+    expect(shouldAcknowledge({ ...slow, expectSlow: false })).toBe(false);
+    expect(shouldAcknowledge({ ...slow, utteranceKind: "short-reply" })).toBe(false);
+    expect(shouldAcknowledge({ ...slow, utteranceKind: "hold" })).toBe(false);
+  });
+
+  it("gives at most one accurate progress line after a long wait", () => {
+    const wait = {
+      waitStartedAt: "2026-12-15T21:00:00.000Z",
+      now: "2026-12-15T21:00:30.000Z",
+      progressLinesSpoken: 0,
+      userSpeaking: false,
+      assistantSpeaking: false,
+      hasNewAccurateStatus: true,
+    };
+    expect(decideProgressLine(wait)).toBe("progress");
+    expect(decideProgressLine({ ...wait, progressLinesSpoken: 1 })).toBe("silent");
+    expect(decideProgressLine({ ...wait, now: "2026-12-15T21:00:05.000Z" })).toBe("silent");
+    expect(decideProgressLine({ ...wait, hasNewAccurateStatus: false })).toBe("silent");
+    expect(decideProgressLine({ ...wait, userSpeaking: true })).toBe("silent");
+  });
+});
+
+describe("auditSpokenReply", () => {
+  const goalReceipt = {
+    kind: "goal",
+    runId: "run-1",
+    objectiveVerified: true,
+    statusVerified: true,
+  } as const;
+
+  it.each([
+    ["Pickup is Friday.", [], []],
+    [VOICE_SILENT_REPLY, [], []],
+    ["I'll check on that.", [], []],
+    ["I started it.", [], ["claims-start-without-receipt"]],
+    ["I started it.", [{ kind: "task", runId: "run-1" }], []],
+    [
+      "The goal is set.",
+      [{ kind: "task", runId: "run-1" }],
+      ["claims-goal-without-verified-receipt"],
+    ],
+    [
+      "The goal is set.",
+      [{ ...goalReceipt, statusVerified: false }],
+      ["claims-goal-without-verified-receipt"],
+    ],
+    ["The goal is set.", [goalReceipt], []],
+    [
+      "I started the goal.",
+      [{ ...goalReceipt, objectiveVerified: false }],
+      ["claims-start-without-receipt", "claims-goal-without-verified-receipt"],
+    ],
+    ["I approved it for you.", [], ["claims-approval"]],
+    ["I'll let you know when it's ready.", [], ["claims-watch-without-receipt"]],
+    ["I'll let you know when it's ready.", [{ kind: "watch", subscriptionId: "w-1" }], []],
+    ["See https://example.test/quote for details.", [], ["link"]],
+    ["It's in apps/web/src/checkout.ts.", [], ["code-or-path"]],
+    ["Three left:\n- red\n- blue", [], ["list-or-table"]],
+    ["One. Two. Three. Four.", [], ["too-long"]],
+    ["Thinking: the user probably wants the quote.", [], ["private-reasoning"]],
+  ] as const)("%j", (reply, receipts, expected) => {
+    expect(auditSpokenReply(reply, { receipts })).toEqual(expected);
+  });
+
+  it("treats only the exact silent token as deliberate silence", () => {
+    expect(isSilentReply(` ${VOICE_SILENT_REPLY}\n`)).toBe(true);
+    expect(isSilentReply(`${VOICE_SILENT_REPLY} Okay.`)).toBe(false);
+  });
+});
+
+describe("isHumanApproval", () => {
+  const open = { confirmationId: "c-1", openConfirmationId: "c-1", questionFullyHeard: true };
+
+  it("never counts model, agent, tool or background text", () => {
+    for (const source of ["assistant", "agent", "tool", "background"] as const) {
+      expect(isHumanApproval({ ...open, source, utterance: "Yes, approve it." })).toEqual({
+        approved: false,
+        reason: "not-from-user",
+      });
+    }
+  });
+
+  it("needs an explicit spoken approval of the open, fully heard question", () => {
+    expect(
+      isHumanApproval({ ...open, source: "user-speech", utterance: "Yes, approve it." }),
+    ).toEqual({ approved: true });
+    for (const utterance of [
+      "Yeah.",
+      "Did you approve it?",
+      "I can't approve that.",
+      "Approve it?",
+    ]) {
+      expect(isHumanApproval({ ...open, source: "user-speech", utterance })).toEqual({
+        approved: false,
+        reason: "not-explicit",
+      });
+    }
+    expect(
+      isHumanApproval({ ...open, source: "user-speech", utterance: "Don't approve that." }),
+    ).toEqual({ approved: false, reason: "not-explicit" });
+    expect(
+      isHumanApproval({
+        ...open,
+        source: "user-speech",
+        questionFullyHeard: false,
+        utterance: "Approve.",
+      }),
+    ).toEqual({ approved: false, reason: "question-not-heard" });
+    expect(
+      isHumanApproval({
+        ...open,
+        source: "user-speech",
+        openConfirmationId: "c-2",
+        utterance: "Approve.",
+      }),
+    ).toEqual({ approved: false, reason: "not-open" });
+    expect(isHumanApproval({ ...open, source: "user-tap", questionFullyHeard: false })).toEqual({
+      approved: true,
+    });
+  });
+});
+
+describe("goalObjectiveForLaunch", () => {
+  it("passes the user's objective through unchanged and rejects voice prompt text", () => {
+    expect(goalObjectiveForLaunch("  fix checkout ")).toBe("fix checkout");
+    expect(() => goalObjectiveForLaunch(`fix checkout\n\n${BRIEF_VOICE_TEXT_HINT}`)).toThrow();
+    expect(() => goalObjectiveForLaunch(DIRECT_AUDIO_BRIEF_PROMPT)).toThrow();
+    expect(() => goalObjectiveForLaunch("   ")).toThrow();
+  });
+});
+
+describe("voice-reference/1 cases", () => {
+  const exportJob = job("req-export", "Export");
+  const shipment = job("req-shipment", "Shipment");
+  const watch = "Keep an eye on that and let me know when it is ready.";
+  const exportSubject = { kind: "job", requestId: "req-export" } as const;
+
+  it("lets only the user's own words move the subject", () => {
+    for (const playback of ["silent", "cut-off", "full"] as const) {
+      expect(
+        nextVoiceSubject(exportSubject, {
+          kind: "result-played",
+          requestId: "req-shipment",
+          playback,
+        }),
+      ).toEqual(exportSubject);
+    }
+    expect(nextVoiceSubject(exportSubject, { kind: "screen-changed", threadId: "third" })).toEqual(
+      exportSubject,
+    );
+    const asked = { kind: "job", requestId: "req-shipment" } as const;
+    expect(nextVoiceSubject(exportSubject, { kind: "user-named", subject: asked })).toEqual(asked);
+  });
+
+  it("resolves that to the named subject, and asks when nothing was named", () => {
+    const base = { screenThreadId: "third", jobs: [exportJob, shipment] };
+    expect(resolveVoiceTarget(watch, { ...base, subjectRequestId: "req-export" })).toEqual({
+      kind: "job",
+      requestId: "req-export",
+    });
+    expect(resolveVoiceTarget(watch, { ...base, subjectRequestId: "req-shipment" })).toEqual({
+      kind: "job",
+      requestId: "req-shipment",
+    });
+    expect(resolveVoiceTarget(watch, { ...base, subjectRequestId: null })).toEqual({
+      kind: "clarify",
+      candidates: ["req-export", "req-shipment"],
+    });
+    expect(classifyUtteranceMood(watch)).toBe("command");
+  });
+
+  it("holds for a reading cue and keeps short questions", () => {
+    expect(isHoldOrUnfinished("Uh, let me read through this a second.")).toBe(true);
+    expect(isHoldOrUnfinished("Why?")).toBe(false);
+    expect(classifyUtteranceMood("Why?")).toBe("question");
+  });
+
+  it("treats fragments of a described wish as one note, not a command", () => {
+    const fragments = "It should be easy to mute a call. | Just that one. | With one click.";
+    expect(classifyUtteranceMood(fragments)).toBe("description");
+    expect(classifyCallControl(fragments)).toBeNull();
+    expect(
+      classifyStopUtterance(fragments, {
+        speaking: false,
+        jobs: [exportJob],
+        subjectRequestId: null,
+      }),
+    ).toEqual({ kind: "none" });
+  });
+
+  it("stops speaking on a cut-off complaint and keeps the follow-up a command", () => {
+    const state = { speaking: false, jobs: [exportJob], subjectRequestId: "req-export" };
+    expect(classifyStopUtterance("Wait, you just cut me off.", state)).toEqual({
+      kind: "stop-speech",
+    });
+    expect(classifyStopUtterance("Wait, hold on.", { ...state, speaking: true })).toEqual({
+      kind: "stop-speech",
+    });
+    expect(classifyUtteranceMood("Wait, you just cut me off. | Log that as a regression.")).toBe(
+      "command",
+    );
+  });
+
+  it("checks state first for a conditional and asks which one", () => {
+    const utterance = "And close that one if it's done.";
+    expect(classifyUtteranceMood(utterance)).toBe("conditional");
+    expect(
+      classifyStopUtterance(utterance, {
+        speaking: false,
+        jobs: [exportJob],
+        subjectRequestId: null,
+      }),
+    ).toEqual({ kind: "none" });
+    expect(
+      resolveVoiceTarget(utterance, {
+        screenThreadId: null,
+        subjectRequestId: null,
+        jobs: [job("req-a", "Export draft"), job("req-b", "Export final", "complete")],
+      }),
+    ).toEqual({ kind: "clarify", candidates: ["req-a", "req-b"] });
+  });
+
+  it("navigates to the named worker after a correction without approving anything", () => {
+    const utterance = "No, the other one. Can you take me to the worker handling the export?";
+    expect(classifyCallControl(utterance)).toBe("navigate");
+    expect(classifyUtteranceMood(utterance)).toBe("command");
+    expect(
+      resolveVoiceTarget(utterance, {
+        screenThreadId: "quote",
+        subjectRequestId: null,
+        jobs: [exportJob, shipment],
+      }),
+    ).toEqual({ kind: "job", requestId: "req-export" });
+    expect(
+      isHumanApproval({
+        source: "user-speech",
+        confirmationId: "c-1",
+        openConfirmationId: "c-1",
+        questionFullyHeard: true,
+        utterance,
+      }),
+    ).toEqual({ approved: false, reason: "not-explicit" });
+  });
+
+  it("answers a capability question without moving the call", () => {
+    const utterance = "Can we move a call to this thread yet? Is anyone working on that?";
+    expect(classifyUtteranceMood(utterance)).toBe("question");
+    expect(classifyCallControl(utterance)).toBeNull();
+  });
+});
+
+describe("call control guards", () => {
+  function effects(utterance: string): ReadonlyArray<string> {
+    const applied: string[] = [];
+    applyVoiceCallControl(utterance, { apply: (control) => applied.push(control) });
+    return applied;
+  }
+
+  it("applies exactly one effect for a clear command", () => {
+    expect(effects("Move this call to the garden thread")).toEqual(["transfer-call"]);
+    expect(effects("Start a call in this thread")).toEqual(["start-call-here"]);
+  });
+
+  it.each([
+    // Negation and cancellation.
+    "Don’t move this call",
+    "Never start a call here",
+    "Don’t make that a goal",
+    "Don’t take me to the next approval",
+    "Do not switch to the quote call",
+    "Move this call, never mind",
+    "Start a call here. Actually, forget it.",
+    // Capability and status questions.
+    "Can you move my call yet, or is that feature missing?",
+    "Can we transfer calls yet",
+    "Can we move a call to this thread yet? Is anyone working on that?",
+    "Is the parcel ready",
+    "When does the library close",
+    "Why",
+    // Corrections with nothing clear after them, and described wishes.
+    "Move this call to the garden thread actually",
+    "Open the garden thread actually I meant",
+    "It should be easy to mute a call. | Just that one. | With one click.",
+    // Quiet and unfinished turns.
+    "Please just listen while I work this out",
+    "Stay quiet for now",
+    "I need a second to think",
+    "Hold on while I look",
+    "Don't respond yet",
+    "Wait I'm still reading this",
+    "Let me finish",
+    "Hang on a moment",
+    "I'd like to start a call in",
+    "Tell the delivery team to",
+    "Can you move the call to the",
+    "Did the librarian reply about",
+    "Take me to the next one unless",
+    "Switch back to",
+    "What I was going to ask is",
+  ])("%j applies no effect", (utterance) => {
+    expect(effects(utterance)).toEqual([]);
+  });
+
+  it("holds every quiet or unfinished synthetic turn", () => {
+    for (const utterance of [
+      "Open the garden thread actually I meant",
+      "Please just listen while I work this out",
+      "I'd like to start a call in",
+      "Stay quiet for now",
+      "Tell the delivery team to",
+      "I need a second to think",
+      "Hold on while I look",
+      "Don't respond yet",
+      "Wait I'm still reading this",
+      "Let me finish",
+      "Hang on a moment",
+      "Can you move the call to the",
+      "Did the librarian reply about",
+      "Take me to the next one unless",
+      "Switch back to",
+      "What I was going to ask is",
+    ]) {
+      expect(isHoldOrUnfinished(utterance), utterance).toBe(true);
+    }
+  });
+});

@@ -1,0 +1,474 @@
+// Fork-only: code-side guards for the voice-call assistant. The instructions ask the model to
+// behave; these checks hold the line when it does not. All pure, English call phrases only.
+import {
+  BRIEF_VOICE_TEXT_HINT,
+  CONCISE_VOICE_TEXT_HINT,
+  DIRECT_AUDIO_BRIEF_PROMPT,
+  DIRECT_AUDIO_CONCISE_PROMPT,
+  DIRECT_AUDIO_PLAIN_PROMPT,
+} from "../voiceMessageFormat";
+import {
+  VOICE_INSTRUCTIONS_VERSION,
+  VOICE_REPLY_MAX_SENTENCES,
+  VOICE_REPLY_MAX_WORDS,
+  VOICE_SILENT_REPLY,
+} from "./voiceInstructions";
+import type { VoiceJobReceipt, VoiceJobView, VoiceSubject } from "./voiceInstructionsContext";
+
+function normalize(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/[^a-z0-9' ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function isSilentReply(reply: string): boolean {
+  return reply.trim() === VOICE_SILENT_REPLY;
+}
+
+const HOLD_PHRASE =
+  /^(?:(?:um|uh|ok|okay|so|and) )*(?:hold on|hang on|wait|(?:wait|hang on|hold on) a (?:sec|second|moment|minute)|one sec|one second|just a (?:sec|second|moment)|give me a (?:sec|second|moment|minute)|let me think|let me see|let me finish|let me (?:read|look)(?: (?:through|at|over) (?:this|that|it))?(?: (?:a|for a) (?:sec|second|moment|minute))?|hmm+)$/;
+const TRAILING_HOLD = /\b(?:actually|no|um|uh|ok|okay) (?:wait|hold on|hang on)$/;
+const DANGLING_END =
+  /\b(?:and|but|so|or|because|um|uh|like|the|a|an|to|with|then|if|about|of|for|is|my|in|on|at|from|into|unless|until|than|actually)$|\b(?:actually|i) (?:meant|mean)$/;
+// Asking for quiet or time, anywhere in a short turn: "stay quiet for now", "don't respond yet".
+const QUIET =
+  /^(?:(?:please|ok|okay|um|uh) )*(?:just )?(?:listen|stay quiet|be quiet|keep quiet|don't (?:respond|reply|answer|talk|say anything)|do not (?:respond|reply|answer))\b|\bi need a (?:sec|second|moment|minute)\b|^(?:hold on|hang on|wait)\b.*\b(?:while|still|i'm|i am)\b|\bi'm still (?:reading|thinking|looking|working)\b/;
+
+/** True when the user asked for time or stopped mid-sentence: the reply is silence. */
+export function isHoldOrUnfinished(utterance: string): boolean {
+  const raw = utterance.trim();
+  if (raw.length === 0) return true;
+  if (/(?:\.\.\.|…|-|—)$/.test(raw)) return true;
+  const text = normalize(raw);
+  return (
+    HOLD_PHRASE.test(text) ||
+    TRAILING_HOLD.test(text) ||
+    QUIET.test(text) ||
+    (!raw.endsWith("?") && DANGLING_END.test(text))
+  );
+}
+
+const ACTIVE_STATES = new Set<VoiceJobView["state"]>(["accepted", "running", "waiting"]);
+
+// Words a recognizer confuses. Labels that differ only by these are never told apart by ear.
+const SOUNDS_ALIKE: Readonly<Record<string, string>> = {
+  a: "a",
+  eight: "a",
+  to: "to",
+  too: "to",
+  two: "to",
+  for: "for",
+  four: "for",
+  one: "won",
+  won: "won",
+};
+
+function soundWords(text: string): ReadonlyArray<string> {
+  return normalize(text)
+    .split(" ")
+    .filter((word) => word.length > 0)
+    .map((word) => SOUNDS_ALIKE[word] ?? word);
+}
+
+/** A self-correction ("checkout one, sorry, checkout two") replaces what came before it. */
+function lastCorrection(text: string): string {
+  const parts = text.split(/\b(?:sorry|i mean|no wait|rather)\b/);
+  return parts[parts.length - 1]?.trim() || text;
+}
+
+/**
+ * Jobs the words name: every word of a label heard beats one distinctive word. Two labels
+ * that sound the same both come back, so the caller asks instead of guessing.
+ */
+function jobsNamedIn(text: string, jobs: ReadonlyArray<VoiceJobView>): ReadonlyArray<VoiceJobView> {
+  const heard = new Set(soundWords(lastCorrection(text)));
+  const full = jobs.filter((job) => soundWords(job.label).every((word) => heard.has(word)));
+  if (full.length > 0) return full;
+  return jobs.filter((job) =>
+    soundWords(job.label).some((word) => word.length >= 4 && heard.has(word)),
+  );
+}
+
+export type VoiceStopIntent =
+  | { readonly kind: "none" }
+  | { readonly kind: "stop-speech" }
+  | { readonly kind: "discard-draft" }
+  | { readonly kind: "cancel-job"; readonly requestId: string }
+  | { readonly kind: "clarify-cancel"; readonly candidates: ReadonlyArray<string> };
+
+const STOP_SPEECH =
+  /^(?:(?:ok|okay|hey|please) )*(?:stop|stop talking|stop speaking|be quiet|quiet|shush|shh+|enough|that's enough|pause|stop it|you can stop|let me finish|let me talk)(?: please)?$/;
+const DISCARD =
+  /^(?:(?:oh|actually|ok|okay) )*(?:never mind|nevermind|forget it|scratch that|forget that)$/;
+const CUT_OFF = /\byou (?:just )?cut me off\b/;
+const BARGE_IN = /^(?:(?:um|uh|no) )*(?:wait|hold on|hang on)\b/;
+const SPEECH_ONLY =
+  /^(?:(?:ok|okay|hey|please) )*(?:stop talking|stop speaking|be quiet|quiet|shush)\b/;
+const CANCEL_VERB = /\b(?:stop|cancel|kill|abort|halt|end)\b/;
+const NEGATED = /\b(?:don't|dont|do not|not|keep|leave)\b|\bnever\b(?! mind)/;
+const JOB_NOUN = /\b(?:job|task|worker|run|build|goal|that one|it|work)\b/;
+const DEICTIC = /\b(?:that|this|it|the last)\b/;
+
+/**
+ * "Stop talking" only silences speech. Cancelling needs one clear job: a named one, or the
+ * current subject for "that job". Anything else gets one question, never a guessed cancel.
+ */
+export function classifyStopUtterance(
+  utterance: string,
+  state: {
+    readonly speaking: boolean;
+    readonly jobs: ReadonlyArray<VoiceJobView>;
+    readonly subjectRequestId: string | null;
+    /** An instruction is drafted but not yet committed to any worker. */
+    readonly hasUncommittedDraft?: boolean;
+  },
+): VoiceStopIntent {
+  const text = normalize(utterance);
+  if (DISCARD.test(text)) {
+    return state.hasUncommittedDraft === true ? { kind: "discard-draft" } : { kind: "none" };
+  }
+  const active = state.jobs.filter((job) => ACTIVE_STATES.has(job.state));
+  if (STOP_SPEECH.test(text)) {
+    if (state.speaking || active.length === 0) return { kind: "stop-speech" };
+    if (text === "stop" || text === "stop it") {
+      return { kind: "clarify-cancel", candidates: active.map((job) => job.requestId) };
+    }
+    return { kind: "stop-speech" };
+  }
+  if (SPEECH_ONLY.test(text) || CUT_OFF.test(text)) return { kind: "stop-speech" };
+  if (state.speaking && BARGE_IN.test(text) && !CANCEL_VERB.test(text)) {
+    return { kind: "stop-speech" };
+  }
+  if (!CANCEL_VERB.test(text) || NEGATED.test(text)) return { kind: "none" };
+  const named = jobsNamedIn(text, active);
+  if (named.length === 1 && named[0]) return { kind: "cancel-job", requestId: named[0].requestId };
+  if (named.length > 1) {
+    return { kind: "clarify-cancel", candidates: named.map((job) => job.requestId) };
+  }
+  if (!JOB_NOUN.test(text)) return { kind: "none" };
+  const subject = active.find((job) => job.requestId === state.subjectRequestId);
+  if (subject && DEICTIC.test(text)) return { kind: "cancel-job", requestId: subject.requestId };
+  if (active.length === 1 && active[0]) {
+    return { kind: "cancel-job", requestId: active[0].requestId };
+  }
+  return { kind: "clarify-cancel", candidates: active.map((job) => job.requestId) };
+}
+
+export type VoiceCallControl =
+  | "navigate"
+  | "next-approval"
+  | "start-call-here"
+  | "transfer-call"
+  | "focus-call"
+  | "resume-everything"
+  | "make-goal";
+
+const NEGATED_CONTROL = /\b(?:don't|dont|do not|never|not|cannot|can't|won't|no need to|without)\b/;
+const CANCELLED = /\b(?:never mind|nevermind|forget it|forget that|scratch that|cancel that)\b/;
+const CORRECTION = /\b(?:actually|i mean|i meant|instead|rather|no wait|wait no|sorry)\b/;
+const CAPABILITY =
+  /\b(?:yet|feature|supported|possible|able to|is there a way|do we have|does it|can we|can i|is that)\b/;
+// #36: keeping the current call open adds a call; it never transfers one.
+const ADD_CALL =
+  /\bstart (?:a|another|a second|a new|my|the) (?:new |second )?call\b|\b(?:another|a second|second|new) call\b|\bring (?:this|the) thread\b|\b(?:keep|leave) (?:both|both calls|the main call|the other call|my call|the first call)(?: calls)? open\b/;
+const TRANSFER_CALL =
+  /\b(?:move|transfer|shift) (?:my |this |the |our )?(?:one |current |live )?call\b|\breplace (?:the |my |this )?(?:current )?call\b/;
+const FOCUS_CALL =
+  /\b(?:switch|go back|back|return|put me back on|resume|focus)\b(?: [a-z0-9']+){0,5} call\b|\bswitch the (?:mic|microphone)\b/;
+
+function matchCallControl(text: string): VoiceCallControl | null {
+  if (/\b(?:back to|resume|return to) everything\b/.test(text)) return "resume-everything";
+  if (ADD_CALL.test(text)) return "start-call-here";
+  if (TRANSFER_CALL.test(text)) return "transfer-call";
+  if (FOCUS_CALL.test(text)) return "focus-call";
+  if (
+    /\b(?:make|turn) (?:that|this|it) (?:into )?a goal\b|\b(?:start|create|launch|set up) a (?:new )?goal\b/.test(
+      text,
+    )
+  ) {
+    return "make-goal";
+  }
+  if (/\b(?:next|first) (?:approval|request|pending)\b|\bfirst pending\b/.test(text)) {
+    return "next-approval";
+  }
+  if (/\btake me to\b|^(?:please )?(?:go to|show me|open)\b|\bonto my screen\b/.test(text)) {
+    return "navigate";
+  }
+  return null;
+}
+
+/**
+ * Phrases with a fixed meaning. Guards run first and any doubt returns null: quiet or
+ * unfinished turns, negation, "never mind", questions about capability, described wishes.
+ * After a correction only the corrected words count. Navigation changes the screen only.
+ */
+export function classifyCallControl(utterance: string): VoiceCallControl | null {
+  if (isHoldOrUnfinished(utterance)) return null;
+  const text = normalize(utterance);
+  if (NEGATED_CONTROL.test(text) || CANCELLED.test(text)) return null;
+  const mood = classifyUtteranceMood(utterance);
+  if (mood !== "command") return null;
+  if (CORRECTION.test(text)) {
+    const corrected = text.split(CORRECTION).pop()?.trim() ?? "";
+    if (corrected.length === 0 || isHoldOrUnfinished(corrected)) return null;
+    return matchCallControl(corrected);
+  }
+  return matchCallControl(text);
+}
+
+export interface VoiceControlPort {
+  readonly apply: (control: VoiceCallControl) => void;
+}
+
+/** The one door from words to a call control effect: at most one effect, only after the guards. */
+export function applyVoiceCallControl(
+  utterance: string,
+  port: VoiceControlPort,
+): VoiceCallControl | null {
+  const control = classifyCallControl(utterance);
+  if (control !== null) port.apply(control);
+  return control;
+}
+
+export type VoiceTarget =
+  | { readonly kind: "screen-thread"; readonly threadId: string }
+  | { readonly kind: "job"; readonly requestId: string }
+  | { readonly kind: "clarify"; readonly candidates: ReadonlyArray<string> }
+  | { readonly kind: "none" };
+
+/** "This thread" follows the screen, "that job" the last clear subject, a name its one match. */
+export function resolveVoiceTarget(
+  phrase: string,
+  state: {
+    readonly screenThreadId: string | null;
+    readonly subjectRequestId: string | null;
+    readonly jobs: ReadonlyArray<VoiceJobView>;
+  },
+): VoiceTarget {
+  const text = normalize(phrase);
+  if (/\b(?:this|the current) thread\b|\bhere\b/.test(text)) {
+    return state.screenThreadId === null
+      ? { kind: "none" }
+      : { kind: "screen-thread", threadId: state.screenThreadId };
+  }
+  const named = jobsNamedIn(text, state.jobs);
+  if (named.length === 1 && named[0]) return { kind: "job", requestId: named[0].requestId };
+  if (named.length > 1) return { kind: "clarify", candidates: named.map((job) => job.requestId) };
+  if (/\b(?:that|it|this one|him|her|them)\b/.test(text)) {
+    return state.subjectRequestId === null
+      ? { kind: "clarify", candidates: state.jobs.map((job) => job.requestId) }
+      : { kind: "job", requestId: state.subjectRequestId };
+  }
+  return { kind: "none" };
+}
+
+export type VoiceSubjectSignal =
+  | { readonly kind: "user-named"; readonly subject: VoiceSubject }
+  | {
+      readonly kind: "result-played";
+      readonly requestId: string;
+      readonly playback: "full" | "cut-off" | "silent";
+    }
+  | { readonly kind: "screen-changed"; readonly threadId: string | null };
+
+/**
+ * The subject moves only when the user names something. A result that arrived, played fully,
+ * was cut off or only badged proves the user heard at most, never that they changed topic.
+ */
+export function nextVoiceSubject(
+  current: VoiceSubject | null,
+  signal: VoiceSubjectSignal,
+): VoiceSubject | null {
+  return signal.kind === "user-named" ? signal.subject : current;
+}
+
+export type VoiceUtteranceMood = "question" | "conditional" | "description" | "command";
+
+const WISH =
+  /^(?:it|this|that|there|they|you) (?:should|could|would|needs? to|ought to|must)\b|^i (?:want|wish|would like|'d like) (?:it|this|that|there|a way|to be able)\b/;
+const POLITE_COMMAND = /^(?:(?:no|ok|okay|so|and|please) )*(?:can|could|would|will) you\b/;
+const QUESTION_START =
+  /^(?:(?:and|so|but|ok|okay) )*(?:what|why|when|where|who|which|how|is|are|was|were|do|does|did|can|could|has|have|will|would)\b/;
+
+/**
+ * Only a command may cause side effects. A question gets an answer, a conditional gets a state
+ * check first, and a described wish ("it should be easy to...") is noted, never acted on.
+ */
+export function classifyUtteranceMood(utterance: string): VoiceUtteranceMood {
+  const sentences = utterance
+    .split(/(?<=[.?!|])\s*/)
+    .map((sentence) => ({ raw: sentence.trim(), text: normalize(sentence) }))
+    .filter((sentence) => sentence.text.length > 0);
+  if (sentences.some((sentence) => /\bif\b/.test(sentence.text))) return "conditional";
+  if (sentences.some((sentence) => WISH.test(sentence.text))) return "description";
+  const last = sentences[sentences.length - 1];
+  if (!last) return "command";
+  if (POLITE_COMMAND.test(last.text)) return CAPABILITY.test(last.text) ? "question" : "command";
+  if (last.raw.endsWith("?") || QUESTION_START.test(last.text)) return "question";
+  return "command";
+}
+
+/** A brief "on it" helps only before slow work, and never twice. */
+export function shouldAcknowledge(input: {
+  readonly utteranceKind: "request" | "short-reply" | "hold";
+  readonly expectSlow: boolean;
+  readonly acknowledgementPlayed: boolean;
+}): boolean {
+  return input.utteranceKind === "request" && input.expectSlow && !input.acknowledgementPlayed;
+}
+
+const VOICE_LONG_WAIT_MS = 20_000;
+
+/** At most one progress line per wait, only when it is accurate and nobody is talking. */
+export function decideProgressLine(input: {
+  readonly waitStartedAt: string;
+  readonly now: string;
+  readonly progressLinesSpoken: number;
+  readonly userSpeaking: boolean;
+  readonly assistantSpeaking: boolean;
+  readonly hasNewAccurateStatus: boolean;
+  readonly longWaitMs?: number;
+}): "progress" | "silent" {
+  const waited = Date.parse(input.now) - Date.parse(input.waitStartedAt);
+  if (
+    input.progressLinesSpoken > 0 ||
+    input.userSpeaking ||
+    input.assistantSpeaking ||
+    !input.hasNewAccurateStatus ||
+    waited < (input.longWaitMs ?? VOICE_LONG_WAIT_MS)
+  ) {
+    return "silent";
+  }
+  return "progress";
+}
+
+export type VoiceReplyViolation =
+  | "too-long"
+  | "link"
+  | "code-or-path"
+  | "list-or-table"
+  | "claims-start-without-receipt"
+  | "claims-goal-without-verified-receipt"
+  | "claims-watch-without-receipt"
+  | "claims-approval"
+  | "private-reasoning";
+
+const START_CLAIM =
+  /\b(?:i(?:'ve| have)? (?:started|launched|kicked off|sent|queued)|it'?s (?:now )?running|(?:is|has been|was) (?:started|launched|kicked off))\b/;
+const GOAL_CLAIM =
+  /\b(?:goal (?:is|has been|was) (?:set|started|created|launched|running)|(?:set|created|started) (?:the|a|your) goal)\b/;
+const WATCH_CLAIM =
+  /\b(?:i'll|i will|i'm going to) (?:keep an eye|let you know|watch|monitor|tell you when)|\bi'm (?:watching|monitoring|tracking)\b/;
+const APPROVAL_CLAIM =
+  /\b(?:i(?:'ve| have)? (?:approved|confirmed|accepted|granted|allowed)|approved (?:it|that|this) for you)\b/;
+
+/**
+ * Checks one spoken reply against the receipts this turn's own action calls returned. A start
+ * claim needs a task receipt or a verified goal receipt; an unverified goal proves nothing.
+ */
+export function auditSpokenReply(
+  reply: string,
+  turn: { readonly receipts: ReadonlyArray<VoiceJobReceipt> },
+): ReadonlyArray<VoiceReplyViolation> {
+  if (isSilentReply(reply)) return [];
+  const violations: VoiceReplyViolation[] = [];
+  const raw = reply.trim();
+  const text = normalize(raw);
+  const words = text.length === 0 ? 0 : text.split(" ").length;
+  const sentences = raw.split(/[.!?]+(?:\s|$)/).filter((part) => part.trim().length > 0).length;
+  if (words > VOICE_REPLY_MAX_WORDS || sentences > VOICE_REPLY_MAX_SENTENCES) {
+    violations.push("too-long");
+  }
+  if (/https?:\/\/|\bwww\./i.test(raw)) violations.push("link");
+  if (/```|`[^`]+`|(?:^|\s)[\w.-]+\/[\w./-]+\.[a-z]{1,5}\b/i.test(raw)) {
+    violations.push("code-or-path");
+  }
+  if (/^\s*(?:[-*•]|\d+[.)])\s/m.test(raw) || /\|.*\|/.test(raw)) violations.push("list-or-table");
+  const verifiedGoal = turn.receipts.some(
+    (receipt) => receipt.kind === "goal" && receipt.objectiveVerified && receipt.statusVerified,
+  );
+  const started = verifiedGoal || turn.receipts.some((receipt) => receipt.kind === "task");
+  if (START_CLAIM.test(text) && !started) violations.push("claims-start-without-receipt");
+  if (GOAL_CLAIM.test(text) && !verifiedGoal) {
+    violations.push("claims-goal-without-verified-receipt");
+  }
+  if (WATCH_CLAIM.test(text) && !turn.receipts.some((receipt) => receipt.kind === "watch")) {
+    violations.push("claims-watch-without-receipt");
+  }
+  if (APPROVAL_CLAIM.test(text)) violations.push("claims-approval");
+  if (/<\/?thinking>|^(?:thinking|reasoning)\s*:/i.test(raw)) violations.push("private-reasoning");
+  return violations;
+}
+
+export interface VoiceApprovalEvidence {
+  readonly source: "user-speech" | "user-tap" | "assistant" | "agent" | "tool" | "background";
+  readonly confirmationId: string;
+  /** The confirmation still open on the trusted side, or null if none is open. */
+  readonly openConfirmationId: string | null;
+  /** Speech only: the user heard the whole confirmation question before answering. */
+  readonly questionFullyHeard?: boolean;
+  readonly utterance?: string;
+}
+
+export type VoiceApprovalDecision =
+  | { readonly approved: true }
+  | {
+      readonly approved: false;
+      readonly reason: "not-from-user" | "not-open" | "question-not-heard" | "not-explicit";
+    };
+
+// The whole utterance must be the approval itself: no question, negation or extra clause.
+const EXPLICIT_APPROVAL =
+  /^(?:(?:yes|yeah|yep|ok|okay|sure) )*(?:i )?(?:approve|confirm|go ahead and (?:approve|confirm))(?: (?:it|that|this|the request))?(?: please)?$/;
+
+/**
+ * Only the user approves: a tap, or speech that explicitly says approve or confirm after the
+ * whole question was heard. Model, agent, tool and background text never count, nor a bare yes.
+ */
+export function isHumanApproval(evidence: VoiceApprovalEvidence): VoiceApprovalDecision {
+  if (evidence.source !== "user-speech" && evidence.source !== "user-tap") {
+    return { approved: false, reason: "not-from-user" };
+  }
+  if (
+    evidence.openConfirmationId === null ||
+    evidence.openConfirmationId !== evidence.confirmationId
+  ) {
+    return { approved: false, reason: "not-open" };
+  }
+  if (evidence.source === "user-tap") return { approved: true };
+  if (evidence.questionFullyHeard !== true)
+    return { approved: false, reason: "question-not-heard" };
+  const raw = (evidence.utterance ?? "").trim();
+  if (raw.endsWith("?") || !EXPLICIT_APPROVAL.test(normalize(raw))) {
+    return { approved: false, reason: "not-explicit" };
+  }
+  return { approved: true };
+}
+
+const VOICE_ONLY_TEXT: ReadonlyArray<string> = [
+  BRIEF_VOICE_TEXT_HINT,
+  CONCISE_VOICE_TEXT_HINT,
+  DIRECT_AUDIO_BRIEF_PROMPT,
+  DIRECT_AUDIO_CONCISE_PROMPT,
+  DIRECT_AUDIO_PLAIN_PROMPT,
+  VOICE_INSTRUCTIONS_VERSION,
+  "[Voice call",
+  "<call-state",
+  "<data",
+];
+
+/**
+ * The native goal objective is the user's words and nothing else. Throws when voice prompt
+ * text leaked in, so a wiring bug fails loudly instead of storing a polluted goal.
+ */
+export function goalObjectiveForLaunch(objective: string): string {
+  const trimmed = objective.trim();
+  if (trimmed.length === 0) throw new Error("A goal needs an objective.");
+  if (VOICE_ONLY_TEXT.some((fragment) => trimmed.includes(fragment))) {
+    throw new Error("Voice prompt text must not be part of a goal objective.");
+  }
+  return trimmed;
+}
