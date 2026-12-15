@@ -1,20 +1,12 @@
 // Fork-only: thread header button that starts/leaves live Voice Mode on a thread
-// and shows unmistakable live voice status (speaking, listening, muted, watching), next to the
-// button that opens and pins the Call Desk orb's card.
+// and shows unmistakable live voice status (speaking, listening, muted, watching).
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import {
-  AudioLinesIcon,
-  HeadphonesIcon,
-  MicOffIcon,
-  PhoneCallIcon,
-  VolumeXIcon,
-} from "lucide-react";
+import { AudioLinesIcon, HeadphonesIcon, MicOffIcon, VolumeXIcon } from "lucide-react";
 import { memo } from "react";
 
 import { cn } from "~/lib/utils";
-import { isCallLive, setDrawerOpen, useCallDeskStore } from "../../voice-mode/callDeskClient";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { VoiceEqualizerGlyph } from "./VoiceEqualizerGlyph";
@@ -120,44 +112,6 @@ export const ThreadVoiceCallButton = memo(function ThreadVoiceCallButton(props: 
         )}
         <span className="max-sm:hidden">{statusLabel}</span>
       </SharedTooltipTrigger>
-      <CallDeskButton />
     </span>
   );
 });
-
-function CallDeskButton() {
-  const gt = useGT();
-  const drawerOpen = useCallDeskStore((s) => s.drawerOpen);
-  const live = useCallDeskStore((s) => isCallLive(s.callPhase));
-  return (
-    <SharedTooltipTrigger
-      render={
-        <button
-          type="button"
-          data-call-desk-button={live ? "live" : "idle"}
-          aria-expanded={drawerOpen}
-          aria-label={live ? gt`Call Desk (call live)` : gt`Call Desk`}
-          onClick={() => setDrawerOpen(!drawerOpen)}
-          className={cn(
-            "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:h-6 [-webkit-app-region:no-drag]",
-            live
-              ? "bg-success/12 text-success-foreground ring-1 ring-inset ring-success/30 hover:bg-success/20"
-              : "text-muted-foreground hover:bg-accent hover:text-foreground",
-          )}
-        />
-      }
-      label={live ? gt`Call Desk: a call is live` : gt`Call your threads`}
-    >
-      <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center">
-        {live ? (
-          <span
-            aria-hidden
-            className="absolute inline-flex size-2.5 animate-ping rounded-full bg-success/50 motion-reduce:hidden"
-          />
-        ) : null}
-        <PhoneCallIcon aria-hidden className="relative size-3.5" />
-      </span>
-      <span className="max-sm:hidden">{live ? gt`Call live` : gt`Call Desk`}</span>
-    </SharedTooltipTrigger>
-  );
-}

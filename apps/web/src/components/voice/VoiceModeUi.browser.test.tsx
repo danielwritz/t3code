@@ -1,16 +1,9 @@
 import "~/index.css";
 
-import { RegistryProvider } from "@effect/atom-react";
-import {
-  type ConnectionCatalogEntry,
-  PrimaryConnectionTarget,
-} from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import type { LegendListRef } from "@legendapp/list/react";
 import { createRef, type ComponentProps } from "react";
-import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
@@ -21,14 +14,6 @@ import {
   DIRECT_AUDIO_CONCISE_PROMPT,
 } from "../../voice-mode/voiceMessageFormat";
 import { useVoiceTranscriptStore } from "../../voice-mode/voiceTranscriptStore";
-import { environmentCatalog } from "../../connection/catalog";
-import { usePrimaryEnvironmentId } from "../../state/environments";
-import {
-  CALL_DESK_START_COMMAND,
-  installCallDeskDrivers,
-  useCallDeskStore,
-  type CallDeskDrivers,
-} from "../../voice-mode/callDeskClient";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { GlobalVoiceDock } from "./GlobalVoiceDock";
 import { SidebarVoiceBadge } from "./SidebarVoiceBadge";
@@ -71,6 +56,9 @@ describe("Voice Mode UI indicators & mute controls", () => {
     const headerButton = page.getByRole("button", { name: "Start voice mode" });
     await expect.element(headerButton).toBeInTheDocument();
     await expect.element(headerButton).toHaveAttribute("data-voice-call-button", "idle");
+    // The retired Call Desk button is gone: the header holds only the Voice button.
+    expect(document.querySelector("[data-call-desk-button]")).toBeNull();
+    expect(document.body.textContent).not.toContain("Call Desk");
 
     // Sidebar badge must render nothing while Voice Mode is off.
     expect(document.querySelector("[data-sidebar-voice-badge]")).toBeNull();
@@ -293,63 +281,53 @@ describe("Voice Mode UI indicators & mute controls", () => {
       )!;
 
     await expect.element(screen.getByRole("heading", { name: "Voice orbs" })).toBeVisible();
-    // Defaults: Daniel's amber hexagon Call Desk, speaking in the preview.
-    expect(preview("call-desk").dataset.voiceOrbPalette).toBe("amber");
-    expect(preview("call-desk").dataset.voiceOrbShape).toBe("hexagon");
-    expect(preview("call-desk").dataset.orbState).toBe("speaking");
-    const deskShape = screen.getByRole("group", { name: "Call Desk shape" });
-    const deskColour = screen.getByRole("group", { name: "Call Desk colour" });
-    await expect
-      .element(deskShape.getByRole("button", { name: "Hexagon" }))
-      .toHaveAttribute("aria-pressed", "true");
+    // The retired Call Desk preview orb and pickers are gone.
+    expect(document.querySelector('[data-voice-orb-preview-item="call-desk"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("Call Desk");
+    // Defaults: the first sample thread wears Daniel's amber hexagon, speaking in the preview.
+    expect(preview("preview-thread-1").dataset.voiceOrbPalette).toBe("amber");
+    expect(preview("preview-thread-1").dataset.voiceOrbShape).toBe("hexagon");
+    expect(preview("preview-thread-1").dataset.orbState).toBe("speaking");
+    // Auto samples stand apart from each other.
+    const samples = ["preview-thread-1", "preview-thread-2", "preview-thread-3"];
+    expect(new Set(samples.map((item) => preview(item).dataset.voiceOrbPalette)).size).toBe(3);
+    expect(new Set(samples.map((item) => preview(item).dataset.voiceOrbShape)).size).toBe(3);
 
-    // Picking a shape and a colour updates the store and the live orb at once.
-    await deskShape.getByRole("button", { name: "Circle" }).click();
-    expect(settings().callDeskOrbShape).toBe("circle");
-    await vi.waitFor(() => expect(preview("call-desk").dataset.voiceOrbShape).toBe("circle"));
-    await deskColour.getByRole("button", { name: "Cyan" }).click();
-    expect(settings().callDeskOrbPalette).toBe("cyan");
-    await vi.waitFor(() => expect(preview("call-desk").dataset.voiceOrbPalette).toBe("cyan"));
-    const saved = JSON.parse(window.localStorage.getItem(VOICE_SETTINGS_KEY)!);
-    expect(saved).toMatchObject({ callDeskOrbPalette: "cyan", callDeskOrbShape: "circle" });
-
-    // The preview state toggle switches the Call Desk orb's mouth.
+    // The preview state toggle switches the first orb's mouth.
     await screen
       .getByRole("group", { name: "Preview state" })
       .getByRole("button", {
         name: "Listening",
       })
       .click();
-    await vi.waitFor(() => expect(preview("call-desk").dataset.orbMouth).toBe("bars"));
+    await vi.waitFor(() => expect(preview("preview-thread-1").dataset.orbMouth).toBe("bars"));
 
-    // Auto threads stand apart from the Call Desk; a fixed thread default applies to both samples.
-    for (const item of ["preview-thread-1", "preview-thread-2"]) {
-      expect(preview(item).dataset.voiceOrbPalette).not.toBe("cyan");
-      expect(preview(item).dataset.voiceOrbShape).not.toBe("circle");
-    }
+    // A fixed default applies to every sample, live and saved.
+    const shapes = screen.getByRole("group", { name: "Orb shape" });
+    await expect
+      .element(shapes.getByRole("button", { name: "Auto shape" }))
+      .toHaveAttribute("aria-pressed", "true");
     await screen
-      .getByRole("group", { name: "Thread voice colour" })
+      .getByRole("group", { name: "Orb colour" })
       .getByRole("button", { name: "Violet" })
       .click();
-    await screen
-      .getByRole("group", { name: "Thread voice shape" })
-      .getByRole("button", { name: "Clover" })
-      .click();
+    await shapes.getByRole("button", { name: "Clover" }).click();
     expect(settings()).toMatchObject({ threadOrbPalette: "violet", threadOrbShape: "clover" });
     await vi.waitFor(() => {
-      for (const item of ["preview-thread-1", "preview-thread-2"]) {
+      for (const item of samples) {
         expect(preview(item).dataset.voiceOrbPalette).toBe("violet");
         expect(preview(item).dataset.voiceOrbShape).toBe("clover");
       }
     });
+    const saved = JSON.parse(window.localStorage.getItem(VOICE_SETTINGS_KEY)!);
+    expect(saved).toMatchObject({ threadOrbPalette: "violet", threadOrbShape: "clover" });
 
     // Reset puts Daniel's preset back.
     await screen.getByRole("button", { name: "Reset orbs" }).click();
-    expect(settings()).toMatchObject({
-      callDeskOrbPalette: "amber",
-      callDeskOrbShape: "hexagon",
-      threadOrbPalette: "auto",
-      threadOrbShape: "auto",
+    expect(settings()).toMatchObject({ threadOrbPalette: "auto", threadOrbShape: "auto" });
+    await vi.waitFor(() => {
+      expect(preview("preview-thread-1").dataset.voiceOrbPalette).toBe("amber");
+      expect(preview("preview-thread-1").dataset.voiceOrbShape).toBe("hexagon");
     });
 
     // Spoken acknowledgments defaults to on and toggles cleanly in Settings → Voice.
@@ -381,6 +359,11 @@ describe("Voice Mode UI indicators & mute controls", () => {
       orb.querySelector("[data-voice-orb]")?.getAttribute("data-voice-orb-palette"),
     );
     expect(new Set(palettes).size).toBe(2);
+    // The first thread orb wears Daniel's amber hexagon; no Call Desk orb joins the cluster.
+    const firstGlyph = orbButtons[0]!.querySelector<HTMLElement>("[data-voice-orb]")!;
+    expect(firstGlyph.dataset.voiceOrbPalette).toBe("amber");
+    expect(firstGlyph.dataset.voiceOrbShape).toBe("hexagon");
+    expect(document.querySelector("[data-call-desk]")).toBeNull();
     // Vanguard holds the (muted) mic; Hub is watching.
     const orbState = (key: string) =>
       document
@@ -568,6 +551,8 @@ describe("Voice Mode UI indicators & mute controls", () => {
       document.querySelector<HTMLElement>(`[data-voice-orb-button="${keyA}"] [data-voice-orb]`)!;
 
     expect(useVoiceModeStore.getState().micMuted).toBe(true);
+    expect(glyph().dataset.voiceOrbPalette).toBe("amber");
+    expect(glyph().dataset.voiceOrbShape).toBe("hexagon");
     expect(glyph().dataset.orbState).toBe("muted");
     expect(glyph().dataset.orbBadge).toBe("mic-off");
     await expect.element(orbButton).toHaveAttribute("aria-pressed", "true");
@@ -587,324 +572,6 @@ describe("Voice Mode UI indicators & mute controls", () => {
     await expect.element(orbButton).toHaveAttribute("aria-pressed", "true");
     await expect.element(orbButton).toHaveAttribute("data-orb-pinned", "false");
     await expect.element(card).not.toBeInTheDocument();
-  });
-});
-
-/** A Call Desk server that is down until `online` is set, with a phone line the test drives. */
-function fakeCallDesk() {
-  const server = { online: false };
-  const speaker = { playing: false, level: 0 };
-  const micMutedHistory: boolean[] = [];
-  const requests: string[] = [];
-  const sent: Array<Record<string, unknown>> = [];
-  let socket: Parameters<CallDeskDrivers["openSocket"]>[0] | null = null;
-  const card = { id: "card-1", note: "Pick one.", at: "9:15 PM" };
-  const hub = {
-    board: {
-      waiting: [{ ...card, title: "Icons", threadId: "thread-alpha" }],
-      done: [{ ...card, id: "card-2", title: "Build fixed", threadId: "thread-beta" }],
-    },
-    watcher: { ok: true, text: "The Hub watcher is running." },
-  };
-  const drivers = installCallDeskDrivers({
-    fetch: async (url) => {
-      if (!server.online) throw new TypeError("Failed to fetch");
-      const path = new URL(url).pathname;
-      requests.push(path);
-      if (path === "/api/config") {
-        return Response.json({ ...hub, credits: { remaining: 5_060, limit: 10_000 }, memory: [] });
-      }
-      if (path === "/api/session") {
-        return Response.json({ signedUrl: "wss://voice.test", callId: "c1", dynamicVariables: {} });
-      }
-      return Response.json({ ok: true });
-    },
-    openEvents: ({ onEvent, onError }) => {
-      // Like a real EventSource, nothing arrives until the caller holds the stream.
-      queueMicrotask(() => (server.online ? onEvent("hub", JSON.stringify(hub)) : onError()));
-      return { close: () => {} };
-    },
-    openSocket: (input) => {
-      socket = input;
-      return {
-        send: (data) => sent.push(JSON.parse(data)),
-        close: () => {},
-        bufferedAmount: () => 0,
-      };
-    },
-    openAudio: async () => ({
-      play: () => {},
-      flush: () => {},
-      setOutputRate: () => {},
-      setMicMuted: (muted: boolean) => {
-        micMutedHistory.push(muted);
-      },
-      setSpeakerMuted: () => {},
-      isPlaying: () => speaker.playing,
-      outputLevel: () => speaker.level,
-      outputTone: () => 0.5,
-      close: () => {},
-    }),
-  });
-  return {
-    server,
-    speaker,
-    micMutedHistory,
-    requests,
-    sent,
-    isDialed: () => socket !== null,
-    receive: (message: object) => act(() => socket!.onMessage(JSON.stringify(message))),
-    [Symbol.dispose]: () => drivers[Symbol.dispose](),
-  };
-}
-
-/** The header button and dock in a window whose only connection is the given primary. */
-function DeskWindow(props: { readonly primaryEnvironmentId: EnvironmentId | null }) {
-  const entries = new Map<EnvironmentId, ConnectionCatalogEntry>();
-  if (props.primaryEnvironmentId !== null) {
-    entries.set(props.primaryEnvironmentId, {
-      target: new PrimaryConnectionTarget({
-        environmentId: props.primaryEnvironmentId,
-        label: "Local",
-        httpBaseUrl: "http://localhost:3000",
-        wsBaseUrl: "ws://localhost:3000",
-      }),
-      profile: Option.none(),
-      enabled: true,
-    });
-  }
-  return (
-    <RegistryProvider
-      initialValues={[
-        [
-          environmentCatalog.catalogAtom,
-          AsyncResult.success({ isReady: true, entries }),
-          { skipInitialRun: true },
-        ],
-      ]}
-    >
-      <HoldPrimaryEnvironment />
-      <ThreadVoiceCallButton threadRef={refA} threadTitle="Hub" />
-      <GlobalVoiceDock />
-    </RegistryProvider>
-  );
-}
-
-/** The registry drops a seeded value nobody reads, and the board only reads it once opened. */
-function HoldPrimaryEnvironment() {
-  usePrimaryEnvironmentId();
-  return null;
-}
-
-describe("Call Desk orb", () => {
-  it("opens from the header, explains an offline server, and recovers on Retry", async () => {
-    using _voiceStore = useCleanVoiceStore();
-    using desk = fakeCallDesk();
-    await using _screen = await render(<DeskWindow primaryEnvironmentId={envId} />);
-    const card = page.getByRole("region", { name: "Call Desk", exact: true });
-    await expect.element(card).not.toBeInTheDocument();
-    expect(document.querySelector("[data-voice-orbs]")).toBeNull();
-
-    await page.getByRole("button", { name: "Call Desk", exact: true }).click();
-    await expect.element(card.getByText("Offline", { exact: true })).toBeVisible();
-    await expect.element(card.getByText(CALL_DESK_START_COMMAND)).toBeVisible();
-    await expect.element(card.getByRole("button", { name: "Start call" })).toBeDisabled();
-    // The header button pins the amber hexagon Call Desk orb's card, with a mark while offline.
-    const orb = document.querySelector<HTMLElement>('[data-call-desk="orb"]');
-    expect(orb?.dataset.orbPinned).toBe("true");
-    expect(orb?.querySelector("[data-voice-orb]")?.getAttribute("data-voice-orb-palette")).toBe(
-      "amber",
-    );
-    expect(orb?.querySelector("[data-voice-orb]")?.getAttribute("data-voice-orb-shape")).toBe(
-      "hexagon",
-    );
-    expect(orb?.querySelector("[data-voice-orb]")?.getAttribute("data-orb-badge")).toBe(
-      "needs-input",
-    );
-
-    desk.server.online = true;
-    await card.getByRole("button", { name: "Retry" }).click();
-    await expect.element(card.getByText("Ready", { exact: true })).toBeVisible();
-    await expect.element(card.getByText("~22 min")).toBeVisible();
-    await expect.element(card.getByRole("button", { name: "Start call" })).toBeEnabled();
-
-    // The card's look button switches the orb's shape and colour live.
-    await card.getByRole("button", { name: "Call Desk orb shape and colour" }).click();
-    await card
-      .getByRole("group", { name: "Call Desk orb shape" })
-      .getByRole("button", { name: "Clover" })
-      .click();
-    await card
-      .getByRole("group", { name: "Call Desk orb colour" })
-      .getByRole("button", { name: "Rose" })
-      .click();
-    const deskGlyph = () =>
-      document.querySelector<HTMLElement>('[data-call-desk="orb"] [data-voice-orb]');
-    await vi.waitFor(() => {
-      expect(deskGlyph()?.dataset.voiceOrbShape).toBe("clover");
-      expect(deskGlyph()?.dataset.voiceOrbPalette).toBe("rose");
-    });
-    expect(useVoiceModeStore.getState().settings).toMatchObject({
-      callDeskOrbPalette: "rose",
-      callDeskOrbShape: "clover",
-    });
-
-    await card.getByRole("button", { name: "Close Call Desk" }).click();
-    await expect.element(card).not.toBeInTheDocument();
-    expect(document.querySelector("[data-call-desk]")).toBeNull();
-  });
-
-  it("shows the live call and Hub board, opens a card's thread, and shares one cluster with Thread Voice", async () => {
-    await page.viewport(1280, 800);
-    using _voiceStore = useCleanVoiceStore();
-    using desk = fakeCallDesk();
-    desk.server.online = true;
-    await using screen = await render(<DeskWindow primaryEnvironmentId={envId} />);
-    await page.getByRole("button", { name: "Call Desk", exact: true }).click();
-    const card = page.getByRole("region", { name: "Call Desk", exact: true });
-    await card.getByRole("button", { name: "Start call" }).click();
-    await vi.waitFor(() => expect(desk.isDialed()).toBe(true));
-    await desk.receive({
-      type: "conversation_initiation_metadata",
-      conversation_initiation_metadata_event: { agent_output_audio_format: "pcm_16000" },
-    });
-    await expect.element(card.getByText("Listening", { exact: true })).toBeVisible();
-
-    await desk.receive({
-      type: "user_transcript",
-      user_transcription_event: { user_transcript: "What is waiting on me?" },
-    });
-    await desk.receive({
-      type: "agent_response",
-      agent_response_event: { agent_response: "Just the icons." },
-    });
-    const transcript = card.getByRole("log", { name: "Call transcript" });
-    await expect.element(transcript).toMatchTextContent("What is waiting on me?");
-    await expect.element(transcript).toMatchTextContent("Just the icons.");
-
-    await card.getByRole("textbox", { name: "Note for the call" }).fill("Use the blue one");
-    await card.getByRole("button", { name: "Send" }).click();
-    await expect.element(transcript).toMatchTextContent("Use the blue one");
-    expect(desk.sent).toContainEqual({ type: "user_message", text: "Use the blue one" });
-
-    await card.getByRole("button", { name: "Done 1" }).click();
-    await expect.element(card.getByText("Build fixed")).toBeVisible();
-    await card.getByRole("button", { name: "Waiting 1" }).click();
-    await card.getByRole("button", { name: /Icons/ }).click();
-    await vi.waitFor(() =>
-      expect(screen.router?.state.location.pathname).toBe("/env-local/thread-alpha"),
-    );
-    expect(desk.requests).not.toContain("/api/open-thread");
-
-    // Minimizing keeps the call on its orb; the header says the call is live.
-    await card.getByRole("button", { name: "Minimize Call Desk" }).click();
-    await expect.element(card).not.toBeInTheDocument();
-    const deskOrb = page.getByRole("button", { name: /^Call Desk: / });
-    await expect.element(deskOrb).toBeInTheDocument();
-    await expect
-      .element(page.getByRole("button", { name: "Call Desk (call live)" }))
-      .toHaveAttribute("data-call-desk-button", "live");
-
-    // While it speaks, the orb deepens into a sine and the subtitle rolls its words.
-    desk.speaker.playing = true;
-    desk.speaker.level = 0.5;
-    await expect
-      .element(page.getByRole("button", { name: "Call Desk: Speaking" }))
-      .toBeInTheDocument();
-    expect(
-      document
-        .querySelector('[data-call-desk="orb"] [data-voice-orb]')
-        ?.getAttribute("data-orb-state"),
-    ).toBe("speaking");
-    await expect.element(page.getByText("Just the icons.", { exact: true })).toBeInTheDocument();
-    expect(
-      document.querySelector("[data-voice-subtitle]")?.getAttribute("data-voice-subtitle"),
-    ).toBe("speaking");
-    desk.speaker.playing = false;
-    desk.speaker.level = 0;
-    await expect.element(deskOrb).toBeInTheDocument();
-
-    // Thread Voice joins the same cluster, right after the Call Desk orb.
-    await act(async () => {
-      useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Vanguard" });
-    });
-    expect(document.querySelectorAll("[data-voice-orbs]").length).toBe(1);
-    expect(
-      [...document.querySelectorAll<HTMLElement>("[data-voice-orb-button]")].map(
-        (orb) => orb.dataset.voiceOrbButton,
-      ),
-    ).toEqual(["call-desk", keyB]);
-    // 28px between orbs on desktop; the thread orb never copies the Call Desk's amber hexagon.
-    const row = document.querySelector<HTMLElement>("[data-voice-orbs-row]")!;
-    expect(getComputedStyle(row).columnGap).toBe("28px");
-    const threadGlyph = document.querySelector<HTMLElement>(
-      `[data-voice-orb-button="${keyB}"] [data-voice-orb]`,
-    )!;
-    expect(threadGlyph.dataset.voiceOrbPalette).not.toBe("amber");
-    expect(threadGlyph.dataset.voiceOrbShape).not.toBe("hexagon");
-    await act(async () => {
-      useVoiceModeStore.getState().leaveAll();
-    });
-
-    // Once the desk finishes its reply, it returns to Listening; clicking the live orb mutes
-    // and unmutes its mic directly without opening the card.
-    await desk.receive({
-      type: "agent_response",
-      agent_response_event: { agent_response: "On it." },
-    });
-    await expect
-      .element(page.getByRole("button", { name: "Call Desk: Listening" }))
-      .toBeInTheDocument();
-    await deskOrb.click();
-    expect(useCallDeskStore.getState().micMuted).toBe(true);
-    expect(desk.micMutedHistory.at(-1)).toBe(true);
-    expect(
-      document
-        .querySelector('[data-call-desk="orb"] [data-voice-orb]')
-        ?.getAttribute("data-orb-state"),
-    ).toBe("muted");
-    expect(
-      document
-        .querySelector('[data-call-desk="orb"] [data-voice-orb]')
-        ?.getAttribute("data-orb-badge"),
-    ).toBe("mic-off");
-    await expect.element(deskOrb).toHaveAttribute("aria-pressed", "true");
-    await expect.element(card).not.toBeInTheDocument();
-    await deskOrb.click();
-    expect(useCallDeskStore.getState().micMuted).toBe(false);
-    expect(desk.micMutedHistory.at(-1)).toBe(false);
-    await expect.element(deskOrb).toHaveAttribute("aria-pressed", "false");
-    await expect.element(card).not.toBeInTheDocument();
-
-    // On a phone the card covers the thread, so the controls button opens it and a board card unpins it.
-    await page.viewport(390, 800);
-    await page.getByRole("button", { name: "Open voice controls" }).click();
-    await expect.element(transcript).toMatchTextContent("Just the icons.");
-    await card.getByRole("button", { name: /Icons/ }).click();
-    await vi.waitFor(() =>
-      expect(
-        document.querySelector('[data-call-desk="orb"]')?.getAttribute("data-orb-pinned"),
-      ).toBe("false"),
-    );
-    // (A test mouse still hovers it; a finger would not.)
-    await commands.resetPointer();
-    await expect.element(card).not.toBeInTheDocument();
-
-    await page.getByRole("button", { name: "Open voice controls" }).click();
-    await card.getByRole("button", { name: "Hang up" }).click();
-    await expect.element(card.getByRole("button", { name: "Start call" })).toBeVisible();
-    await card.getByRole("button", { name: "Close Call Desk" }).click();
-    expect(document.querySelector("[data-call-desk]")).toBeNull();
-  });
-
-  it("asks the server to open a card's thread when this window has no primary environment", async () => {
-    using _voiceStore = useCleanVoiceStore();
-    using desk = fakeCallDesk();
-    desk.server.online = true;
-    await using _screen = await render(<DeskWindow primaryEnvironmentId={null} />);
-    await page.getByRole("button", { name: "Call Desk", exact: true }).click();
-    await page.getByRole("button", { name: /Icons/ }).click();
-    await vi.waitFor(() => expect(desk.requests).toContain("/api/open-thread"));
   });
 });
 

@@ -1,6 +1,6 @@
 // Fork-only: low-latency, pipelined multi-thread TTS playback queue for Voice Mode.
-// Uses T3's stock streaming synthesis endpoints (Local Vulkan/CPU TTS & ElevenLabs) with
-// instant System voice fallback, concurrency-2 lookahead synthesis, live level metering,
+// Prefers free local Kokoro on the local voice server (port 8879), then T3's stock streaming
+// synthesis endpoints (Local Vulkan/CPU TTS & ElevenLabs), with instant System voice fallback, concurrency-2 lookahead synthesis, live level metering,
 // multi-thread speaker switch chimes, and immediate barge-in cancellation.
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { startSpeechSynthesis } from "@t3tools/client-runtime/voice-input";
@@ -16,6 +16,7 @@ import { getClientSettings } from "../hooks/useSettings";
 import { m } from "../i18n/messages";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 import { readPreparedConnection } from "../state/session";
+import { kokoroVoiceOrDefault, synthesizeLocalKokoroWav } from "./localKokoroTts";
 import {
   DEFAULT_ELEVENLABS_VOICE_ID,
   DEFAULT_ELEVENLABS_VOICE_MODEL,
@@ -46,7 +47,8 @@ const isWhisper = (entry: QueuedEntry | null | undefined): boolean =>
   entry?.item.kind === "whisper";
 
 export interface ResolvedTtsBackend {
-  readonly provider: "local" | "elevenlabs" | "system";
+  /** `local-kokoro` is the free local voice server; `local` is T3's own local TTS. */
+  readonly provider: "local-kokoro" | "local" | "elevenlabs" | "system";
   readonly prepared: PreparedConnection | null;
   readonly model: string;
   readonly voice: string;
@@ -83,6 +85,11 @@ export interface NarrationQueueDrivers {
     },
     signal: AbortSignal,
   ) => Promise<{ readonly url: string }>;
+  /** Free local Kokoro: a whole WAV clip, with `revoke` to free its object URL afterwards. */
+  readonly synthesizeLocalKokoro: (
+    payload: { readonly text: string; readonly voice: string; readonly speed: number },
+    signal: AbortSignal,
+  ) => Promise<{ readonly url: string; readonly revoke?: () => void }>;
   readonly createStreamPlayer: (url: string, speed: number, volume: number) => PreparedAudioHandle;
   readonly createSystemPlayer: (
     text: string,
@@ -253,11 +260,32 @@ function defaultSystemPlayer(
 const DEFAULT_DRIVERS: NarrationQueueDrivers = {
   startStreamSynthesis: (prepared, provider, payload, signal) =>
     runEnvironmentSpeech(startSpeechSynthesis(prepared, provider, payload), { signal }),
+  synthesizeLocalKokoro: async (payload, signal) => {
+    const blob = await synthesizeLocalKokoroWav({ ...payload, signal });
+    const url = URL.createObjectURL(blob);
+    return { url, revoke: () => URL.revokeObjectURL(url) };
+  },
   createStreamPlayer: defaultStreamPlayer,
   createSystemPlayer: defaultSystemPlayer,
   playChime: playSoftVoiceChime,
   resolveConnection: readPreparedConnection,
 };
+
+/**
+ * True when narration should go to free local Kokoro: it is ready, and either the engine is
+ * "Local" with no T3 model picked, or "Auto" with no explicit ElevenLabs or Local Read Aloud pick.
+ */
+export function prefersLocalKokoro(input: {
+  readonly preferredProvider: VoiceTtsProvider;
+  readonly preferredModel: string;
+  readonly localKokoroAvailable: boolean;
+  readonly readAloudProvider: string | undefined;
+}): boolean {
+  if (!input.localKokoroAvailable) return false;
+  if (input.preferredProvider === "local") return !input.preferredModel;
+  if (input.preferredProvider !== "auto") return false;
+  return input.readAloudProvider !== "elevenlabs" && input.readAloudProvider !== "local";
+}
 
 /**
  * Resolves which TTS backend to use for a narration item based on Voice Mode settings,
@@ -274,6 +302,8 @@ export function resolveTtsBackend(input: {
   readonly elevenLabsKeyAvailable: boolean;
   readonly localModelInstalled: boolean;
   readonly installedLocalModelId?: string;
+  /** The local voice server answered with Kokoro ready. */
+  readonly localKokoroAvailable?: boolean;
   readonly resolveConnection: (environmentId: EnvironmentId) => PreparedConnection | null;
 }): ResolvedTtsBackend {
   const clientSettings = getClientSettings();
@@ -282,6 +312,26 @@ export function resolveTtsBackend(input: {
   const prepared =
     input.resolveConnection(input.environmentId) ??
     (readAloud?.environmentId ? input.resolveConnection(readAloud.environmentId) : null);
+
+  if (
+    prefersLocalKokoro({
+      preferredProvider: input.preferredProvider,
+      preferredModel: input.preferredModel,
+      localKokoroAvailable: input.localKokoroAvailable === true,
+      readAloudProvider: readAloud?.provider,
+    })
+  ) {
+    // Kokoro runs on the local voice server, so it needs no T3 connection.
+    return {
+      provider: "local-kokoro",
+      prepared: null,
+      model: "kokoro",
+      voice: kokoroVoiceOrDefault(input.perThreadVoiceId || input.preferredVoice),
+      speed: input.speed,
+      language,
+      label: m(msg("Local Kokoro")),
+    };
+  }
 
   let chosen: "local" | "elevenlabs" | "system";
   if (input.preferredProvider !== "auto") {
@@ -376,6 +426,7 @@ export class VoiceNarrationQueue {
   private elevenLabsKeyAvailable = false;
   private localModelInstalled = false;
   private installedLocalModelId = "";
+  private localKokoroAvailable = false;
   private catalogs: Partial<Record<"local" | "elevenlabs", SpeechSynthesisCatalog>> = {};
   private stopListeners = new Set<(threadKey: string | null) => void>();
   private nextId = 1;
@@ -404,9 +455,13 @@ export class VoiceNarrationQueue {
     readonly installedLocalModelId?: string;
     readonly localCatalog?: SpeechSynthesisCatalog | null;
     readonly elevenLabsCatalog?: SpeechSynthesisCatalog | null;
+    readonly localKokoroAvailable?: boolean;
   }): void {
     if (caps.elevenLabsKeyAvailable !== undefined) {
       this.elevenLabsKeyAvailable = caps.elevenLabsKeyAvailable;
+    }
+    if (caps.localKokoroAvailable !== undefined) {
+      this.localKokoroAvailable = caps.localKokoroAvailable;
     }
     if (caps.localCatalog !== undefined) {
       if (caps.localCatalog) {
@@ -463,19 +518,7 @@ export class VoiceNarrationQueue {
 
     const multiActive = store.sessionOrder.length > 1;
     const threadVoice = store.settings.perThreadVoice[input.threadKey]?.voiceId;
-    const backend = resolveTtsBackend({
-      environmentId: input.environmentId,
-      threadKey: input.threadKey,
-      preferredProvider: store.settings.ttsProvider,
-      preferredModel: store.settings.ttsModel,
-      preferredVoice: store.settings.ttsVoice,
-      speed: store.settings.ttsSpeed,
-      ...(threadVoice ? { perThreadVoiceId: threadVoice } : {}),
-      elevenLabsKeyAvailable: this.elevenLabsKeyAvailable,
-      localModelInstalled: this.localModelInstalled,
-      ...(this.installedLocalModelId ? { installedLocalModelId: this.installedLocalModelId } : {}),
-      resolveConnection: this.drivers.resolveConnection,
-    });
+    const backend = this.resolveBackend(input);
 
     // No whisper can be active or queued here when `input` is a reply, so these are all replies.
     const speakerChanged =
@@ -592,6 +635,28 @@ export class VoiceNarrationQueue {
     });
   }
 
+  /** The backend for one item from the latest settings and what this machine can do now. */
+  private resolveBackend(
+    item: Pick<NarrationItem, "environmentId" | "threadKey">,
+  ): ResolvedTtsBackend {
+    const settings = useVoiceModeStore.getState().settings;
+    const threadVoice = settings.perThreadVoice[item.threadKey]?.voiceId;
+    return resolveTtsBackend({
+      environmentId: item.environmentId,
+      threadKey: item.threadKey,
+      preferredProvider: settings.ttsProvider,
+      preferredModel: settings.ttsModel,
+      preferredVoice: settings.ttsVoice,
+      speed: settings.ttsSpeed,
+      ...(threadVoice ? { perThreadVoiceId: threadVoice } : {}),
+      elevenLabsKeyAvailable: this.elevenLabsKeyAvailable,
+      localModelInstalled: this.localModelInstalled,
+      ...(this.installedLocalModelId ? { installedLocalModelId: this.installedLocalModelId } : {}),
+      localKokoroAvailable: this.localKokoroAvailable,
+      resolveConnection: this.drivers.resolveConnection,
+    });
+  }
+
   private syncCounts(): void {
     useVoiceModeStore.getState().setSpeakingState({
       queuedSpeechCount: this.queue.length,
@@ -601,59 +666,126 @@ export class VoiceNarrationQueue {
   private prepareEntry(entry: QueuedEntry): Promise<PreparedAudioHandle> {
     if (entry.preparedPromise) return entry.preparedPromise;
 
-    const run = async (): Promise<PreparedAudioHandle> => {
-      const { backend, effectiveText, abort } = entry;
-      const whisper = isWhisper(entry);
-      const volume = whisper ? WHISPER_VOLUME : 1;
-      const rateFor = (speed: number) =>
-        whisper ? Math.min(MAX_PLAYBACK_RATE, speed * WHISPER_RATE_MULTIPLIER) : speed;
-      if (backend.provider === "system" || !backend.prepared) {
-        return this.drivers.createSystemPlayer(
-          effectiveText,
-          backend.voice,
-          rateFor(backend.speed),
-          backend.language,
-          volume,
-        );
-      }
-      try {
-        const started = await this.drivers.startStreamSynthesis(
-          backend.prepared,
-          backend.provider,
-          {
-            text: effectiveText,
-            model: backend.model,
-            voice: backend.voice,
-            speed: backend.speed,
-            language: backend.language,
-          },
-          abort.signal,
-        );
-        const catalog = this.catalogs[backend.provider];
-        const playbackRate =
-          catalog && speechSpeedAppliedByProvider(catalog, backend.model) ? 1 : backend.speed;
-        return this.drivers.createStreamPlayer(started.url, rateFor(playbackRate), volume);
-      } catch (error) {
-        if (abort.signal.aborted) throw error;
-        // Graceful instant fallback to System voice so the user never gets stuck in silence.
-        const reason = error instanceof Error ? error.message : "Voice synthesis unavailable.";
-        useVoiceModeStore.getState().patchSession(entry.item.threadKey, {
-          lastError: `${backend.label} fell back to System voice: ${reason}`,
-        });
-        return this.drivers.createSystemPlayer(
-          effectiveText,
-          "",
-          rateFor(backend.speed),
-          backend.language,
-          volume,
-        );
-      }
-    };
-
-    entry.preparedPromise = run();
+    const { backend } = entry;
+    entry.preparedPromise =
+      backend.provider === "local-kokoro"
+        ? this.prepareLocalKokoroOrFallback(entry, backend)
+        : this.prepareWithBackend(entry, backend);
     // Prevent unhandled rejection warnings if aborted while prefetched.
     entry.preparedPromise.catch(() => {});
     return entry.preparedPromise;
+  }
+
+  /** Free local Kokoro first; if the local voice server fails, the next ready engine speaks. */
+  private async prepareLocalKokoroOrFallback(
+    entry: QueuedEntry,
+    backend: ResolvedTtsBackend,
+  ): Promise<PreparedAudioHandle> {
+    try {
+      return await this.prepareLocalKokoro(entry, backend);
+    } catch (error) {
+      if (entry.abort.signal.aborted) throw error;
+      // The local voice server stopped or turned its voice off: use the next engine from now on.
+      this.localKokoroAvailable = false;
+      const fallback = this.resolveBackend(entry.item);
+      const reason = error instanceof Error ? error.message : "Local voice unavailable.";
+      useVoiceModeStore.getState().patchSession(entry.item.threadKey, {
+        lastError: `${backend.label} fell back to ${fallback.label}: ${reason}`,
+      });
+      return this.prepareWithBackend(entry, fallback);
+    }
+  }
+
+  /** Kokoro sends a whole WAV clip; its object URL is freed once it ends, stops, or is dropped. */
+  private async prepareLocalKokoro(
+    entry: QueuedEntry,
+    backend: ResolvedTtsBackend,
+  ): Promise<PreparedAudioHandle> {
+    const { effectiveText, abort } = entry;
+    const whisper = isWhisper(entry);
+    const started = await this.drivers.synthesizeLocalKokoro(
+      { text: effectiveText, voice: backend.voice, speed: backend.speed },
+      abort.signal,
+    );
+    let revoked = false;
+    const revoke = () => {
+      if (revoked) return;
+      revoked = true;
+      abort.signal.removeEventListener("abort", revoke);
+      started.revoke?.();
+    };
+    if (abort.signal.aborted) {
+      revoke();
+      throw new Error("Narration was stopped before it played.");
+    }
+    // A queued clip dropped by barge-in or mute is never played, so free it on abort too.
+    abort.signal.addEventListener("abort", revoke, { once: true });
+    // Kokoro already applied the speed, so only a whisper plays a little faster.
+    const inner = this.drivers.createStreamPlayer(
+      started.url,
+      whisper ? WHISPER_RATE_MULTIPLIER : 1,
+      whisper ? WHISPER_VOLUME : 1,
+    );
+    return {
+      kind: inner.kind,
+      play: (onLevel) => inner.play(onLevel).finally(revoke),
+      stop: () => {
+        inner.stop();
+        revoke();
+      },
+    };
+  }
+
+  private async prepareWithBackend(
+    entry: QueuedEntry,
+    backend: ResolvedTtsBackend,
+  ): Promise<PreparedAudioHandle> {
+    const { effectiveText, abort } = entry;
+    const whisper = isWhisper(entry);
+    const volume = whisper ? WHISPER_VOLUME : 1;
+    const rateFor = (speed: number) =>
+      whisper ? Math.min(MAX_PLAYBACK_RATE, speed * WHISPER_RATE_MULTIPLIER) : speed;
+    if (backend.provider === "system" || backend.provider === "local-kokoro" || !backend.prepared) {
+      return this.drivers.createSystemPlayer(
+        effectiveText,
+        backend.voice,
+        rateFor(backend.speed),
+        backend.language,
+        volume,
+      );
+    }
+    try {
+      const started = await this.drivers.startStreamSynthesis(
+        backend.prepared,
+        backend.provider,
+        {
+          text: effectiveText,
+          model: backend.model,
+          voice: backend.voice,
+          speed: backend.speed,
+          language: backend.language,
+        },
+        abort.signal,
+      );
+      const catalog = this.catalogs[backend.provider];
+      const playbackRate =
+        catalog && speechSpeedAppliedByProvider(catalog, backend.model) ? 1 : backend.speed;
+      return this.drivers.createStreamPlayer(started.url, rateFor(playbackRate), volume);
+    } catch (error) {
+      if (abort.signal.aborted) throw error;
+      // Graceful instant fallback to System voice so the user never gets stuck in silence.
+      const reason = error instanceof Error ? error.message : "Voice synthesis unavailable.";
+      useVoiceModeStore.getState().patchSession(entry.item.threadKey, {
+        lastError: `${backend.label} fell back to System voice: ${reason}`,
+      });
+      return this.drivers.createSystemPlayer(
+        effectiveText,
+        "",
+        rateFor(backend.speed),
+        backend.language,
+        volume,
+      );
+    }
   }
 
   /**

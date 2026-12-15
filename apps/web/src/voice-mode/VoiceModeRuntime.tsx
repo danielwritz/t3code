@@ -18,6 +18,7 @@ import { readPreparedConnection } from "../state/session";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 import { useVoiceTranscriptionDestination } from "../speech/useEnvironmentSpeechInput";
+import { probeLocalKokoroTts } from "./localKokoroTts";
 import { resolveThreadAudioCapability } from "./voiceDirectAudio";
 import {
   createLiveSpeechStream,
@@ -68,6 +69,8 @@ export interface VoiceRuntimeDrivers {
     | "stopWhispersForThread"
   >;
   readonly playChime: typeof playSoftVoiceChime;
+  /** Asks the local voice server (port 8879) whether free local Kokoro is ready. */
+  readonly probeLocalKokoro: typeof probeLocalKokoroTts;
   /** Hands-free stitch hold in ms (defaults to `STITCH_GRACE_MS`); 0 sends every clip at once. */
   readonly stitchGraceMs?: number;
 }
@@ -81,7 +84,11 @@ const DEFAULT_RUNTIME_DRIVERS: VoiceRuntimeDrivers = {
   dispatchUtterance: dispatchVoiceUtterance,
   narrationQueue: voiceNarrationQueue,
   playChime: playSoftVoiceChime,
+  probeLocalKokoro: probeLocalKokoroTts,
 };
+
+/** Kokoro takes a few seconds to load on the GPU; one more look after this long. */
+const KOKORO_LOADING_RETRY_MS = 4_000;
 
 const RUNNING_STATUSES = new Set(["preparing", "queued", "starting", "running"]);
 /** Tracks currently-streaming assistant replies and whispered thinking across active voice threads so Esc works even during silent gaps between sentences. */
@@ -209,14 +216,33 @@ function VoiceThreadWatcher({
     });
   }, [inputMode, modelSelection, providers, threadKey, title]);
 
-  // Probe environment TTS capabilities and prewarm local STT once per environment while active.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes stock T3 environment speech keys/catalog and prewarms local STT once per connection
+  // Probe free local Kokoro and environment TTS capabilities, and prewarm local STT, once per
+  // environment while active.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes local Kokoro plus stock T3 environment speech keys/catalog and prewarms local STT once per connection
   useEffect(() => {
     const currentDrivers = watcherDriversRef.current;
-    const prepared = currentDrivers.readConnection(threadRef.environmentId);
-    if (!prepared) return;
-    currentDrivers.prewarmSpeech(prepared);
     const abort = new AbortController();
+    let kokoroRetry: ReturnType<typeof setTimeout> | undefined;
+    const probeKokoro = (retryWhileLoading: boolean) => {
+      void watcherDriversRef.current.probeLocalKokoro({ signal: abort.signal }).then((status) => {
+        if (abort.signal.aborted) return;
+        watcherDriversRef.current.narrationQueue.setEnvironmentCapabilities({
+          localKokoroAvailable: status.available,
+        });
+        if (status.loading && retryWhileLoading) {
+          kokoroRetry = setTimeout(() => probeKokoro(false), KOKORO_LOADING_RETRY_MS);
+        }
+      });
+    };
+    // Kokoro lives on the local voice server, so it needs no T3 connection.
+    probeKokoro(true);
+    const stop = () => {
+      abort.abort();
+      clearTimeout(kokoroRetry);
+    };
+    const prepared = currentDrivers.readConnection(threadRef.environmentId);
+    if (!prepared) return stop;
+    currentDrivers.prewarmSpeech(prepared);
     void Promise.all([
       runEnvironmentSpeech(getCloudSpeechKeys(prepared), { signal: abort.signal }).catch(
         () => null,
@@ -232,7 +258,7 @@ function VoiceThreadWatcher({
         localCatalog,
       });
     });
-    return () => abort.abort();
+    return stop;
   }, [threadRef.environmentId]);
 
   // Observe live streaming assistant messages, pending requests, and delegated subagents.
