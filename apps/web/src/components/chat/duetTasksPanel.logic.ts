@@ -1,8 +1,10 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isListedThreadLineage, type ScopedThreadRef } from "@t3tools/contracts";
+import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { promptTitle } from "@t3tools/client-runtime/state/subagentRuntime";
+import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
 import {
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
@@ -95,7 +97,64 @@ function classify(status: string, shell: Shell | null): State {
     backgroundWorkNeedsUserAction(shell?.pendingBackgroundTasks ?? [])
   )
     return "needs_input";
-  return working.has(status) || shell?.activeRunId != null ? "working" : "ready";
+  return working.has(status) || shell?.activeRunId != null || stillBusy(shell)
+    ? "working"
+    : "ready";
+}
+
+/**
+ * The turn ended but the thread still runs subagents or background commands, the work its footer
+ * lists as "Running" or "Waiting on", or it waits on a child thread.
+ */
+function stillBusy(shell: Shell | null) {
+  if (!shell) return false;
+  const background = (shell.pendingBackgroundTasks ?? []).filter((task) => !task.needsUserAction);
+  return (
+    presentPendingBackgroundWork(background) !== null ||
+    (shell.runningSubagentCount ?? 0) > 0 ||
+    shell.blockedOnThreadWait === true
+  );
+}
+
+/** Work an agent started for its parent: a subagent, a delegated task, or an agent-made child thread. */
+function isHelperShell(shell: Shell) {
+  return (
+    shell.lineage.relationshipToParent === "subagent" ||
+    shell.delegatedFrom != null ||
+    shell.createdBy === "agent"
+  );
+}
+
+/** An open pull request on the thread. A branch or legacy link with no known state counts as open. */
+function hasOpenPullRequest(shell: Shell) {
+  const links = visibleThreadPullRequests(shell.pullRequests ?? []);
+  if (links.some((link) => link.snapshot === null || link.snapshot.state === "open")) return true;
+  return [shell.branchPullRequest, shell.linkedPullRequest].some(
+    (pr) =>
+      pr != null &&
+      !links.some(
+        (link) =>
+          link.number === pr.number &&
+          link.repository.toLowerCase() === pr.repository.toLowerCase(),
+      ),
+  );
+}
+
+/**
+ * A finished helper whose result went back to its parent leaves nothing for the user to review,
+ * unless it holds an open pull request, a plan to approve, or guest messages.
+ */
+function helperDone(state: State, shell: Shell | null, helper: boolean) {
+  return (
+    state === "ready" &&
+    helper &&
+    !(
+      shell &&
+      (hasOpenPullRequest(shell) ||
+        shell.hasActionableProposedPlan ||
+        (shell.pendingGuestMessageCount ?? 0) > 0)
+    )
+  );
 }
 
 /** Whether a task's thread can be settled now: done, not waiting on an answer or awaited work. */
@@ -105,6 +164,7 @@ export function canSettleTaskShell(
 ) {
   if (!shell) return false;
   const state = classify(status, shell);
+  if (helperDone(state, shell, isHelperShell(shell))) return false;
   return (
     (state === "ready" || state === "needs_input") &&
     !shell.pendingRuntimeRequest &&
@@ -127,7 +187,11 @@ function taskFromShell(
 ) {
   const agent = row?.subagent;
   const status = shell?.activityRunStatus ?? row?.status ?? shell?.status ?? "idle";
-  const state = classify(status, shell);
+  const classified = classify(status, shell);
+  // A subagent record names who started it; a thread alone tells by its lineage and creator.
+  const helper = agent ? agent.createdBy !== "user" : shell !== null && isHelperShell(shell);
+  // Resolved without settling: no Reopen or Settle, and the row still opens the thread.
+  const state = helperDone(classified, shell, helper) ? "resolved" : classified;
   const title = formatSubagentDisplayTitle(
     row?.workflowGroup?.workflow.workflowName?.trim() ||
       shell?.title.trim() ||
@@ -145,7 +209,7 @@ function taskFromShell(
     title,
     state,
     remote: agent?.remoteChild,
-    canSettle: canSettleTaskShell(shell, status),
+    canSettle: state !== "resolved" && canSettleTaskShell(shell, status),
     canReopen:
       state === "resolved" &&
       shell?.settledAt != null &&

@@ -94,7 +94,7 @@ describe("Duet tasks", () => {
     });
     const nested = child("nested", { lineage: { ...worker.lineage, parentThreadId: worker.id } });
     const side = child("side", { lineage: { ...lineage, sideChat: true } });
-    const { important } = deriveDuetTasks({
+    const { important, resolved } = deriveDuetTasks({
       ...base,
       projection: { runs: [], subagents: [agent] },
       shells: [worker, nested],
@@ -105,7 +105,9 @@ describe("Duet tasks", () => {
         child("unrelated", { lineage: { ...lineage, parentThreadId: side.id } }),
       ],
     });
-    expect(important.map((t) => t.title).sort()).toEqual(["child", "fork", "nested", "side"]);
+    expect(important.map((t) => t.title).sort()).toEqual(["child", "fork", "side"]);
+    // A finished subagent of the worker has nothing to review.
+    expect(resolved.map((t) => t.title)).toEqual(["nested"]);
     expect(important.find((t) => t.title === "child")?.stop).toEqual({
       kind: "subagent",
       input: { threadId: parent, subagentId: agent.id },
@@ -227,18 +229,20 @@ describe("Duet tasks", () => {
       status: "completed" as const,
       result: "Finished",
     };
-    const { important } = deriveDuetTasks({
+    const { important, resolved } = deriveDuetTasks({
       ...base,
       relationships: [child("child", { status: "running" })],
       projection: { runs: [], subagents: [remote] },
     });
-    expect(important).toHaveLength(2);
-    const linked = important.find((task) => task.remote)!;
+    expect(important.map((task) => task.key)).toEqual(["thread:child"]);
+    // Its result went back to the agent that asked, so it waits in Resolved, still openable.
+    const linked = resolved.find((task) => task.remote)!;
     expect(linked).toMatchObject({
       remote: remoteChild,
       title: "Linked task",
-      preview: { lines: ["Finished"] },
+      state: "resolved",
       canSettle: false,
+      canReopen: false,
     });
     const host = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("everything"));
     useRightPanelStore.getState().open(host, "tasks");
@@ -361,6 +365,118 @@ it("reserves the one read for the top local Ready row even if its answer is blan
     deriveDuetTasks({ ...base, relationships, query: "third" }).important[0]?.readPreview,
   ).toBe(true);
   expect(extractDuetPreviewCard("first", "   ")).toBeNull();
+});
+
+describe("Finished helpers", () => {
+  const helper = (title: string, overrides: Partial<OrchestrationV2ThreadShell> = {}) =>
+    child(title, { lineage: { ...lineage, relationshipToParent: "subagent" }, ...overrides });
+  const pr = (state: "open" | "merged") => ({
+    host: "github.com",
+    repository: "o/r",
+    number: 7,
+    url: "https://github.com/o/r/pull/7",
+    source: "agent" as const,
+    linkedAt: "2026-12-14T00:00:00.000Z",
+    snapshot: { state } as never,
+    stack: null,
+  });
+  const derive = (relationships: OrchestrationV2ThreadShell[]) =>
+    deriveDuetTasks({
+      ...base,
+      relationships: relationships.map((s) => ({
+        ...s,
+        lineage: { ...s.lineage, sideChat: s.lineage.sideChat ?? true },
+      })),
+    });
+  const states = ({ important, resolved }: ReturnType<typeof derive>) =>
+    Object.fromEntries([...important, ...resolved].map((t) => [t.title, t.state]));
+
+  it("moves a finished helper to Resolved, openable but with no Settle or Reopen", () => {
+    const shells = [
+      helper("subagent"),
+      child("agent side chat", { createdBy: "agent" }),
+      helper("merged PR", { pullRequests: [pr("merged")] }),
+    ];
+    const { important, resolved } = derive(shells);
+    expect(important).toEqual([]);
+    expect(resolved.map((t) => [t.title, t.canSettle, t.canReopen, t.threadId])).toEqual(
+      shells.map((s) => [s.title, false, false, s.id]),
+    );
+    expect(canSettleTaskShell(helper("subagent"))).toBe(false);
+  });
+
+  it("keeps a finished helper with an open PR or a plan to approve Ready for review", () => {
+    expect(
+      states(
+        derive([
+          helper("open PR", { pullRequests: [pr("open")] }),
+          helper("branch PR", {
+            branchPullRequest: { ...pr("open"), projectId: child("x").projectId },
+          }),
+          helper("plan", { hasActionableProposedPlan: true }),
+        ]),
+      ),
+    ).toEqual({ "open PR": "ready", "branch PR": "ready", plan: "ready" });
+    expect(canSettleTaskShell(helper("open PR", { pullRequests: [pr("open")] }))).toBe(true);
+  });
+
+  it("keeps a helper waiting on a question or approval in Needs input", () => {
+    const request = { id: RuntimeRequestId.make("q"), createdAt: at(1) };
+    expect(
+      states(
+        derive([
+          helper("question", { pendingRuntimeRequest: { ...request, kind: "user_input" } }),
+          helper("approval", { pendingRuntimeRequest: { ...request, kind: "approval" } as never }),
+          helper("failed", { status: "failed" }),
+        ]),
+      ),
+    ).toEqual({ question: "needs_input", approval: "needs_input", failed: "needs_input" });
+  });
+
+  it("leaves a finished side chat the user started Ready for review", () => {
+    const { important } = derive([child("mine", { createdBy: "user" })]);
+    expect(important.map((t) => [t.title, t.state, t.canSettle])).toEqual([
+      ["mine", "ready", true],
+    ]);
+  });
+
+  it("shows Working while an idle turn still runs subagents, commands or waits on a child", () => {
+    const shells = [
+      child("subagent", {
+        pendingBackgroundTasks: [{ taskId: "a", kind: "subagent" }],
+      }),
+      child("command", {
+        pendingBackgroundTasks: [{ taskId: "sleep", kind: "command" }],
+      }),
+      helper("counted", { runningSubagentCount: 1 }),
+      child("child wait", { blockedOnThreadWait: true }),
+    ];
+    expect(states(derive(shells))).toEqual({
+      subagent: "working",
+      command: "working",
+      counted: "working",
+      "child wait": "working",
+    });
+    expect(shells.map((shell) => canSettleTaskShell(shell))).toEqual([false, false, false, false]);
+  });
+
+  it("resolves a finished subagent with no thread of its own", () => {
+    const done = {
+      ...agent,
+      childThreadId: null,
+      status: "completed" as const,
+      completedAt: at(3),
+    };
+    const { important, resolved } = deriveDuetTasks({
+      ...base,
+      projection: { runs: [], subagents: [done] },
+    });
+    expect([important.length, resolved.map((t) => t.title)]).toEqual([0, ["Worker"]]);
+    const mine = { ...done, createdBy: "user" as const };
+    expect(
+      deriveDuetTasks({ ...base, projection: { runs: [], subagents: [mine] } }).important[0]?.state,
+    ).toBe("ready");
+  });
 });
 
 describe("Everything queue", () => {
