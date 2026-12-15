@@ -19,9 +19,8 @@ import {
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
 import { encodeSpeechPcm16 } from "@t3tools/shared/speech";
 
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
-import { m } from "../i18n/messages";
 import { newMessageId } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";

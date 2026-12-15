@@ -1,8 +1,7 @@
 // Fork-only: continuous hands-free VAD + Push-to-Talk 16 kHz PCM capture for Voice Mode.
 // Reuses T3's `pcmWorklet.ts` (16 kHz mono resampler + level meter) and microphone priority order.
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
-import { m } from "../i18n/messages";
 import { chooseRecordingMicrophone } from "../speech/browserMicrophones";
 import workletUrl from "../speech/pcmWorklet.ts?worker&url";
 import { requestMicrophone } from "../speech/requestMicrophone";

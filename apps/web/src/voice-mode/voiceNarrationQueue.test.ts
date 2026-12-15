@@ -4,7 +4,7 @@ import type { EnvironmentId, SpeechSynthesisCatalog, ThreadId } from "@t3tools/c
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useVoiceModeStore } from "./voiceModeStore";
-import { VoiceNarrationQueue } from "./voiceNarrationQueue";
+import { prefersLocalKokoro, VoiceNarrationQueue } from "./voiceNarrationQueue";
 
 const envId = "env-local" as EnvironmentId;
 const refA = scopeThreadRef(envId, "thread-a" as ThreadId);
@@ -222,6 +222,222 @@ describe("VoiceNarrationQueue", () => {
     // Must pick the actually-installed non-first model and NOT double-multiply speed!
     expect(synthModels).toEqual(["pocket-tts-small"]);
     expect(playbackRates).toEqual([1]);
+  });
+
+  describe("free local Kokoro", () => {
+    interface KokoroHarness {
+      readonly queue: VoiceNarrationQueue;
+      readonly kokoroCalls: Array<{ text: string; voice: string; speed: number }>;
+      readonly streamCalls: Array<{ provider: string; text: string }>;
+      readonly systemSpoken: string[];
+      readonly plays: Array<{ url: string; rate: number; volume: number; finish: () => void }>;
+      readonly revoked: string[];
+    }
+
+    function createKokoroQueue(options: { readonly kokoroFails?: boolean } = {}): KokoroHarness {
+      const kokoroCalls: KokoroHarness["kokoroCalls"] = [];
+      const streamCalls: KokoroHarness["streamCalls"] = [];
+      const systemSpoken: string[] = [];
+      const plays: KokoroHarness["plays"] = [];
+      const revoked: string[] = [];
+      const queue = new VoiceNarrationQueue({
+        resolveConnection: () => fakeConnection,
+        playChime: () => {},
+        synthesizeLocalKokoro: async (payload) => {
+          kokoroCalls.push({ ...payload });
+          if (options.kokoroFails) {
+            throw new Error("Local Kokoro voice failed (HTTP 503): Local voice is off");
+          }
+          const url = `blob:kokoro-${kokoroCalls.length}`;
+          return { url, revoke: () => revoked.push(url) };
+        },
+        startStreamSynthesis: async (_prep, provider, payload) => {
+          streamCalls.push({ provider, text: payload.text });
+          return { url: `stream://${provider}` };
+        },
+        createStreamPlayer: (url, rate, volume) => {
+          let finish: () => void = () => {};
+          const done = new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          return {
+            kind: "stream",
+            play: () => {
+              plays.push({ url, rate, volume, finish });
+              return done;
+            },
+            stop: () => finish(),
+          };
+        },
+        createSystemPlayer: (text) => {
+          systemSpoken.push(text);
+          return { kind: "system", play: async () => {}, stop: () => {} };
+        },
+      });
+      return { queue, kokoroCalls, streamCalls, systemSpoken, plays, revoked };
+    }
+
+    const say = (queue: VoiceNarrationQueue, threadKey: string, text: string) =>
+      queue.enqueue({ threadKey, threadTitle: "Hub", environmentId: envId, text });
+
+    it("Auto picks free local Kokoro over a paid ElevenLabs key, and frees the clip when it ends", async () => {
+      const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "auto", ttsSpeed: 1.25 });
+      const h = createKokoroQueue();
+      h.queue.setEnvironmentCapabilities({
+        elevenLabsKeyAvailable: true,
+        localKokoroAvailable: true,
+      });
+
+      say(h.queue, keyA, "Kokoro speaks first.");
+      await vi.waitFor(() => expect(h.plays).toHaveLength(1));
+      expect(h.kokoroCalls).toEqual([
+        { text: "Kokoro speaks first.", voice: "am_eric", speed: 1.25 },
+      ]);
+      expect(h.streamCalls).toEqual([]);
+      // Kokoro already applied the speed, so playback runs at 1x and full volume.
+      expect(h.plays[0]).toMatchObject({ url: "blob:kokoro-1", rate: 1, volume: 1 });
+      expect(useVoiceModeStore.getState().effectiveTtsLabel).toBe("Local Kokoro");
+      expect(h.revoked).toEqual([]);
+
+      h.plays[0]!.finish();
+      await vi.waitFor(() => expect(h.revoked).toEqual(["blob:kokoro-1"]));
+      await vi.waitFor(() => expect(h.queue.isSpeaking()).toBe(false));
+    });
+
+    it("needs no T3 connection, and uses the thread's own Kokoro voice", async () => {
+      const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "local" });
+      useVoiceModeStore.getState().setThreadVoice(keyA, { voiceId: "bf_emma", voiceName: "Emma" });
+      const kokoroCalls: string[] = [];
+      const queue = new VoiceNarrationQueue({
+        resolveConnection: () => null,
+        synthesizeLocalKokoro: async (payload) => {
+          kokoroCalls.push(payload.voice);
+          return { url: "blob:x" };
+        },
+        createStreamPlayer: () => ({ kind: "stream", play: async () => {}, stop: () => {} }),
+      });
+      queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
+      say(queue, keyA, "No connection needed.");
+      await vi.waitFor(() => expect(kokoroCalls).toEqual(["bf_emma"]));
+    });
+
+    it("frees the clip on stop and when a prefetched clip is dropped before it plays", async () => {
+      const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "auto" });
+      const h = createKokoroQueue();
+      h.queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
+
+      say(h.queue, keyA, "First sentence plays.");
+      say(h.queue, keyA, "Second sentence waits.");
+      await vi.waitFor(() => {
+        expect(h.plays).toHaveLength(1);
+        // Lookahead already made the second clip.
+        expect(h.kokoroCalls).toHaveLength(2);
+      });
+
+      h.queue.stopAll();
+      await vi.waitFor(() =>
+        expect([...h.revoked].sort()).toEqual(["blob:kokoro-1", "blob:kokoro-2"]),
+      );
+      expect(h.plays).toHaveLength(1);
+    });
+
+    it("plays a Kokoro whisper hushed and a little faster", async () => {
+      const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "auto", ttsSpeed: 1 });
+      const h = createKokoroQueue();
+      h.queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
+      h.queue.enqueue({
+        threadKey: keyA,
+        threadTitle: "Hub",
+        environmentId: envId,
+        text: "Quiet thought.",
+        kind: "whisper",
+      });
+      await vi.waitFor(() => expect(h.plays).toHaveLength(1));
+      expect(h.plays[0]).toMatchObject({ rate: 1.15, volume: 0.32 });
+      expect(h.kokoroCalls[0]!.speed).toBe(1);
+    });
+
+    it("falls back to ElevenLabs when Kokoro answers 503, and stops asking Kokoro", async () => {
+      const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "auto" });
+      const h = createKokoroQueue({ kokoroFails: true });
+      h.queue.setEnvironmentCapabilities({
+        elevenLabsKeyAvailable: true,
+        localKokoroAvailable: true,
+      });
+
+      say(h.queue, keyA, "Server went away.");
+      await vi.waitFor(() => expect(h.plays).toHaveLength(1));
+      expect(h.kokoroCalls).toHaveLength(1);
+      expect(h.streamCalls).toEqual([{ provider: "elevenlabs", text: "Server went away." }]);
+      expect(useVoiceModeStore.getState().sessions[keyA]?.lastError).toContain(
+        "Local Kokoro fell back to ElevenLabs",
+      );
+
+      h.plays[0]!.finish();
+      say(h.queue, keyA, "Next sentence too.");
+      await vi.waitFor(() => expect(h.plays).toHaveLength(2));
+      expect(h.kokoroCalls).toHaveLength(1);
+      expect(h.streamCalls.map((call) => call.provider)).toEqual(["elevenlabs", "elevenlabs"]);
+    });
+
+    it("falls back to the System voice when Kokoro fails and nothing else is set up", async () => {
+      const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "auto" });
+      const h = createKokoroQueue({ kokoroFails: true });
+      h.queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
+
+      say(h.queue, keyA, "Never silent.");
+      await vi.waitFor(() => expect(h.systemSpoken).toEqual(["Never silent."]));
+      expect(h.streamCalls).toEqual([]);
+    });
+
+    it("keeps T3's own local model when one is picked, and Kokoro off when it is not ready", async () => {
+      const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
+      useVoiceModeStore
+        .getState()
+        .updateSettings({ ttsProvider: "local", ttsModel: "pocket-tts-small" });
+      const picked = createKokoroQueue();
+      picked.queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
+      say(picked.queue, keyA, "T3 local model.");
+      await vi.waitFor(() => expect(picked.plays).toHaveLength(1));
+      expect(picked.kokoroCalls).toEqual([]);
+      expect(picked.streamCalls).toEqual([{ provider: "local", text: "T3 local model." }]);
+
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "auto", ttsModel: "" });
+      const offline = createKokoroQueue();
+      offline.queue.setEnvironmentCapabilities({ elevenLabsKeyAvailable: true });
+      say(offline.queue, keyA, "Kokoro not ready.");
+      await vi.waitFor(() => expect(offline.plays).toHaveLength(1));
+      expect(offline.kokoroCalls).toEqual([]);
+      expect(offline.streamCalls.map((call) => call.provider)).toEqual(["elevenlabs"]);
+    });
+
+    it("honors an explicit ElevenLabs or Local Read Aloud pick under Auto", () => {
+      const base = {
+        preferredProvider: "auto" as const,
+        preferredModel: "",
+        localKokoroAvailable: true,
+      };
+      expect(prefersLocalKokoro({ ...base, readAloudProvider: "off" })).toBe(true);
+      expect(prefersLocalKokoro({ ...base, readAloudProvider: undefined })).toBe(true);
+      expect(prefersLocalKokoro({ ...base, readAloudProvider: "system" })).toBe(true);
+      expect(prefersLocalKokoro({ ...base, readAloudProvider: "elevenlabs" })).toBe(false);
+      expect(prefersLocalKokoro({ ...base, readAloudProvider: "local" })).toBe(false);
+      expect(
+        prefersLocalKokoro({ ...base, preferredProvider: "elevenlabs", readAloudProvider: "off" }),
+      ).toBe(false);
+      expect(
+        prefersLocalKokoro({ ...base, preferredProvider: "system", readAloudProvider: "off" }),
+      ).toBe(false);
+      expect(
+        prefersLocalKokoro({ ...base, localKokoroAvailable: false, readAloudProvider: "off" }),
+      ).toBe(false);
+    });
   });
 
   describe("whispered thinking", () => {

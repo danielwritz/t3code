@@ -81,9 +81,7 @@ describe("useVoiceModeStore", () => {
     expect(useVoiceModeStore.getState().settings.silenceMs).toBe(400);
   });
 
-  it("defaults the Call Desk orb to Daniel's amber hexagon and threads to auto", () => {
-    expect(DEFAULT_VOICE_MODE_SETTINGS.callDeskOrbPalette).toBe("amber");
-    expect(DEFAULT_VOICE_MODE_SETTINGS.callDeskOrbShape).toBe("hexagon");
+  it("defaults thread orbs to auto, which dresses the first orb in the amber hexagon", () => {
     expect(DEFAULT_VOICE_MODE_SETTINGS.threadOrbPalette).toBe("auto");
     expect(DEFAULT_VOICE_MODE_SETTINGS.threadOrbShape).toBe("auto");
     expect(DEFAULT_VOICE_MODE_SETTINGS.perThreadOrb).toEqual({});
@@ -92,25 +90,19 @@ describe("useVoiceModeStore", () => {
   it("saves orb colour and shape picks and drops invalid ones", () => {
     const store = () => useVoiceModeStore.getState();
     store().updateSettings({
-      callDeskOrbPalette: "cyan",
-      callDeskOrbShape: "circle",
       threadOrbPalette: "violet",
       threadOrbShape: "clover",
     });
     expect(store().settings).toMatchObject({
-      callDeskOrbPalette: "cyan",
-      callDeskOrbShape: "circle",
       threadOrbPalette: "violet",
       threadOrbShape: "clover",
     });
     const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
-    expect(saved.callDeskOrbShape).toBe("circle");
+    expect(saved.threadOrbShape).toBe("clover");
     expect(saved.threadOrbPalette).toBe("violet");
 
     // Unknown values fall back to the defaults instead of breaking the orbs.
     store().updateSettings({
-      callDeskOrbPalette: "plaid" as never,
-      callDeskOrbShape: "star" as never,
       threadOrbPalette: "neon" as never,
       threadOrbShape: 7 as never,
       perThreadOrb: {
@@ -121,8 +113,6 @@ describe("useVoiceModeStore", () => {
         junk: "nope",
       } as never,
     });
-    expect(store().settings.callDeskOrbPalette).toBe("amber");
-    expect(store().settings.callDeskOrbShape).toBe("hexagon");
     expect(store().settings.threadOrbPalette).toBe("auto");
     expect(store().settings.threadOrbShape).toBe("auto");
     expect(store().settings.perThreadOrb).toEqual({
@@ -155,10 +145,27 @@ describe("useVoiceModeStore", () => {
     const fresh = await import("./voiceModeStore");
     const settings = fresh.useVoiceModeStore.getState().settings;
     expect(settings.ttsSpeed).toBe(1.25);
-    expect(settings.callDeskOrbPalette).toBe("amber");
-    expect(settings.callDeskOrbShape).toBe("hexagon");
     expect(settings.threadOrbPalette).toBe("auto");
     expect(settings.perThreadOrb).toEqual({});
+  });
+
+  it("still loads settings saved with the retired Call Desk orb look, and drops those keys", async () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        ttsSpeed: 1.25,
+        callDeskOrbPalette: "rose",
+        callDeskOrbShape: "clover",
+        threadOrbPalette: "mint",
+      }),
+    );
+    vi.resetModules();
+    const fresh = await import("./voiceModeStore");
+    const settings = fresh.useVoiceModeStore.getState().settings;
+    expect(settings.ttsSpeed).toBe(1.25);
+    expect(settings.threadOrbPalette).toBe("mint");
+    expect(settings).not.toHaveProperty("callDeskOrbPalette");
+    expect(settings).not.toHaveProperty("callDeskOrbShape");
   });
 
   it("waits 1.5s of silence by default and moves both old defaults up", () => {

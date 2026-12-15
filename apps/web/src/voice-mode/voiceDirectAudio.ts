@@ -12,9 +12,8 @@ import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { runAttachmentUploadCycle } from "@t3tools/client-runtime/state/attachments";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
-import { m } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { attachmentEnvironment } from "../state/attachments";
 import { readEnvironmentScope, readPreparedConnection } from "../state/session";

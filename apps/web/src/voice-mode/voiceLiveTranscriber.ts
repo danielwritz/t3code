@@ -15,10 +15,9 @@ import type {
   SpeechStreamText,
   SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
 import { getClientSettings } from "../hooks/useSettings";
-import { m } from "../i18n/messages";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 
 const MAX_PENDING_SAMPLES = 16_000 * 90;

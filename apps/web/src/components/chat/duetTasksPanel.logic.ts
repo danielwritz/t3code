@@ -12,10 +12,12 @@ import type {
   OrchestrationV2ThreadShell,
   ThreadId,
 } from "@t3tools/contracts";
-import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  backgroundWorkNeedsUserAction,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
-import { msg } from "gt-react";
-import { m } from "~/i18n/messages";
+import { mSource as m, msg } from "gt-react";
 
 type Shell = OrchestrationV2ThreadShell;
 type State = "working" | "needs_input" | "ready" | "resolved";
@@ -95,6 +97,26 @@ function classify(status: string, shell: Shell | null): State {
   return working.has(status) || shell?.activeRunId != null ? "working" : "ready";
 }
 
+/** Whether a task's thread can be settled now: done, not waiting on an answer or awaited work. */
+export function canSettleTaskShell(
+  shell: Shell | null,
+  status: string = shell?.activityRunStatus ?? shell?.status ?? "idle",
+) {
+  if (!shell) return false;
+  const state = classify(status, shell);
+  return (
+    (state === "ready" || state === "needs_input") &&
+    !shell.pendingRuntimeRequest &&
+    !backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? []) &&
+    // The server refuses to settle while awaited background work runs.
+    !backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) &&
+    !shell.activeRunId &&
+    !shell.activityRunStatus &&
+    !working.has(shell.status) &&
+    shell.status !== "waiting"
+  );
+}
+
 function taskFromShell(
   shell: Shell | null,
   row: ThreadSubagentOverviewRow | undefined,
@@ -122,15 +144,7 @@ function taskFromShell(
     title,
     state,
     remote: agent?.remoteChild,
-    canSettle:
-      !!shell &&
-      (state === "ready" || state === "needs_input") &&
-      !shell.pendingRuntimeRequest &&
-      !backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? []) &&
-      !shell.activeRunId &&
-      !shell.activityRunStatus &&
-      !working.has(shell.status) &&
-      shell.status !== "waiting",
+    canSettle: canSettleTaskShell(shell, status),
     canReopen:
       state === "resolved" &&
       shell?.settledAt != null &&
