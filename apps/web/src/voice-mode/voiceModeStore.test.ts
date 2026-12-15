@@ -31,7 +31,7 @@ describe("useVoiceModeStore", () => {
     expect(useVoiceModeStore.getState().micTargetKey).toBe(keyA);
     expect(useVoiceModeStore.getState().sessions[keyA]?.phase).toBe("listening");
 
-    const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Vanguard" });
+    const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
     expect(useVoiceModeStore.getState().sessionOrder).toEqual([keyA, keyB]);
     expect(useVoiceModeStore.getState().micTargetKey).toBe(keyB);
     expect(useVoiceModeStore.getState().sessions[keyA]?.phase).toBe("watching");

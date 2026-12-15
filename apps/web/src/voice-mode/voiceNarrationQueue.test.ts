@@ -21,7 +21,7 @@ describe("VoiceNarrationQueue", () => {
 
   it("prefetches sentence N+1 while sentence N plays and serializes multi-thread speaker switches", async () => {
     const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
-    const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Vanguard" });
+    const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
     useVoiceModeStore.getState().updateSettings({ ttsProvider: "elevenlabs", speakerChimes: true });
 
     const synthCalls: string[] = [];
@@ -60,7 +60,7 @@ describe("VoiceNarrationQueue", () => {
     });
     queue.enqueue({
       threadKey: keyB,
-      threadTitle: "Vanguard",
+      threadTitle: "Library",
       environmentId: envId,
       text: "Build finished.",
     });
@@ -72,7 +72,7 @@ describe("VoiceNarrationQueue", () => {
     });
 
     expect(synthCalls[0]).toBe("First update from hub.");
-    expect(synthCalls[1]).toBe("In Vanguard: Build finished.");
+    expect(synthCalls[1]).toBe("In Library: Build finished.");
 
     // Finish first playback -> second plays and triggers speaker switch chime.
     startedPlays[0]!.finish();
@@ -687,7 +687,7 @@ describe("VoiceNarrationQueue", () => {
 
     it("cuts whispers for one thread without firing onStop, then plays the reply at full volume", async () => {
       const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
-      const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Vanguard" });
+      const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
       useVoiceModeStore.getState().updateSettings({ ttsProvider: "elevenlabs", ttsSpeed: 1 });
       const { queue, plays, stops, say } = createWhisperQueue();
 
@@ -721,7 +721,7 @@ describe("VoiceNarrationQueue", () => {
 
     it("lets another thread's reply cut in at once, still announced as a speaker change", async () => {
       const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
-      const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Vanguard" });
+      const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
       useVoiceModeStore.getState().updateSettings({ ttsProvider: "elevenlabs", ttsSpeed: 1 });
       const { plays, chimes, say } = createWhisperQueue();
 
