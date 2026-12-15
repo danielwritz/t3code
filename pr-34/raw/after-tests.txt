@@ -1,0 +1,122 @@
+note: You are running `vp test` as a Vite+ built-in command. If you meant to run the test npm script, use `vpr test` instead.
+The `css.devSourcemap` option is deprecated. Please use `dev.sourcemap.css` instead.
+The `css.devSourcemap` option is deprecated. Please use `dev.sourcemap.css` instead.
+The `css.devSourcemap` option is deprecated. Please use `dev.sourcemap.css` instead.
+
+ RUN  v5.1.2 /home/user/t3/apps/web
+
+ ✓  unit  src/components/voice/voiceOrbModel.test.ts (27 tests) 296ms
+ ✓  unit  src/voice-mode/voiceTextFormatter.test.ts (11 tests) 44ms
+ ✓  unit  src/voice-mode/voiceModeStore.test.ts (12 tests) 2298ms
+   ✓ useVoiceModeStore (12)
+     ✓ loads settings saved before orb looks existed 387ms
+     ✓ still loads settings saved with the retired Call Desk orb look, and drops those keys 378ms
+     ✓ moves a saved 1.15s pause up on load and keeps a custom one 593ms
+     ✓ defaults spoken reply style to brief, migrates legacy concise off, and persists picks 609ms
+stdout | src/voice-mode/VoiceModeRuntime.browser.test.tsx > VoiceModeRuntime regressions > sends consecutive utterances in FIFO order without aborting on new speech or Mute, and aborts only on leaving the call
+[16:22:14.719] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | src/voice-mode/VoiceModeRuntime.browser.test.tsx > VoiceModeRuntime regressions > ignores older history pages loaded on scroll-up while speaking genuinely new replies
+[16:22:14.978] WARN (#105): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+ ✓  browser (chromium)  src/voice-mode/VoiceModeRuntime.browser.test.tsx (16 tests) 1933ms
+   ✓ VoiceModeRuntime regressions (7)
+     ✓ sends consecutive utterances in FIFO order without aborting on new speech or Mute, and aborts only on leaving the call 499ms
+stdout | unknown test
+[16:22:17.782] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice Mode UI indicators & mute controls > shows idle Voice button in header, joins call on click, shows speaking & muted states
+[16:22:17.983] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | unknown test
+[16:22:18.022] WARN (#105): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice Mode UI indicators & mute controls > picks orb shapes and colours in Settings → Voice and shows them live
+[16:22:19.034] WARN (#112): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | unknown test
+[16:22:20.815] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice Mode UI indicators & mute controls > shows each Thread Voice session as its own coloured orb with a hover card that pins from its header
+[16:22:21.106] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | unknown test
+[16:22:21.106] WARN (#105): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice Mode UI indicators & mute controls > shows each Thread Voice session as its own coloured orb with a hover card that pins from its header
+[16:22:22.201] WARN (#112): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+(node:11929) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:12110) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:12079) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+stdout | unknown test
+[16:22:23.855] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+ ✓  unit  src/voice-mode/voiceLiveTranscriber.test.ts (4 tests) 73ms
+ ✓  unit  src/voice-mode/voiceMicCapture.test.ts (7 tests) 32ms
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice Mode UI indicators & mute controls > drags the orb cluster within the viewport and a double-click on the grip sends it home
+[16:22:24.185] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | unknown test
+[16:22:24.184] WARN (#105): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+ ✓  unit  src/voice-mode/localKokoroTts.test.ts (9 tests) 94ms
+stderr | src/components/voice/VoiceModeUi.browser.test.tsx > Voice turns in the timeline > shows a Direct Provider Audio turn as its transcript with the clip tucked away
+[legend-list] recycleItems was not provided, so it defaults to false. Set recycleItems explicitly to true for better performance with recycling-aware rows, or false to preserve remount-on-reuse behavior.
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice turns in the timeline > shows a Direct Provider Audio turn as its transcript with the clip tucked away
+[16:22:25.253] WARN (#112): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+ ✓  unit  src/voice-mode/voiceTranscriptStore.test.ts (3 tests) 155ms
+ ✓  unit  src/voice-mode/voiceNarrationQueue.test.ts (21 tests) 1566ms
+stdout | unknown test
+[16:22:26.929] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+ ✓  unit  src/voice-mode/voiceTone.test.ts (5 tests) 28ms
+stdout | src/components/voice/VoiceModeUi.browser.test.tsx > Voice turns in the timeline > offers the new pause lengths and the Stitch pauses switch
+[16:22:27.247] WARN (#46): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+stdout | unknown test
+[16:22:27.297] WARN (#105): Could not discover the primary environment. {
+  error: [ConnectionTransientError: Remote environment endpoint returned an invalid response from http://127.0.0.1:21265/.well-known/t3/environment.],
+}
+ ✓  unit  src/voice-mode/voiceMessageFormat.test.ts (3 tests) 8ms
+(node:12143) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+ ✓  unit  src/voice-mode/voiceDirectAudio.test.ts (5 tests) 11ms
+ ✓  browser (chromium)  src/components/voice/VoiceModeUi.browser.test.tsx (12 tests) 9831ms
+   ✓ Voice Mode UI indicators & mute controls (8)
+     ✓ shows idle Voice button in header, joins call on click, shows speaking & muted states 625ms
+     ✓ draws a distinct mouth and colour for every orb state 301ms
+     ✓ picks orb shapes and colours in Settings → Voice and shows them live 928ms
+     ✓ shows each Thread Voice session as its own coloured orb with a hover card that pins from its header 3768ms
+     ✓ drags the orb cluster within the viewport and a double-click on the grip sends it home 1018ms
+     ✓ clicks a Thread Voice orb to mute and unmute the mic in one click without opening a popover 502ms
+   ✓ Voice turns in the timeline (4)
+     ✓ shows a Direct Provider Audio turn as its transcript with the clip tucked away 468ms
+     ✓ transcribes an old clip on request and shows a gentle note when no speech model is ready 303ms
+     ✓ offers the new pause lengths and the Stitch pauses switch 1658ms
+
+ Test Files  13 passed (13)
+      Tests  135 passed (135)
+   Start at  16:21:36
+   Duration  51.10s (transform 53%, import 21%, setup 13%, tests 8%, worker 4%)
+

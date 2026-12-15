@@ -1,0 +1,15 @@
+~/apps/marketing$ astro check
+16:23:52 [types] Generated 227ms
+16:23:52 [check] Getting diagnostics for Astro files in /home/user/t3/apps/marketing...
+Result (44 files): 
+- 0 errors
+- 0 warnings
+- 0 hints
+
+
+$ effect-tsgo vp check apps/web/src/voice-mode/voiceNarrationQueue.ts apps/web/src/voice-mode/VoiceModeRuntime.tsx apps/web/src/voice-mode/voiceNarrationQueue.test.ts apps/web/src/voice-mode/VoiceModeRuntime.browser.test.tsx ⊘ cache disabled
+pass: All 4 files are correctly formatted (270ms, 4 threads)
+pass: Found no warnings, lint errors, or type errors in 4 files (3.9s, 4 threads)
+
+---
+vp run: 0/1 cache hit (0%), 2/2 successful. (Run `vp run --last-details` for full details)

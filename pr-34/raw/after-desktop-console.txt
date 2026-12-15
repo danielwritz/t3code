@@ -1,0 +1,3 @@
+WebSocket connection to 'ws://localhost:5733/ws?clientSurface=web&clientAppVersion=0.1.16&clientDeviceType=desktop&clientOs=Linux&clientWebDeployment=server&clientBrowser=Chrome&connectionMethod=direct&clientDevice=694d83232b6984b1839ade412d1f986d1705297f28bc2a865bf262c320268be6&orchestrationProtocol=2&clientCapabilities=settingsSecretReferences%2ChttpUsageLimitSources&frameParts=1&ackWindow=4' failed: HTTP Authentication failed; no valid credentials available
+Failed to load resource: net::ERR_CONNECTION_REFUSED
+Failed to load resource: net::ERR_CONNECTION_REFUSED
