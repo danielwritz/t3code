@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  DEFAULT_CALL_DESK_ORB_PALETTE,
-  DEFAULT_CALL_DESK_ORB_SHAPE,
   ORB_BAR_COUNT,
   ORB_BOIL_FPS,
   ORB_BOIL_FRAMES,
@@ -19,12 +17,10 @@ import {
   ORB_WHISPER_STROKE_WIDTH,
   THREAD_ORB_PALETTES,
   assignThreadOrbAppearance,
-  assignThreadOrbPalettes,
   barTargets,
   buildBarsPath,
   buildShapePath,
   buildWavePath,
-  callDeskOrbView,
   clampDragDelta,
   msToNextBoilTick,
   orbBoilFrame,
@@ -62,16 +58,6 @@ const quietThread = {
   pttActive: false,
   micLevel: 0,
   phase: "listening",
-  hasError: false,
-} as const;
-
-const quietDesk = {
-  phase: "listening",
-  micMuted: false,
-  speakerMuted: false,
-  micLevel: 0,
-  talkedRecently: false,
-  offline: false,
   hasError: false,
 } as const;
 
@@ -125,8 +111,6 @@ describe("Daniel's handcrafted orb preset", () => {
     expect(ORB_WHISPER_STROKE_WIDTH).toBe(2.2);
     expect(ORB_SPRING).toBe(360);
     expect(ORB_GAP_PX).toBe(28);
-    expect(DEFAULT_CALL_DESK_ORB_PALETTE).toBe("amber");
-    expect(DEFAULT_CALL_DESK_ORB_SHAPE).toBe("hexagon");
   });
 
   it("sizes the canvas for a 48px shape, 12px overhang and a 22px wave with no clipping", () => {
@@ -385,37 +369,47 @@ describe("voice orb pencil boil", () => {
 });
 
 describe("voice orb palettes", () => {
-  it("keeps a voice's colour and never repeats a colour on screen", () => {
-    const seeds = ["a", "b", "c", "d", "e"].map((key) => ({ key, seed: "same-voice" }));
-    const palettes = assignThreadOrbPalettes(seeds);
-    expect(new Set(Object.values(palettes)).size).toBe(THREAD_ORB_PALETTES.length - 1);
-    expect(assignThreadOrbPalettes([{ key: "x", seed: "voice-1" }]).x).toBe(
-      assignThreadOrbPalettes([{ key: "y", seed: "voice-1" }]).y,
-    );
-    // Five threads fill the five colours the amber Call Desk leaves free.
-    expect(Object.values(palettes)).not.toContain("amber");
-    expect(Object.values(assignThreadOrbPalettes(seeds.slice(0, 3), "cyan"))).not.toContain("cyan");
+  it("dresses the first auto orb in Daniel's amber hexagon, then steps to distinct looks", () => {
+    expect(THREAD_ORB_PALETTES).toEqual(["amber", "cyan", "violet", "mint", "rose", "peach"]);
+    expect(assignThreadOrbAppearance([{ key: "only", seed: "any-voice" }]).only).toEqual({
+      palette: "amber",
+      shape: "hexagon",
+    });
+    // Whatever the seed, the first orb is the amber hexagon.
+    for (const seed of ["voice-1", "voice-2", "zzz", ""]) {
+      expect(assignThreadOrbAppearance([{ key: "k", seed }]).k).toEqual({
+        palette: ORB_PRESET.palette,
+        shape: ORB_PRESET.shape,
+      });
+    }
+
+    const seeds = ["a", "b", "c", "d", "e", "f"].map((key) => ({ key, seed: `voice-${key}` }));
+    const looks = assignThreadOrbAppearance(seeds);
+    expect(looks.a).toEqual({ palette: "amber", shape: "hexagon" });
+    const all = Object.values(looks);
+    expect(new Set(all.map((look) => look.palette)).size).toBe(6);
+    expect(new Set(all.map((look) => look.shape)).size).toBe(6);
+    // Later auto orbs keep their palette's natural shape when it is free.
+    for (const look of all.slice(1)) {
+      if (look.shape !== ORB_SHAPES[look.palette]) {
+        expect(
+          all.some((other) => other !== look && other.shape === ORB_SHAPES[look.palette]),
+        ).toBe(true);
+      }
+    }
   });
 
-  it("gives auto threads distinct colours and shapes, skipping the Call Desk's first", () => {
-    const seeds = ["a", "b", "c", "d", "e"].map((key) => ({ key, seed: `voice-${key}` }));
-    const looks = Object.values(
-      assignThreadOrbAppearance(seeds, { callDesk: { palette: "amber", shape: "hexagon" } }),
-    );
-    expect(new Set(looks.map((look) => look.palette)).size).toBe(5);
-    expect(new Set(looks.map((look) => look.shape)).size).toBe(5);
-    expect(looks.map((look) => look.palette)).not.toContain("amber");
-    expect(looks.map((look) => look.shape)).not.toContain("hexagon");
-    // An auto thread keeps its palette's natural shape when it is free.
-    for (const look of looks) expect(look.shape).toBe(ORB_SHAPES[look.palette]);
+  it("keeps a later voice's colour stable by its seed and never repeats a colour on screen", () => {
+    const first = { key: "lead", seed: "lead-voice" };
+    const one = assignThreadOrbAppearance([first, { key: "x", seed: "voice-1" }]);
+    const two = assignThreadOrbAppearance([first, { key: "y", seed: "voice-1" }]);
+    expect(one.x).toEqual(two.y);
+    expect(one.x?.palette).not.toBe("amber");
 
-    // A cyan circle Call Desk pushes the peach thread (naturally a circle) onto another shape.
-    const custom = assignThreadOrbAppearance(
-      ["p", "q", "r", "s", "t"].map((key) => ({ key, seed: `s-${key}` })),
-      { callDesk: { palette: "cyan", shape: "circle" } },
+    const same = ["a", "b", "c", "d", "e", "f"].map((key) => ({ key, seed: "same-voice" }));
+    expect(new Set(Object.values(assignThreadOrbAppearance(same)).map((l) => l.palette)).size).toBe(
+      THREAD_ORB_PALETTES.length,
     );
-    expect(Object.values(custom).map((look) => look.shape)).not.toContain("circle");
-    expect(Object.values(custom).map((look) => look.palette)).not.toContain("cyan");
   });
 
   it("applies thread defaults and per-thread picks over auto", () => {
@@ -433,9 +427,14 @@ describe("voice orb palettes", () => {
     });
     expect(mixed.b).toEqual({ palette: "cyan", shape: "hexagon" });
     expect(mixed.a?.shape).toBe("triangle");
-    // Auto colours step past the colour thread b fixed for itself.
-    expect(mixed.a?.palette).not.toBe("cyan");
-    expect(mixed.a?.palette).not.toBe("amber");
+    // The first auto orb still wears amber, stepping past the colour thread b fixed for itself.
+    expect(mixed.a?.palette).toBe("amber");
+
+    // A thread that fixed amber for itself pushes the first auto orb onto the next colour.
+    const taken = assignThreadOrbAppearance(seeds, { overrides: { b: { palette: "amber" } } });
+    expect(taken.b?.palette).toBe("amber");
+    expect(taken.a?.palette).toBe("cyan");
+    expect(taken.a?.shape).toBe("hexagon");
   });
 });
 
@@ -463,23 +462,6 @@ describe("voice orb states", () => {
       threadOrbView({ ...quietThread, micTarget: false, micPhase: "speech-detected", micLevel: 1 })
         .state,
     ).toBe("idle");
-  });
-
-  it("maps the Call Desk phone call onto the same mouths", () => {
-    expect(callDeskOrbView(quietDesk)).toEqual({ state: "idle", badge: null });
-    expect(callDeskOrbView({ ...quietDesk, micLevel: 0.3 }).state).toBe("user-speaking");
-    expect(callDeskOrbView({ ...quietDesk, talkedRecently: true }).state).toBe("user-pause");
-    expect(callDeskOrbView({ ...quietDesk, phase: "speaking" }).state).toBe("speaking");
-    expect(callDeskOrbView({ ...quietDesk, phase: "thinking" }).state).toBe("working");
-    expect(callDeskOrbView({ ...quietDesk, phase: "connecting" }).state).toBe("working");
-    expect(callDeskOrbView({ ...quietDesk, micMuted: true })).toEqual({
-      state: "muted",
-      badge: "mic-off",
-    });
-    expect(callDeskOrbView({ ...quietDesk, phase: "idle", offline: true }).badge).toBe(
-      "needs-input",
-    );
-    expect(callDeskOrbView({ ...quietDesk, phase: "error", hasError: true }).badge).toBe("error");
   });
 });
 

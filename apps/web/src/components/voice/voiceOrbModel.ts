@@ -1,9 +1,6 @@
 // Fork-only: pure model for the floating Voice Orbs: palettes, states, and mouth geometry.
 // Kept free of React so the shapes the orb draws can be unit-tested frame by frame.
-import type { CallDeskPhase } from "../../voice-mode/callDeskClient";
 import {
-  DEFAULT_CALL_DESK_ORB_PALETTE,
-  DEFAULT_CALL_DESK_ORB_SHAPE,
   ORB_SHAPE_KINDS,
   type VoiceOrbAppearanceOverride,
   type VoiceOrbPalette,
@@ -12,12 +9,7 @@ import {
 import type { VoiceMicPhase, VoiceThreadPhase } from "../../voice-mode/voiceModeStore";
 
 export type { VoiceOrbPalette, VoiceOrbShape } from "../../voice-mode/voiceOrbAppearance";
-export {
-  DEFAULT_CALL_DESK_ORB_PALETTE,
-  DEFAULT_CALL_DESK_ORB_SHAPE,
-  ORB_PALETTES,
-  ORB_SHAPE_KINDS,
-} from "../../voice-mode/voiceOrbAppearance";
+export { ORB_PALETTES, ORB_SHAPE_KINDS } from "../../voice-mode/voiceOrbAppearance";
 
 /**
  * Daniel's handcrafted orb, dialled in the Voice Orbs lab (call/checks/voice-orbs-lab.html).
@@ -62,17 +54,15 @@ export type VoiceOrbState =
 /** Small status mark in the orb's corner, only when something needs a look. */
 export type VoiceOrbBadge = "mic-off" | "speaker-off" | "needs-input" | "error" | null;
 
-/** Order Thread Voice orbs pick colours in; the Call Desk's colour is skipped first. */
+/** Order Thread Voice orbs pick colours in: Daniel's amber first. */
 export const THREAD_ORB_PALETTES: ReadonlyArray<VoiceOrbPalette> = [
+  "amber",
   "cyan",
   "violet",
-  "amber",
   "mint",
   "rose",
   "peach",
 ];
-
-export const CALL_DESK_ORB_KEY = "call-desk";
 
 /**
  * SVG canvas: a 48px shape with 12px of mouth overhang each side (72 wide), and 56 tall so a
@@ -132,27 +122,23 @@ function firstFree<T>(list: ReadonlyArray<T>, start: number, taken: ReadonlySet<
 
 /**
  * Picks a colour and shape for each Thread Voice orb. A thread's own pick wins, then the thread
- * default; on "auto" a voice (or thread) keeps its colour by hashing its seed, and steps past colours
- * and shapes already on screen, the Call Desk's first, so every orb stands apart.
+ * default. On "auto" the first orb wears Daniel's handcrafted amber hexagon; later orbs keep a
+ * colour by hashing their voice (or thread) seed, and step past colours and shapes already on
+ * screen so every orb stands apart.
  */
 export function assignThreadOrbAppearance(
   seeds: ReadonlyArray<{ readonly key: string; readonly seed: string }>,
   options: {
-    readonly callDesk?: VoiceOrbAppearance;
     readonly palette?: "auto" | VoiceOrbPalette;
     readonly shape?: "auto" | VoiceOrbShape;
     readonly overrides?: Readonly<Record<string, VoiceOrbAppearanceOverride>>;
   } = {},
 ): Readonly<Record<string, VoiceOrbAppearance>> {
-  const callDesk = options.callDesk ?? {
-    palette: DEFAULT_CALL_DESK_ORB_PALETTE,
-    shape: DEFAULT_CALL_DESK_ORB_SHAPE,
-  };
   const defaultPalette = options.palette ?? "auto";
   const defaultShape = options.shape ?? "auto";
   const overrides = options.overrides ?? {};
-  const takenPalettes = new Set<VoiceOrbPalette>([callDesk.palette]);
-  const takenShapes = new Set<VoiceOrbShape>([callDesk.shape]);
+  const takenPalettes = new Set<VoiceOrbPalette>();
+  const takenShapes = new Set<VoiceOrbShape>();
   // Fixed picks claim their colour and shape before any "auto" orb chooses.
   for (const { key } of seeds) {
     const fixedPalette =
@@ -162,15 +148,18 @@ export function assignThreadOrbAppearance(
     if (fixedShape) takenShapes.add(fixedShape);
   }
   const result: Record<string, VoiceOrbAppearance> = {};
-  for (const { key, seed } of seeds) {
+  seeds.forEach(({ key, seed }, index) => {
     const override = overrides[key];
+    const first = index === 0;
     const palette =
       override?.palette ??
       (defaultPalette !== "auto"
         ? defaultPalette
         : firstFree(
             THREAD_ORB_PALETTES,
-            hashString(seed) % THREAD_ORB_PALETTES.length,
+            first
+              ? THREAD_ORB_PALETTES.indexOf(ORB_PRESET.palette)
+              : hashString(seed) % THREAD_ORB_PALETTES.length,
             takenPalettes,
           ));
     takenPalettes.add(palette);
@@ -178,22 +167,15 @@ export function assignThreadOrbAppearance(
       override?.shape ??
       (defaultShape !== "auto"
         ? defaultShape
-        : firstFree(ORB_SHAPE_KINDS, ORB_SHAPE_KINDS.indexOf(ORB_SHAPES[palette]), takenShapes));
+        : firstFree(
+            ORB_SHAPE_KINDS,
+            ORB_SHAPE_KINDS.indexOf(first ? ORB_PRESET.shape : ORB_SHAPES[palette]),
+            takenShapes,
+          ));
     takenShapes.add(shape);
     result[key] = { palette, shape };
-  }
-  return result;
-}
-
-/** Colours only, for callers that keep each palette's own shape. */
-export function assignThreadOrbPalettes(
-  seeds: ReadonlyArray<{ readonly key: string; readonly seed: string }>,
-  callDeskPalette: VoiceOrbPalette = DEFAULT_CALL_DESK_ORB_PALETTE,
-): Readonly<Record<string, VoiceOrbPalette>> {
-  const appearance = assignThreadOrbAppearance(seeds, {
-    callDesk: { palette: callDeskPalette, shape: ORB_SHAPES[callDeskPalette] },
   });
-  return Object.fromEntries(Object.entries(appearance).map(([key, value]) => [key, value.palette]));
+  return result;
 }
 
 /** Tone used when the audio gives no reading: halfway between deep and bright. */
@@ -419,7 +401,7 @@ export function orbMouthKind(state: VoiceOrbState): "bars" | "dots" | "wave" | "
 }
 
 /** Mic level at which a listening orb shows bars instead of pause dots. */
-export const ORB_TALKING_LEVEL = 0.06;
+const ORB_TALKING_LEVEL = 0.06;
 
 /** Bell-shaped weight for bar `index`: tallest in the middle, smallest at the edges. */
 export function barEnvelope(index: number): number {
@@ -721,40 +703,4 @@ export function threadOrbView(input: {
   if (working) return { state: "working", badge };
   if (micOff) return { state: "muted", badge };
   return { state: "idle", badge };
-}
-
-/** Call Desk orb: the phone call's phase mapped onto the same mouths. */
-export function callDeskOrbView(input: {
-  readonly phase: CallDeskPhase;
-  readonly micMuted: boolean;
-  readonly speakerMuted: boolean;
-  readonly micLevel: number;
-  readonly talkedRecently: boolean;
-  readonly offline: boolean;
-  readonly hasError: boolean;
-}): { readonly state: VoiceOrbState; readonly badge: VoiceOrbBadge } {
-  const live = input.phase !== "idle" && input.phase !== "error";
-  const badge: VoiceOrbBadge =
-    input.phase === "error" || (input.hasError && live)
-      ? "error"
-      : input.offline
-        ? "needs-input"
-        : live && input.speakerMuted
-          ? "speaker-off"
-          : live && input.micMuted
-            ? "mic-off"
-            : null;
-  switch (input.phase) {
-    case "connecting":
-    case "thinking":
-      return { state: "working", badge };
-    case "speaking":
-      return { state: "speaking", badge };
-    case "listening":
-      if (input.micMuted) return { state: "muted", badge };
-      if (input.micLevel >= ORB_TALKING_LEVEL) return { state: "user-speaking", badge };
-      return { state: input.talkedRecently ? "user-pause" : "idle", badge };
-    default:
-      return { state: "idle", badge };
-  }
 }

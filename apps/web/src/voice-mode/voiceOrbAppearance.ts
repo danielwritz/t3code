@@ -33,10 +33,6 @@ export const ORB_SHAPE_KINDS: ReadonlyArray<VoiceOrbShape> = [
   "clover",
 ];
 
-/** Daniel's handcrafted Call Desk orb: an amber hexagon. */
-export const DEFAULT_CALL_DESK_ORB_PALETTE: VoiceOrbPalette = "amber";
-export const DEFAULT_CALL_DESK_ORB_SHAPE: VoiceOrbShape = "hexagon";
-
 export function isVoiceOrbPalette(value: unknown): value is VoiceOrbPalette {
   return typeof value === "string" && (ORB_PALETTES as ReadonlyArray<string>).includes(value);
 }

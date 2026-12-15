@@ -69,6 +69,8 @@ function createTestHarness() {
     readConnection: () => null,
     readTranscriptionDestination: () => ({}),
     playChime: () => {},
+    // Never reach the real local voice server from a test.
+    probeLocalKokoro: async () => ({ available: false, loading: false }),
     createMicCapture: (config) => {
       micConfig = config;
       return {
@@ -962,5 +964,54 @@ describe("Voice clip stitching", () => {
       lookupVoiceTranscript(useVoiceTranscriptStore.getState(), { messageId: "message-voice-1" }),
     ).toMatchObject({ status: "ready", text: "Ship the build tonight" });
     useVoiceTranscriptStore.getState().resetForTests();
+  });
+});
+
+describe("Local Kokoro probe", () => {
+  it("probes free local Kokoro with no T3 connection, looks once more while it loads, and stops on leave", async () => {
+    using harness = createTestHarness();
+    type Status = { readonly available: boolean; readonly loading: boolean };
+    const capabilities: unknown[] = [];
+    const probes: Array<{
+      readonly signal: AbortSignal | undefined;
+      resolve: (s: Status) => void;
+    }> = [];
+    const drivers: Partial<VoiceRuntimeDrivers> = {
+      ...harness.drivers,
+      narrationQueue: {
+        ...harness.drivers.narrationQueue!,
+        setEnvironmentCapabilities: (caps) => {
+          capabilities.push(caps);
+        },
+      },
+      probeLocalKokoro: (options) =>
+        new Promise<Status>((resolve) => {
+          probes.push({ signal: options?.signal, resolve });
+        }),
+    };
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using _screen = await render(<VoiceModeRuntime drivers={drivers} />);
+    using _timers = fakeTimers();
+
+    // `readConnection` gives no T3 connection here, yet Kokoro is still asked.
+    expect(probes).toHaveLength(1);
+    await act(async () => probes[0]!.resolve({ available: false, loading: true }));
+    expect(capabilities).toEqual([{ localKokoroAvailable: false }]);
+
+    await advance(3_999);
+    expect(probes).toHaveLength(1);
+    await advance(1);
+    expect(probes).toHaveLength(2);
+    await act(async () => probes[1]!.resolve({ available: true, loading: false }));
+    expect(capabilities).toEqual([{ localKokoroAvailable: false }, { localKokoroAvailable: true }]);
+
+    // Kokoro is ready now, so no more looks are scheduled.
+    await advance(10_000);
+    expect(probes).toHaveLength(2);
+
+    await act(async () => {
+      useVoiceModeStore.getState().leaveThread(keyA);
+    });
+    expect(probes[1]!.signal?.aborted).toBe(true);
   });
 });

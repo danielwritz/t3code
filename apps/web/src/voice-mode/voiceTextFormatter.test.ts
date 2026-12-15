@@ -30,30 +30,59 @@ describe("formatMarkdownForSpeech", () => {
     expect(spoken).not.toContain("**");
   });
 
-  it("summarizes compact tables and skips giant tables gracefully", () => {
+  it("never reads table cells aloud, small or large", () => {
     const compact = [
+      "Here are the timings.",
+      "",
       "| Model | TTFB |",
       "|---|---|",
       "| v4 Turbo | 195 ms |",
       "| Flash | 388 ms |",
+      "",
+      "Turbo is fastest.",
     ].join("\n");
     const spokenCompact = formatMarkdownForSpeech(compact);
-    expect(spokenCompact).toContain("v4 Turbo: 195 ms.");
-    expect(spokenCompact).toContain("Flash: 388 ms.");
-    expect(spokenCompact).not.toContain("|");
+    expect(spokenCompact).toBe("Here are the timings. Turbo is fastest.");
 
     const large = [
       "| A | B |",
       "|---|---|",
-      "| 1 | a |",
-      "| 2 | b |",
-      "| 3 | c |",
-      "| 4 | d |",
-      "| 5 | e |",
-      "| 6 | f |",
-      "| 7 | g |",
+      ...Array.from({ length: 9 }, (_, i) => `| ${i} | cell${i} |`),
     ].join("\n");
-    expect(formatMarkdownForSpeech(large)).toBe("There is a summary table in chat.");
+    const spokenLarge = formatMarkdownForSpeech(large, { mentionSkippedCode: false });
+    expect(spokenLarge).toBe("");
+    for (const word of ["cell", "A", "B", "|"]) expect(spokenLarge).not.toContain(word);
+
+    // Tables without outer pipes and with aligned separators are tables too.
+    const bare = ["Name | Score", ":--- | ---:", "Ada | 10", "", "Done."].join("\n");
+    expect(formatMarkdownForSpeech(bare)).toBe("Done.");
+  });
+
+  it("says the table is on screen when a reply is only a table, and the details when code joins it", () => {
+    const tableOnly = ["| A | B |", "|---|---|", "| 1 | 2 |"].join("\n");
+    expect(formatMarkdownForSpeech(tableOnly, { mentionSkippedCode: true })).toBe(
+      "I put a table on screen.",
+    );
+    expect(
+      formatMarkdownForSpeech(tableOnly, { mentionSkippedCode: true, mentionSkippedTables: false }),
+    ).toBe("");
+    expect(formatMarkdownForSpeech(tableOnly)).toBe("");
+
+    const both = `${tableOnly}\n\n\`\`\`ts\nconst x = 1;\n\`\`\``;
+    expect(formatMarkdownForSpeech(both, { mentionSkippedCode: true })).toBe(
+      "I put the details on screen.",
+    );
+
+    // Flushing a table-only reply says so; prose before a table never adds the line.
+    expect(new StreamingSentenceExtractor().flush(tableOnly)).toEqual(["I put a table on screen."]);
+    const withProse = new StreamingSentenceExtractor().flush(`Here you go.\n\n${tableOnly}`);
+    expect(withProse).toEqual(["Here you go."]);
+  });
+
+  it("strips unclosed emphasis and stray pipes", () => {
+    expect(formatMarkdownForSpeech("This is **really important")).toBe("This is really important");
+    expect(formatMarkdownForSpeech("Keep ~~this and __that")).toBe("Keep this and that");
+    expect(formatMarkdownForSpeech("Pick one | or the other.")).toBe("Pick one or the other.");
   });
 
   it("mentions skipped code only when reply has no prose and mentionSkippedCode is true", () => {
@@ -112,6 +141,54 @@ describe("StreamingSentenceExtractor", () => {
       "Done checking ",
     );
     expect(trimUnfinishedMarkdownTail("First line.\n| col1 | col2")).toBe("First line.");
+  });
+
+  it("streams a table line by line without ever speaking its header or cells", () => {
+    const full = [
+      "Here is the comparison you asked for.",
+      "",
+      "| Engine | Cost per minute | First audio |",
+      "|---|---|---|",
+      "| Kokoro | free | 450 ms |",
+      "| ElevenLabs | paid | 195 ms |",
+      "",
+      "Kokoro is the free pick.",
+    ].join("\n");
+    const extractor = new StreamingSentenceExtractor();
+    const spoken: string[] = [];
+    // Feed it a few characters at a time, like a live stream.
+    for (let end = 1; end <= full.length; end += 3) {
+      spoken.push(...extractor.push(full.slice(0, end)));
+    }
+    spoken.push(...extractor.push(full));
+    spoken.push(...extractor.flush(full));
+    expect(spoken).toEqual(["Here is the comparison you asked for.", "Kokoro is the free pick."]);
+    const joined = spoken.join(" ");
+    for (const cell of ["Engine", "Cost", "ElevenLabs", "450", "paid", "|", "---"]) {
+      expect(joined).not.toContain(cell);
+    }
+
+    // A table with no outer pipes streams just as quietly.
+    const bare = "Two engines.\n\nEngine | Cost\n:--- | ---:\nKokoro | free\n\nDone now.";
+    const bareExtractor = new StreamingSentenceExtractor();
+    const bareSpoken: string[] = [];
+    for (let end = 1; end <= bare.length; end++) {
+      bareSpoken.push(...bareExtractor.push(bare.slice(0, end)));
+    }
+    bareSpoken.push(...bareExtractor.flush(bare));
+    expect(bareSpoken).toEqual(["Two engines.", "Done now."]);
+  });
+
+  it("drops a whole trailing table while it streams, even before its separator arrives", () => {
+    expect(trimUnfinishedMarkdownTail("Intro.\n| A | B |\n")).toBe("Intro.");
+    expect(trimUnfinishedMarkdownTail("Intro.\n| A | B |\n|---|--")).toBe("Intro.");
+    expect(trimUnfinishedMarkdownTail("Intro.\n| A | B |\n|---|---|\n| 1 | 2 |\n\n")).toBe(
+      "Intro.",
+    );
+    expect(trimUnfinishedMarkdownTail("Intro.\n| A | B |\n|---|---|\n| 1 | 2 |\nAfter")).toBe(
+      "Intro.\n| A | B |\n|---|---|\n| 1 | 2 |\nAfter",
+    );
+    expect(trimUnfinishedMarkdownTail("No table here.\n")).toBe("No table here.\n");
   });
 
   it("caps long whispered thoughts on a clause or word boundary", () => {
