@@ -113,7 +113,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
           <SidebarVoiceBadge threadKey={keyA} />
         </div>
         <div data-testid="row-b">
-          <ThreadVoiceCallButton threadRef={refB} threadTitle="Vanguard" />
+          <ThreadVoiceCallButton threadRef={refB} threadTitle="Library" />
           <SidebarVoiceBadge threadKey={keyB} />
         </div>
       </div>,
@@ -121,7 +121,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
 
     await act(async () => {
       useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
-      useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Vanguard" });
+      useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
     });
 
     await vi.waitFor(() => {
@@ -340,7 +340,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   it("shows each Thread Voice session as its own coloured orb with a hover card that pins from its header", async () => {
     using _voiceStore = useCleanVoiceStore();
     useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
-    useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Vanguard" });
+    useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
     // Mute the mic before render so headless browser never prompts for microphone permissions.
     useVoiceModeStore.getState().setMicMuted(true);
     useVoiceModeStore.getState().patchSession(keyB, {
@@ -365,7 +365,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
     expect(firstGlyph.dataset.voiceOrbPalette).toBe("amber");
     expect(firstGlyph.dataset.voiceOrbShape).toBe("hexagon");
     expect(document.querySelector("[data-call-desk]")).toBeNull();
-    // Vanguard holds the (muted) mic; Hub is watching, so it does not hear the user either.
+    // Library holds the (muted) mic; Hub is watching, so it does not hear the user either.
     const orbState = (key: string) =>
       document
         .querySelector(`[data-voice-orb-button="${key}"] [data-voice-orb]`)
@@ -375,7 +375,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
 
     // Hover raises the card; leaving drops it after a short grace.
     const orbA = page.getByRole("button", { name: /^Hub voice:/ });
-    const orbB = page.getByRole("button", { name: /^Vanguard voice:/ });
+    const orbB = page.getByRole("button", { name: /^Library voice:/ });
     const card = page.getByRole("region", { name: "Voice card" });
     await orbA.hover();
     await expect.element(card).toMatchTextContent(/Hub/);
@@ -383,7 +383,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
     await commands.resetPointer();
     await expect.element(card).not.toBeInTheDocument();
 
-    // Hovering Hub and pinning from the card header keeps Hub's card open; hovering Vanguard
+    // Hovering Hub and pinning from the card header keeps Hub's card open; hovering Library
     // previews it for a moment, then Hub's card returns.
     await orbA.hover();
     await expect.element(card).toMatchTextContent(/Hub/);
@@ -448,7 +448,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
     expect(subtitle()?.textContent).toContain("check the build");
     expect(subtitle()?.textContent).toContain("status now");
 
-    // Whispered thinking: gentle wave on Vanguard's orb, italic caption in its colour, muted.
+    // Whispered thinking: gentle wave on Library's orb, italic caption in its colour, muted.
     await act(async () => {
       useVoiceModeStore.getState().setMicState({ micPhase: "idle", liveTranscript: "" });
       useVoiceModeStore.getState().setSpeakingState({
@@ -463,7 +463,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
     expect(subtitle()?.querySelector("span")?.classList.contains("italic")).toBe(true);
     expect(subtitle()?.dataset.voiceOrbPalette).toBe(palettes[1]);
     await expect
-      .element(page.getByRole("button", { name: "Vanguard voice: Whispering" }))
+      .element(page.getByRole("button", { name: "Library voice: Whispering" }))
       .toBeInTheDocument();
 
     // A real reply: deep colour, full sine, a ticker caption with the sigmoid feather.
