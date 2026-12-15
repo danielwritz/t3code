@@ -65,6 +65,7 @@ import {
   toSubagentElapsedInput,
 } from "./threadSubagentsPanel.logic";
 import { DuetTasksBack, useDuetTasksBack } from "./DuetTasksContext";
+import { DuetTaskSettle } from "./DuetTaskSettle";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function SubagentPaneHeader(props: {
@@ -376,6 +377,7 @@ export default function SideThreadPane(props: {
             }
             side="bottom"
           />
+          <DuetTaskSettle threadRef={threadRef} />
           <Button
             variant="ghost"
             size="icon-xs"
@@ -462,6 +464,7 @@ export default function SideThreadPane(props: {
                   side="bottom"
                 />
               ) : null}
+              <DuetTaskSettle threadRef={threadRef} />
             </>
           }
         />

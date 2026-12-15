@@ -26,6 +26,7 @@ import {
 } from "~/rightPanelStore";
 import { backToDuetTasks, openDuetTask } from "./DuetTasksContext";
 import {
+  canSettleTaskShell,
   deriveDuetTasks,
   deriveEverythingTasks,
   familyOwners,
@@ -155,6 +156,21 @@ describe("Duet tasks", () => {
       ["busy", "working", false, "thread"],
       ["queued", "working", false, undefined],
     ]);
+  });
+
+  it("offers Settle on an open task only once its thread is done and settled nowhere", () => {
+    expect(
+      [
+        null,
+        child("done"),
+        child("busy", { status: "running" }),
+        child("waiting", { status: "waiting" }),
+        child("settled", { settledAt: at(1) }),
+        child("awaiting", {
+          pendingBackgroundTasks: [{ taskId: "sleep", kind: "command", awaited: true }],
+        }),
+      ].map((shell) => canSettleTaskShell(shell)),
+    ).toEqual([false, true, false, false, false, false]);
   });
 
   it("filters both lists by title without resurrecting resolved work", () => {
