@@ -6,10 +6,8 @@ import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { getCloudSpeechKeys, getSpeechSynthesisModels } from "@t3tools/client-runtime/voice-input";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 import { useEffect, useRef, useState } from "react";
-
-import { m } from "../i18n/messages";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentProviders } from "../state/environments";

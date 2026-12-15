@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
-import { mFallback } from "gt-react";
+import { mSource } from "gt-react";
 import {
   SidebarWaitAge,
   SidebarWaitAgePhase,
@@ -54,7 +54,7 @@ describe("WaitAgeLabel", () => {
     [24 * MINUTE, "24m", "text-warning-foreground/85"],
     [85 * MINUTE, "1h 25m", "text-error-foreground/85"],
   ])("shows %i ms as %s in %s", (waitMs, text, className) => {
-    const html = renderToStaticMarkup(<WaitAgeLabel waitMs={waitMs} resolve={mFallback} />);
+    const html = renderToStaticMarkup(<WaitAgeLabel waitMs={waitMs} resolve={mSource} />);
     expect(html).toContain(`>${text}<`);
     expect(html).toContain(className);
     expect(html).toContain("tabular-nums");
@@ -69,7 +69,7 @@ describe("WaitPhaseBreakdown", () => {
         phase="done"
         waitMs={85 * MINUTE}
         lastRunMs={18 * MINUTE}
-        resolve={mFallback}
+        resolve={mSource}
       />,
     );
     expect(html).toContain("Time in phase");
@@ -85,7 +85,7 @@ describe("WaitPhaseBreakdown", () => {
 
   it("omits Last run and the bar when the run's duration is not known", () => {
     const html = renderToStaticMarkup(
-      <WaitPhaseBreakdown phase="input" waitMs={6 * MINUTE} lastRunMs={null} resolve={mFallback} />,
+      <WaitPhaseBreakdown phase="input" waitMs={6 * MINUTE} lastRunMs={null} resolve={mSource} />,
     );
     expect(html).toContain("Waiting on input");
     expect(html).toContain(">6m<");
@@ -96,7 +96,7 @@ describe("WaitPhaseBreakdown", () => {
   it("names each phase plainly", () => {
     const label = (phase: Parameters<typeof WaitPhaseBreakdown>[0]["phase"]) =>
       renderToStaticMarkup(
-        <WaitPhaseBreakdown phase={phase} waitMs={MINUTE} lastRunMs={null} resolve={mFallback} />,
+        <WaitPhaseBreakdown phase={phase} waitMs={MINUTE} lastRunMs={null} resolve={mSource} />,
       );
     expect(label("woke")).toContain("Since woke");
     expect(label("approval")).toContain("Waiting on approval");

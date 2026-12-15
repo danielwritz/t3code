@@ -10,10 +10,9 @@ import {
   type SpeechSynthesisCatalog,
   type SpeechSynthesisProvider,
 } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
 import { getClientSettings } from "../hooks/useSettings";
-import { m } from "../i18n/messages";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 import { readPreparedConnection } from "../state/session";
 import { kokoroVoiceOrDefault, synthesizeLocalKokoroWav } from "./localKokoroTts";

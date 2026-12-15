@@ -1,7 +1,5 @@
 // Fork-only: turns streaming markdown into natural, low-latency spoken sentences for Voice Mode.
-import { msg } from "gt-react";
-
-import { m } from "../i18n/messages";
+import { mSource as m, msg } from "gt-react";
 
 const CODE_FENCE_PATTERN = /```[^\n]*\n?([\s\S]*?)```/g;
 const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
