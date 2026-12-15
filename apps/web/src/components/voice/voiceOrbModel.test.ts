@@ -466,11 +466,18 @@ describe("voice orb states", () => {
     expect(threadOrbView({ ...quietThread, threadMuted: true }).badge).toBe("speaker-off");
     expect(threadOrbView({ ...quietThread, phase: "needs-input" }).badge).toBe("needs-input");
     expect(threadOrbView({ ...quietThread, hasError: true }).badge).toBe("error");
-    // A watching thread never shows the user's own voice.
+    // A watching thread never shows the user's own voice: it does not hear them, so it looks muted.
     expect(
-      threadOrbView({ ...quietThread, micTarget: false, micPhase: "speech-detected", micLevel: 1 })
-        .state,
-    ).toBe("idle");
+      threadOrbView({ ...quietThread, micTarget: false, micPhase: "speech-detected", micLevel: 1 }),
+    ).toEqual({ state: "muted", badge: "mic-off" });
+    // A watching thread still shows its own work and its own speech.
+    expect(threadOrbView({ ...quietThread, micTarget: false, phase: "thinking" })).toEqual({
+      state: "working",
+      badge: "mic-off",
+    });
+    expect(threadOrbView({ ...quietThread, micTarget: false, speaking: true }).state).toBe(
+      "speaking",
+    );
   });
 });
 

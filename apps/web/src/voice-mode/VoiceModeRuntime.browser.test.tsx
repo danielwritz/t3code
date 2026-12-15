@@ -250,8 +250,8 @@ describe("VoiceModeRuntime regressions", () => {
       }),
     );
 
-    useVoiceModeStore.getState().setMicMuted(true);
     useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    useVoiceModeStore.getState().setMicMuted(true);
     await using screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
 
     expect(harness.enqueueSpy).not.toHaveBeenCalled();

@@ -50,6 +50,67 @@ describe("useVoiceModeStore", () => {
     expect(useVoiceModeStore.getState().sessions[keyB]?.phase).toBe("listening");
   });
 
+  /** True when the call with this key hears the user. */
+  const hears = (key: string) => {
+    const state = useVoiceModeStore.getState();
+    return state.micTargetKey === key && !state.micMuted;
+  };
+  const startOrders = [
+    { name: "A then B", first: refA, second: refB },
+    { name: "B then A", first: refB, second: refA },
+  ] as const;
+
+  it.each(startOrders)(
+    "a second call takes the mic from the open one, even a muted one ($name)",
+    (order) => {
+      const first = useVoiceModeStore.getState().joinThread({ threadRef: order.first, title: "1" });
+      expect(hears(first)).toBe(true);
+
+      const second = useVoiceModeStore
+        .getState()
+        .joinThread({ threadRef: order.second, title: "2" });
+      expect(hears(second)).toBe(true);
+      expect(hears(first)).toBe(false);
+
+      // Muting the second call, leaving it, then starting it again: the new call hears.
+      useVoiceModeStore.getState().setMicMuted(true);
+      expect(hears(second)).toBe(false);
+      useVoiceModeStore.getState().leaveThread(second);
+      useVoiceModeStore.getState().joinThread({ threadRef: order.second, title: "2" });
+      expect(hears(second)).toBe(true);
+      expect(hears(first)).toBe(false);
+    },
+  );
+
+  it.each(startOrders)(
+    "an orb's mic switch changes that call only, whichever call is newest ($name)",
+    (order) => {
+      const first = useVoiceModeStore.getState().joinThread({ threadRef: order.first, title: "1" });
+      const second = useVoiceModeStore
+        .getState()
+        .joinThread({ threadRef: order.second, title: "2" });
+
+      // The older call: one click gives it the mic, the newest call goes quiet.
+      useVoiceModeStore.getState().toggleThreadMic(first);
+      expect(hears(first)).toBe(true);
+      expect(hears(second)).toBe(false);
+
+      // Again: the older call mutes, the newest call stays muted.
+      useVoiceModeStore.getState().toggleThreadMic(first);
+      expect(hears(first)).toBe(false);
+      expect(hears(second)).toBe(false);
+
+      // The newest call: it alone hears, then it alone mutes.
+      useVoiceModeStore.getState().toggleThreadMic(second);
+      expect(hears(second)).toBe(true);
+      expect(hears(first)).toBe(false);
+      useVoiceModeStore.getState().toggleThreadMic(second);
+      expect(hears(second)).toBe(false);
+      expect(hears(first)).toBe(false);
+      expect(useVoiceModeStore.getState().sessionOrder).toEqual([first, second]);
+    },
+  );
+
   it("handles global mic mute, global speaker mute, and per-thread mute independently", () => {
     const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
     const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Game" });

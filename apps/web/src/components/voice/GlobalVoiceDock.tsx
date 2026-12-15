@@ -1,7 +1,7 @@
 // Fork-only: the floating Voice Orbs, mounted at the root `_chat` layout.
 // One draggable cluster holds one orb per Thread Voice session. It sits just above everything T3 stacks on the
 // composer (voiceOrbPlacement.ts), centred on the chat pane, and shrinks to a small row when there is no room. A single-line caption under the orbs (inline in the small row) shows what is being said; hovering an orb raises
-// its frosted card, and clicking a live orb mutes or unmutes the microphone.
+// its frosted card, and clicking an orb mutes or unmutes that call's mic. The mic reaches one call at a time.
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useGT } from "gt-react";
 import { EllipsisIcon, GripVerticalIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
@@ -166,7 +166,7 @@ function VoiceOrbCluster() {
   };
   const handleOrbClick = (key: string) => {
     clearTimeout(hoverTimer.current);
-    useVoiceModeStore.getState().toggleMicMuted();
+    useVoiceModeStore.getState().toggleThreadMic(key);
     if (pinnedKey !== key) setHoverKey(null);
   };
 
@@ -449,7 +449,7 @@ function ThreadOrb(
     <OrbButton
       {...props}
       orbKey={props.threadKey}
-      micMuted={micMuted}
+      micMuted={!micTarget || micMuted}
       label={gt`${{ title: session.title }} voice: ${{ status }}`}
     >
       <VoiceOrbGlyph

@@ -141,7 +141,7 @@ export function ThreadVoiceCard(props: {
   const speakingCaption = useVoiceModeStore((s) => s.speakingCaption);
   const effectiveTtsLabel = useVoiceModeStore((s) => s.effectiveTtsLabel);
   const statusLabel = useThreadVoiceStatusLabel(props.threadKey);
-  const toggleMicMuted = useVoiceModeStore((s) => s.toggleMicMuted);
+  const toggleThreadMic = useVoiceModeStore((s) => s.toggleThreadMic);
   const toggleSpeakerMuted = useVoiceModeStore((s) => s.toggleSpeakerMuted);
   const setPttActive = useVoiceModeStore((s) => s.setPttActive);
   const setMicTarget = useVoiceModeStore((s) => s.setMicTarget);
@@ -153,6 +153,8 @@ export function ThreadVoiceCard(props: {
   const liveWords = isMicTarget && Boolean(liveTranscript.trim() || liveTranscriptTentative.trim());
   const capturing = isMicTarget && (micPhase === "speech-detected" || pttActive);
   const errorText = (isMicTarget ? micError : null) || session.lastError;
+  // This call's own mic: only the mic target hears the user.
+  const micOff = !isMicTarget || micMuted;
 
   return (
     <>
@@ -238,21 +240,21 @@ export function ThreadVoiceCard(props: {
             <Button
               type="button"
               size="xs-pill"
-              variant={micMuted ? "destructive" : "secondary"}
+              variant={micOff ? "destructive" : "secondary"}
               data-voice-mic-mute
-              aria-pressed={micMuted}
-              aria-label={micMuted ? gt`Unmute microphone (Alt+M)` : gt`Mute microphone (Alt+M)`}
-              onClick={toggleMicMuted}
+              aria-pressed={micOff}
+              aria-label={micOff ? gt`Unmute microphone (Alt+M)` : gt`Mute microphone (Alt+M)`}
+              onClick={() => toggleThreadMic(props.threadKey)}
             />
           }
-          label={micMuted ? gt`Unmute mic (Alt+M)` : gt`Mute mic (Alt+M)`}
+          label={micOff ? gt`Unmute mic (Alt+M)` : gt`Mute mic (Alt+M)`}
         >
-          {micMuted ? (
+          {micOff ? (
             <MicOffIcon aria-hidden className="size-3.5" />
           ) : (
             <MicIcon aria-hidden className="size-3.5" />
           )}
-          <span>{micMuted ? gt`Mic off` : gt`Mic`}</span>
+          <span>{micOff ? gt`Mic off` : gt`Mic`}</span>
         </SharedTooltipTrigger>
 
         <SharedTooltipTrigger
