@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="345" viewBox="0 0 960 345"><rect width="960" height="345" fill="#fff"/>
+<text x="24" y="38" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#111">Before: no replay test</text><text x="24" y="64" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#555">live/usage-rings @ 26d7c39</text><rect x="24" y="96" width="852" height="200" fill="#f4f4f5" rx="10"/>
+<text x="48" y="140" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="17" fill="#333">apps/web/src/voice-mode/voiceReplay.*   (none)</text>
+<text x="48" y="180" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="17" fill="#333">• Nothing plays a recorded call through the real mic, runtime and narration queue.</text>
+<text x="48" y="212" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="17" fill="#333">• Nothing times a turn from the last voiced sample.</text>
+<text x="48" y="244" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="17" fill="#333">• Nothing scores missed, duplicate or wrong-call replies.</text></svg>
