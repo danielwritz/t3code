@@ -2,6 +2,7 @@
 // recognises them so a voice turn reads like a transcript instead of prompt boilerplate.
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 
+import { stripScreenThreadNote } from "../screenThread/screenThreadState";
 import type { VoiceReplyStyle } from "./voiceModeStore";
 
 // Each note is a standing note: it tells the agent the thread stays on a call for every turn that
@@ -68,12 +69,13 @@ export function directAudioPromptForStyle(style: VoiceReplyStyle): string {
 
 /** True when a user message's text is only the prompt Voice Mode sends with a voice clip. */
 export function isDirectAudioBoilerplateText(text: string): boolean {
-  return DIRECT_AUDIO_BOILERPLATE_PROMPTS.has(text.trim());
+  return DIRECT_AUDIO_BOILERPLATE_PROMPTS.has(stripScreenThreadNote(text).text.trim());
 }
 
 /**
- * Removes every voice-call note Voice Mode appended to a turn, old and new, however many are
- * stacked at the end. The text before them is what the user said or typed.
+ * Removes every voice-call note Voice Mode appended to a turn, old and new, the screen note
+ * included, however many are stacked at the end. The text before them is what the user said or
+ * typed.
  */
 export function stripVoiceConciseHint(text: string): {
   readonly stripped: boolean;
@@ -81,11 +83,17 @@ export function stripVoiceConciseHint(text: string): {
 } {
   let rest = text.trimEnd();
   let stripped = false;
-  let hint = VOICE_TEXT_HINTS.find((candidate) => rest.endsWith(candidate));
-  while (hint !== undefined) {
+  for (;;) {
+    const screenNote = stripScreenThreadNote(rest);
+    if (screenNote.stripped) {
+      rest = screenNote.text;
+      stripped = true;
+      continue;
+    }
+    const hint = VOICE_TEXT_HINTS.find((candidate) => rest.endsWith(candidate));
+    if (hint === undefined) break;
     rest = rest.slice(0, rest.length - hint.length).trimEnd();
     stripped = true;
-    hint = VOICE_TEXT_HINTS.find((candidate) => rest.endsWith(candidate));
   }
   return stripped ? { stripped, text: rest } : { stripped, text };
 }

@@ -3,6 +3,7 @@ import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
 import { ThreadRouteView } from "../components/ThreadRouteView";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { GlobalVoiceDock } from "../components/voice/GlobalVoiceDock";
+import { ScreenThreadReporter } from "../screenThread/ScreenThreadReporter";
 import { ThreadFocusFollower } from "../threadFocus/ThreadFocusFollower";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { SidebarInset } from "../components/ui/sidebar";
@@ -30,6 +31,7 @@ function ChatRouteLayout() {
       <GlobalVoiceInputIndicator hidden={modalOpen} />
       <GlobalVoiceDock hidden={modalOpen} />
       <ThreadFocusFollower />
+      <ScreenThreadReporter />
     </>
   );
 }
