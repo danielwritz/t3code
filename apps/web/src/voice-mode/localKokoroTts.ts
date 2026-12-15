@@ -29,9 +29,14 @@ export interface LocalKokoroStatus {
   readonly loading: boolean;
 }
 
-/** A voice id Kokoro knows the shape of, or the default (ElevenLabs or system ids never fit). */
+/** True for a voice id shaped like Kokoro's (ElevenLabs or system ids never fit). */
+export function isKokoroVoiceId(voice: string | undefined): boolean {
+  return !!voice && KOKORO_VOICE_ID.test(voice);
+}
+
+/** A voice id Kokoro knows the shape of, or the default. */
 export function kokoroVoiceOrDefault(voice: string | undefined): string {
-  return voice && KOKORO_VOICE_ID.test(voice) ? voice : DEFAULT_KOKORO_VOICE;
+  return voice && isKokoroVoiceId(voice) ? voice : DEFAULT_KOKORO_VOICE;
 }
 
 function clampKokoroSpeed(speed: number | undefined): number {
