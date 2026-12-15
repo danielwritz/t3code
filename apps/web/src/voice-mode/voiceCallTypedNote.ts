@@ -6,7 +6,10 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { voiceTextHintForStyle } from "./voiceMessageFormat";
 import { useVoiceModeStore } from "./voiceModeStore";
 
-/** Adds the live-call note to typed text when the thread is on a call; slash commands stay as typed. */
+/**
+ * Adds the live-call note to typed text when the thread is on a call whose replies are read aloud
+ * (a muted call is not read aloud). Slash commands stay as typed.
+ */
 export function withLiveCallNote(
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -14,7 +17,8 @@ export function withLiveCallNote(
 ): string {
   const threadKey = scopedThreadKey({ environmentId, threadId });
   const { sessions, settings } = useVoiceModeStore.getState();
-  if (!(threadKey in sessions) || text.trimStart().startsWith("/")) return text;
+  const session = sessions[threadKey];
+  if (!session || session.muted || text.trimStart().startsWith("/")) return text;
   const note = voiceTextHintForStyle(settings.replyStyle);
   return note ? `${text}\n\n${note}` : text;
 }

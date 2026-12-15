@@ -31,6 +31,10 @@ describe("withLiveCallNote", () => {
       "/compact",
     );
 
+    useVoiceModeStore.getState().setThreadMuted(key, true);
+    expect(withLiveCallNote(threadRef.environmentId, threadRef.threadId, "Check")).toBe("Check");
+    useVoiceModeStore.getState().setThreadMuted(key, false);
+
     useVoiceModeStore.getState().updateSettings({ replyStyle: "normal" });
     expect(withLiveCallNote(threadRef.environmentId, threadRef.threadId, "Check")).toBe(
       `Check\n\n${CONCISE_VOICE_TEXT_HINT}`,
