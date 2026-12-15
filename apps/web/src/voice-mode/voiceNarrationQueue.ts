@@ -45,6 +45,12 @@ const MAX_PLAYBACK_RATE = 2;
 const isWhisper = (entry: QueuedEntry | null | undefined): boolean =>
   entry?.item.kind === "whisper";
 
+/** The user is talking, or a clip is held in case they go on: no line may start now. */
+function userIsTalking(): boolean {
+  const { micPhase, stitchPending } = useVoiceModeStore.getState();
+  return micPhase === "speech-detected" || stitchPending;
+}
+
 export interface ResolvedTtsBackend {
   /** `local-kokoro` is the free local voice server; `local` is T3's own local TTS. */
   readonly provider: "local-kokoro" | "local" | "elevenlabs" | "system";
@@ -428,6 +434,7 @@ export class VoiceNarrationQueue {
   private localKokoroAvailable = false;
   private catalogs: Partial<Record<"local" | "elevenlabs", SpeechSynthesisCatalog>> = {};
   private stopListeners = new Set<(threadKey: string | null) => void>();
+  private wakeWaitingPump: (() => void) | null = null;
   private nextId = 1;
 
   constructor(drivers: Partial<NarrationQueueDrivers> = {}) {
@@ -486,8 +493,12 @@ export class VoiceNarrationQueue {
     }
   }
 
+  /**
+   * True only while audio plays. A line still being made, or waiting for the user to finish, is
+   * not speech yet, so the mic keeps its normal threshold and hears the user resume.
+   */
   isSpeaking(): boolean {
-    return this.activeEntry !== null;
+    return this.activeHandle !== null;
   }
 
   enqueue(input: Omit<NarrationItem, "id">): boolean {
@@ -569,6 +580,7 @@ export class VoiceNarrationQueue {
       this.activeHandle.stop();
       this.activeHandle = null;
     }
+    this.wakeWaitingPump?.();
     useVoiceModeStore.getState().setSpeakingState({
       speakingThreadKey: null,
       speakingKind: null,
@@ -593,6 +605,7 @@ export class VoiceNarrationQueue {
       this.activeHandle = null;
       this.activeEntry = null;
     }
+    this.wakeWaitingPump?.();
     this.syncCounts();
     this.notifyStopped(threadKey);
   }
@@ -798,11 +811,34 @@ export class VoiceNarrationQueue {
     }
   }
 
+  /** Resolves once the user stops talking, or when a stop clears the queue. */
+  private waitForUserToFinish(): Promise<void> {
+    return new Promise((resolve) => {
+      const wake = () => {
+        unsubscribe();
+        if (this.wakeWaitingPump === wake) this.wakeWaitingPump = null;
+        resolve();
+      };
+      const unsubscribe = useVoiceModeStore.subscribe(() => {
+        if (!userIsTalking()) wake();
+      });
+      this.wakeWaitingPump = wake;
+      if (!userIsTalking()) wake();
+    });
+  }
+
   private async pump(): Promise<void> {
     if (this.pumping) return;
     this.pumping = true;
     try {
       while (this.queue.length > 0) {
+        if (userIsTalking()) {
+          // A thought is stale once the user has spoken, so only real lines wait.
+          this.dropQueuedWhispers(null);
+          if (this.queue.length === 0) break;
+          await this.waitForUserToFinish();
+          continue;
+        }
         const entry = this.queue.shift()!;
         this.syncCounts();
 
@@ -847,6 +883,24 @@ export class VoiceNarrationQueue {
             handle.stop();
             continue;
           }
+          if (userIsTalking()) {
+            // The user began while this line was being made: it waits for them, ready to play.
+            this.activeEntry = null;
+            if (whisper) {
+              entry.abort.abort();
+              handle.stop();
+            } else {
+              this.queue.unshift(entry);
+            }
+            this.syncCounts();
+            useVoiceModeStore.getState().setSpeakingState({
+              speakingThreadKey: null,
+              speakingKind: null,
+              speakingCaption: null,
+              speakingLevel: 0,
+            });
+            continue;
+          }
           this.activeHandle = handle;
           // Whispers are unannounced, so the reply after one still announces its thread.
           if (!whisper) this.lastSpokenThreadKey = entry.item.threadKey;
@@ -872,8 +926,9 @@ export class VoiceNarrationQueue {
           const latest = useVoiceModeStore.getState();
           const latestSession = latest.sessions[entry.item.threadKey];
           if (latestSession && latestSession.phase === "speaking") {
+            // A line put back to wait for the user is not more to say yet.
             const hasMoreForThread = this.queue.some(
-              (q) => q.item.threadKey === entry.item.threadKey,
+              (q) => q !== entry && q.item.threadKey === entry.item.threadKey,
             );
             if (!hasMoreForThread) {
               latest.patchSession(entry.item.threadKey, {

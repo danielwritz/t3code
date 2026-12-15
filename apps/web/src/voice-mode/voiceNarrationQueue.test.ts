@@ -598,3 +598,166 @@ describe("VoiceNarrationQueue", () => {
     });
   });
 });
+
+// Issue #22: Voice Mode read a progress line aloud over Daniel while he was mid-sentence.
+// Rule: never play speech while the user is talking or mid-pause; play it once they are done.
+describe("VoiceNarrationQueue while the user is talking (#22)", () => {
+  beforeEach(() => {
+    useVoiceModeStore.getState().resetAllForTests();
+  });
+
+  function makeQueue(options: { readonly synthesisGate?: Promise<void> } = {}) {
+    const startedPlays: Array<{ text: string; finish: () => void }> = [];
+    const queue = new VoiceNarrationQueue({
+      resolveConnection: () => fakeConnection,
+      playChime: () => {},
+      startStreamSynthesis: async (_prep, _provider, payload) => {
+        await options.synthesisGate;
+        return { url: payload.text };
+      },
+      createStreamPlayer: (url) => {
+        let resolvePlay: () => void = () => {};
+        const done = new Promise<void>((r) => {
+          resolvePlay = r;
+        });
+        return {
+          kind: "stream",
+          play: () => {
+            startedPlays.push({ text: url, finish: resolvePlay });
+            return done;
+          },
+          stop: () => resolvePlay(),
+        };
+      },
+    });
+    queue.setEnvironmentCapabilities({ elevenLabsKeyAvailable: true });
+    return { queue, startedPlays };
+  }
+
+  /** Lets the queue's promise chain (synthesis, then play) run to wherever it stops. */
+  async function settle() {
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+  }
+
+  it("agent busy + user starts talking + short pause: holds the progress line until the user is done", async () => {
+    const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Everything" });
+    useVoiceModeStore.getState().updateSettings({ ttsProvider: "elevenlabs" });
+    const { queue, startedPlays } = makeQueue();
+
+    // The agent is busy mid-turn; the user starts talking.
+    useVoiceModeStore.getState().setMicState({ micPhase: "speech-detected" });
+    queue.enqueue({
+      threadKey: keyA,
+      threadTitle: "Everything",
+      environmentId: envId,
+      text: "Now adding the pictures to issues 13 and 19.",
+    });
+    await settle();
+    expect(startedPlays).toHaveLength(0);
+
+    // A short pause: the clip is held for stitching, the user may go on talking.
+    useVoiceModeStore.getState().setMicState({ micPhase: "listening" });
+    useVoiceModeStore.getState().setStitchPending(true);
+    await settle();
+    expect(startedPlays).toHaveLength(0);
+
+    // The user is done: the line may play now.
+    useVoiceModeStore.getState().setStitchPending(false);
+    await vi.waitFor(() => {
+      expect(startedPlays.map((p) => p.text)).toEqual([
+        "Now adding the pictures to issues 13 and 19.",
+      ]);
+    });
+    startedPlays[0]!.finish();
+  });
+
+  const line = (threadKey: string, text: string, kind?: "whisper") => ({
+    threadKey,
+    threadTitle: "Everything",
+    environmentId: envId,
+    text,
+    ...(kind ? { kind } : {}),
+  });
+
+  it("is not speaking while a line waits, so the mic keeps its normal threshold", async () => {
+    const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Everything" });
+    useVoiceModeStore.getState().updateSettings({ ttsProvider: "elevenlabs" });
+    const { queue, startedPlays } = makeQueue();
+
+    useVoiceModeStore.getState().setMicState({ micPhase: "speech-detected" });
+    queue.enqueue(line(keyA, "Checking the build."));
+    queue.enqueue(line(keyA, "A passing thought.", "whisper"));
+    await settle();
+    expect(queue.isSpeaking()).toBe(false);
+    expect(useVoiceModeStore.getState().speakingThreadKey).toBeNull();
+    expect(useVoiceModeStore.getState().queuedSpeechCount).toBe(1);
+
+    useVoiceModeStore.getState().setMicState({ micPhase: "listening" });
+    await vi.waitFor(() => expect(queue.isSpeaking()).toBe(true));
+    // The thought was dropped while the user talked; only the real line plays.
+    expect(startedPlays.map((p) => p.text)).toEqual(["Checking the build."]);
+    startedPlays[0]!.finish();
+    await vi.waitFor(() => expect(queue.isSpeaking()).toBe(false));
+  });
+
+  it("a line made while the user starts talking waits, ready, until they are done", async () => {
+    const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Everything" });
+    useVoiceModeStore.getState().updateSettings({ ttsProvider: "elevenlabs" });
+    let finishSynthesis: () => void = () => {};
+    const synthesisGate = new Promise<void>((resolve) => {
+      finishSynthesis = resolve;
+    });
+    const { queue, startedPlays } = makeQueue({ synthesisGate });
+
+    queue.enqueue(line(keyA, "Running the tests now."));
+    await settle();
+    expect(useVoiceModeStore.getState().speakingThreadKey).toBe(keyA);
+
+    useVoiceModeStore.getState().setMicState({ micPhase: "speech-detected" });
+    finishSynthesis();
+    await settle();
+    expect(startedPlays).toHaveLength(0);
+    expect(queue.isSpeaking()).toBe(false);
+    expect(useVoiceModeStore.getState().speakingThreadKey).toBeNull();
+
+    useVoiceModeStore.getState().setMicState({ micPhase: "listening" });
+    await vi.waitFor(() =>
+      expect(startedPlays.map((p) => p.text)).toEqual(["Running the tests now."]),
+    );
+    startedPlays[0]!.finish();
+  });
+
+  it("stopAll, speaker mute and leaving the call cancel a waiting line", async () => {
+    const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Everything" });
+    useVoiceModeStore.getState().updateSettings({ ttsProvider: "elevenlabs" });
+    const { queue, startedPlays } = makeQueue();
+    const talk = () => useVoiceModeStore.getState().setMicState({ micPhase: "speech-detected" });
+    const stopTalking = () => useVoiceModeStore.getState().setMicState({ micPhase: "listening" });
+
+    talk();
+    queue.enqueue(line(keyA, "Dropped by stop."));
+    await settle();
+    queue.stopAll();
+    expect(useVoiceModeStore.getState().queuedSpeechCount).toBe(0);
+    stopTalking();
+    await settle();
+
+    talk();
+    queue.enqueue(line(keyA, "Dropped by mute."));
+    await settle();
+    useVoiceModeStore.getState().setSpeakerMuted(true);
+    stopTalking();
+    await settle();
+    useVoiceModeStore.getState().setSpeakerMuted(false);
+
+    talk();
+    queue.enqueue(line(keyA, "Dropped by leaving."));
+    await settle();
+    useVoiceModeStore.getState().leaveThread(keyA);
+    stopTalking();
+    await settle();
+
+    expect(startedPlays).toEqual([]);
+    expect(queue.isSpeaking()).toBe(false);
+  });
+});
