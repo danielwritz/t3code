@@ -1262,9 +1262,14 @@ export function VoiceModeRuntime(
         }
         return;
       }
+      const { speakingThreadKey, queuedSpeechCount } = useVoiceModeStore.getState();
+      // A line still being made or waiting for the user is not audible yet; Esc still drops it.
+      const speechPending = speakingThreadKey !== null || queuedSpeechCount > 0;
       if (
         event.key === "Escape" &&
-        (driversRef.current.narrationQueue.isSpeaking() || activeStreamingReplies.size > 0)
+        (driversRef.current.narrationQueue.isSpeaking() ||
+          speechPending ||
+          activeStreamingReplies.size > 0)
       ) {
         driversRef.current.narrationQueue.stopAll();
       }
