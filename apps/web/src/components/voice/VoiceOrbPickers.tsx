@@ -1,6 +1,6 @@
 // Fork-only: shape and colour pickers for the Voice Orbs, shared by Settings → Voice, the thread
-// voice settings popover, and the Call Desk card. Colours come from voiceOrbs.css data attributes,
-// so no raw colour classes live here.
+// voice settings popover. Colours come from voiceOrbs.css data attributes, so no raw colour
+// classes live here.
 import { useGT } from "gt-react";
 import { ShuffleIcon } from "lucide-react";
 
