@@ -19,6 +19,7 @@ import { useNowSecond } from "../../hooks/useNowSecond";
 import {
   CALL_DESK_START_COMMAND,
   creditMinutes,
+  formatCallCost,
   formatCallDuration,
   hangUp,
   isCallLive,
@@ -77,6 +78,9 @@ export function CallDeskCard(props: {
   const offline = useCallDeskStore((s) => s.serverStatus === "offline");
   const credits = useCallDeskStore((s) => s.creditsRemaining);
   const creditsLimit = useCallDeskStore((s) => s.creditsLimit);
+  const voiceEngine = useCallDeskStore((s) => s.voiceEngine);
+  const engineState = useCallDeskStore((s) => s.engineState);
+  const callCostUsd = useCallDeskStore((s) => s.callCostUsd);
   const startedAt = useCallDeskStore((s) => s.startedAt);
   const error = useCallDeskStore((s) => s.error);
   const status = useCallDeskStatusLabel();
@@ -106,11 +110,23 @@ export function CallDeskCard(props: {
           </span>
         )}
         <span className="flex-1" />
-        {credits === null ? null : (
+        {credits !== null ? (
           <Badge variant={creditsLow ? "warning" : "outline"}>
             {gt`~${{ minutes: creditMinutes(credits) }} min`}
           </Badge>
-        )}
+        ) : callCostUsd !== null ? (
+          <Badge variant="outline" data-call-desk-cost>
+            {formatCallCost(callCostUsd)}
+          </Badge>
+        ) : voiceEngine === "local" ? (
+          <Badge variant={engineState === "failed" ? "warning" : "outline"} data-call-desk-cost>
+            {engineState === "failed"
+              ? gt`Engine stopped`
+              : engineState && engineState !== "ready"
+                ? gt`Starting…`
+                : gt`Local voice`}
+          </Badge>
+        ) : null}
       </OrbCardHeader>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {offline ? <OfflineBanner /> : null}

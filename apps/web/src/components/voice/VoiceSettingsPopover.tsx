@@ -539,6 +539,12 @@ export function VoiceSettingsPopover(props: {
                 </Select>
               </div>
               <ToggleRow
+                label={gt`Spoken acknowledgments`}
+                description={gt`Plays a quick "on it" before tasks run`}
+                checked={settings.spokenAcknowledgments}
+                onCheckedChange={(checked) => updateSettings({ spokenAcknowledgments: checked })}
+              />
+              <ToggleRow
                 label={gt`Soft chimes on speaker switch`}
                 checked={settings.speakerChimes}
                 onCheckedChange={(checked) => updateSettings({ speakerChimes: checked })}

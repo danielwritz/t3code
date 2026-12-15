@@ -43,6 +43,9 @@ export interface CallDeskState {
   /** 0 deep … 1 bright: the desk's voice tone, for the orb's wave. */
   readonly speakerTone: number;
   readonly startedAt: number | null;
+  readonly voiceEngine: "local" | "elevenlabs" | null;
+  readonly engineState: string | null;
+  readonly callCostUsd: number | null;
   readonly creditsRemaining: number | null;
   readonly creditsLimit: number | null;
   readonly watcherOk: boolean;
@@ -157,6 +160,9 @@ function initialState(): CallDeskState {
     micTone: NEUTRAL_VOICE_TONE,
     speakerTone: NEUTRAL_VOICE_TONE,
     startedAt: null,
+    voiceEngine: null,
+    engineState: null,
+    callCostUsd: null,
     creditsRemaining: null,
     creditsLimit: null,
     watcherOk: true,
@@ -183,6 +189,10 @@ export function isCallLive(phase: CallDeskPhase): boolean {
 
 export function creditMinutes(credits: number): number {
   return Math.floor(credits / CREDITS_PER_MINUTE);
+}
+
+export function formatCallCost(costUsd: number): string {
+  return `$${Math.max(0, costUsd).toFixed(3)}`;
 }
 
 // Server requests
@@ -228,11 +238,15 @@ async function refreshConfig(): Promise<void> {
   try {
     const config = await request<
       HubSnapshot & {
+        readonly voice?: string | null;
+        readonly engine?: { readonly state?: string | null } | null;
         readonly credits?: { readonly remaining?: number; readonly limit?: number } | null;
       }
     >("/api/config");
     applyHub(config);
     patch({
+      voiceEngine: config.voice === "local" ? "local" : config.credits ? "elevenlabs" : null,
+      engineState: typeof config.engine?.state === "string" ? config.engine.state : null,
       creditsRemaining: config.credits?.remaining ?? null,
       creditsLimit: config.credits?.limit ?? null,
     });
@@ -354,6 +368,7 @@ function send(target: ActiveCall, message: object): void {
 }
 
 function saveTurn(target: ActiveCall, turn: HistoryTurn): void {
+  if (call !== target) return;
   post("/api/history", { callId: target.callId, ...turn }, { keepalive: true }).catch(() => {
     // Memory is best effort; the call goes on.
   });
@@ -406,7 +421,7 @@ export async function startCall(): Promise<void> {
     releaseVoiceModeMic: holdVoiceModeMic(),
   };
   call = current;
-  patch({ callPhase: "connecting", error: null });
+  patch({ callPhase: "connecting", error: null, callCostUsd: null });
   const micTone = createVoiceToneTracker((tone) => patch({ micTone: tone }));
 
   const [audio, session] = await Promise.allSettled([
@@ -454,16 +469,19 @@ export async function startCall(): Promise<void> {
   current.audio?.setMicMuted(useCallDeskStore.getState().micMuted);
   current.callId = session.value.callId;
   current.connectTimer = setTimeout(
-    () => endCall(m(msg("ElevenLabs did not answer. Try again."))),
+    () => endCall(m(msg("Voice engine did not answer. Try again."))),
     CONNECT_TIMEOUT_MS,
   );
   current.socket = drivers.openSocket({
     url: session.value.signedUrl,
-    onOpen: () =>
+    onOpen: () => {
+      const acknowledgments = useVoiceModeStore.getState().settings.spokenAcknowledgments;
       send(current, {
         type: "conversation_initiation_client_data",
         dynamic_variables: session.value.dynamicVariables,
-      }),
+        ...(acknowledgments ? {} : { acknowledgments: false }),
+      });
+    },
     onMessage: (data) => {
       if (call !== current) return;
       receive(current, JSON.parse(data) as ServerMessage);
@@ -504,6 +522,7 @@ function endCall(failure: string | null): void {
     callPhase: failure === null ? "idle" : "error",
     error: failure,
     startedAt: null,
+    callCostUsd: null,
     micMuted: false,
     speakerMuted: false,
     micLevel: 0,
@@ -547,6 +566,10 @@ type ServerMessage =
     }
   | { readonly type: "client_tool_call"; readonly client_tool_call: ToolCall }
   | {
+      readonly type: "usage";
+      readonly usage_event?: { readonly cost_usd?: number; readonly seconds?: number };
+    }
+  | {
       readonly type: "client_error";
       readonly message?: string;
       readonly client_error_event?: { readonly message?: string };
@@ -560,7 +583,10 @@ function receive(current: ActiveCall, message: ServerMessage): void {
       clearTimeout(current.connectTimer);
       current.ready = true;
       current.ticker = setInterval(() => tick(current), TICK_MS);
-      patch({ startedAt: Date.now() });
+      patch({
+        startedAt: Date.now(),
+        ...(useCallDeskStore.getState().voiceEngine === "local" ? { callCostUsd: 0 } : {}),
+      });
       addLine("break", m(msg("Call started")));
       return;
     }
@@ -609,9 +635,16 @@ function receive(current: ActiveCall, message: ServerMessage): void {
     case "client_tool_call":
       void runTool(current, message.client_tool_call);
       return;
+    case "usage": {
+      const cost = message.usage_event?.cost_usd;
+      if (typeof cost === "number" && Number.isFinite(cost)) {
+        patch({ callCostUsd: cost });
+      }
+      return;
+    }
     case "client_error": {
       const detail = message.client_error_event?.message ?? message.message ?? "";
-      patch({ error: m(msg`ElevenLabs reported a problem: ${{ detail }}`) });
+      patch({ error: m(msg`Voice engine reported a problem: ${{ detail }}`) });
       return;
     }
   }
@@ -642,6 +675,8 @@ function toolBusyLabel(name: string): string {
       return m(msg("Sending your message…"));
     case "open_thread_in_t3":
       return m(msg("Opening the thread…"));
+    case "organize_thread":
+      return m(msg("Asking the hub…"));
     default:
       return m(msg`Running ${{ name }}…`);
   }
@@ -669,6 +704,10 @@ function toolDoneLabel(
       return m(msg`Sent to “${{ title }}”: ${{ message }}`);
     case "open_thread_in_t3":
       return m(msg`Opened “${{ title }}”`);
+    case "organize_thread": {
+      const action = text(result.action) || text(args.action) || m(msg("update"));
+      return m(msg`Asked the hub to ${{ action }} “${{ title }}”`);
+    }
     default:
       return name;
   }
@@ -707,8 +746,9 @@ async function runTool(current: ActiveCall, tool: ToolCall): Promise<void> {
   const { tool_name: name, tool_call_id: toolCallId } = tool;
   const args = tool.parameters ?? {};
   const lineId = addLine("tool", toolBusyLabel(name));
-  const sendsMessage = name === "send_to_hub" || name === "send_to_thread";
-  const transcript = sendsMessage ? current.userUtterances.slice(-4) : [];
+  const needsTranscript =
+    name === "send_to_hub" || name === "send_to_thread" || name === "organize_thread";
+  const transcript = needsTranscript ? current.userUtterances.slice(-4) : [];
   current.runningTools++;
   let reply: { readonly result: string; readonly is_error: boolean };
   try {
@@ -722,16 +762,19 @@ async function runTool(current: ActiveCall, tool: ToolCall): Promise<void> {
         )
       ).result ??
       {};
+    if (call !== current) return;
     const label = toolDoneLabel(name, args, result);
     editLine(lineId, { text: label });
     saveTurn(current, { id: toolCallId, role: "tool", tool: name, text: label });
     reply = { result: JSON.stringify(result), is_error: false };
   } catch (error) {
+    if (call !== current) return;
     const reason = errorText(error);
     editLine(lineId, { text: m(msg`That did not work: ${{ reason }}`), isError: true });
     reply = { result: reason, is_error: true };
+  } finally {
+    current.runningTools--;
   }
-  current.runningTools--;
   if (call !== current) return;
   current.thinkingUntil = Date.now() + THINKING_MS;
   send(current, { type: "client_tool_result", tool_call_id: toolCallId, ...reply });

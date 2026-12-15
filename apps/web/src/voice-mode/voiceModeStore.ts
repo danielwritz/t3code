@@ -59,6 +59,8 @@ export interface VoiceModeSettings {
   readonly stitchPauses: boolean;
   readonly bargeInEnabled: boolean;
   readonly proactiveAnnouncements: boolean;
+  /** Play a short spoken "got it" before Voice Mode starts a tool or task. */
+  readonly spokenAcknowledgments: boolean;
   readonly replyStyle: VoiceReplyStyle;
   readonly conciseVoiceHint: boolean;
   readonly speakerChimes: boolean;
@@ -204,6 +206,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   stitchPauses: true,
   bargeInEnabled: true,
   proactiveAnnouncements: true,
+  spokenAcknowledgments: true,
   replyStyle: "brief",
   conciseVoiceHint: true,
   speakerChimes: true,
@@ -301,6 +304,10 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
       typeof obj.proactiveAnnouncements === "boolean"
         ? obj.proactiveAnnouncements
         : DEFAULT_VOICE_MODE_SETTINGS.proactiveAnnouncements,
+    spokenAcknowledgments:
+      typeof obj.spokenAcknowledgments === "boolean"
+        ? obj.spokenAcknowledgments
+        : DEFAULT_VOICE_MODE_SETTINGS.spokenAcknowledgments,
     replyStyle,
     conciseVoiceHint: replyStyle !== "off",
     speakerChimes:
