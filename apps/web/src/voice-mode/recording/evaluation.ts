@@ -267,12 +267,23 @@ export function noteVisibleThread(key: string | null) {
   if (session?.eligible()) session.capture.screen(key);
 }
 
-export function observeTranscript(key: string, initial: readonly Float32Array[]) {
+/** Runs a recorder step so its errors never reach the caller's captions or transcript. */
+export function quietly<A extends readonly unknown[], R>(step: (...args: A) => R) {
+  return (...args: A): R | undefined => {
+    try {
+      return step(...args);
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+export const observeTranscript = quietly((key: string, initial: readonly Float32Array[]) => {
   const owner = session;
   if (!owner?.eligible()) return;
   const receive = owner.capture.transcript(key, initial);
   if (!receive) return;
-  return (kind: "partial" | "final", text: string) => {
+  return quietly((kind: "partial" | "final", text: string) => {
     if (owner.eligible()) receive(kind, text);
-  };
-}
+  });
+});
