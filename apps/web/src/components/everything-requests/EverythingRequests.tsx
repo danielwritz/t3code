@@ -58,9 +58,12 @@ import { Button, InlineButton } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import {
   everythingRequestCards,
+  everythingRequestNotices,
   everythingRequestThreads,
   sameRequestCards,
+  sameRequestNotices,
   type RequestCard,
+  type RequestNotice,
 } from "./everythingRequests.logic";
 
 const EMPTY_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
@@ -87,10 +90,69 @@ const requestCardsAtom = Atom.family((key: string) =>
   ),
 );
 
+// The Tasks list has no ChildThreadApprovals beside it, so it names no children and shows every
+// approval. Without an Everything thread nothing is left out.
+const NO_EVERYTHING = "";
+const readEverything = (key: string) => (key === NO_EVERYTHING ? null : parseThreadKey(key));
+
+const needsCardsAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    const threads = everythingRequestThreads(
+      get(environmentThreadShells.quietThreadShellsAtom),
+      readEverything(key),
+      [],
+    );
+    return everythingRequestCards(
+      threads,
+      threads.map((thread) => get(environmentThreadDetails.pendingRequestsAtom(thread.ref))),
+    );
+  }).pipe(
+    Atom.withEquality(sameRequestCards),
+    Atom.setIdleTTL(0),
+    Atom.withLabel(`everything-needs:${key}`),
+  ),
+);
+
+const noticesAtom = Atom.family((key: string) =>
+  Atom.make((get) =>
+    everythingRequestNotices(
+      get(environmentThreadShells.quietThreadShellsAtom),
+      readEverything(key),
+    ),
+  ).pipe(
+    Atom.withEquality(sameRequestNotices),
+    Atom.setIdleTTL(0),
+    Atom.withLabel(`everything-notices:${key}`),
+  ),
+);
+
+/** What waits for the user outside Everything: the only count the Tasks list shows. */
+export function useEverythingNeeds(everything: ScopedThreadRef | null) {
+  const key = everything === null ? NO_EVERYTHING : threadKey(everything);
+  const cards = useAtomValue(needsCardsAtom(key));
+  const notices = useAtomValue(noticesAtom(key));
+  return { cards, notices, count: cards.length + notices.length };
+}
+
+/** The cards behind `useEverythingNeeds`, each answered in the thread that asked. */
+export function EverythingNeeds({ needs }: { needs: ReturnType<typeof useEverythingNeeds> }) {
+  return (
+    <BackgroundThreadContext value>
+      <div className="flex flex-col gap-2 text-xs" data-everything-needs>
+        {needs.cards.map((card) => (
+          <RequestCardView key={cardKey(card)} card={card} />
+        ))}
+        {needs.notices.map((notice) => (
+          <NoticeCard key={noticeKey(notice)} notice={notice} />
+        ))}
+      </div>
+    </BackgroundThreadContext>
+  );
+}
+
 /**
  * Other threads' open requests, answered from the Everything thread. Only a click answers:
- * nothing here is exported, and the cards sit in BackgroundThreadContext so the question
- * card's digit shortcuts stand down.
+ * the cards sit in BackgroundThreadContext so the question card's digit shortcuts stand down.
  */
 export function EverythingRequests({ threadRef }: { threadRef: ScopedThreadRef | null }) {
   const duet = useDuetWorkspace();
@@ -104,8 +166,10 @@ export function EverythingRequests({ threadRef }: { threadRef: ScopedThreadRef |
 
 function Tray({ everything }: { everything: ScopedThreadRef }) {
   const cards = useAtomValue(requestCardsAtom(threadKey(everything)));
+  const notices = useAtomValue(noticesAtom(threadKey(everything)));
   const [open, setOpen] = useState(true);
-  if (cards.length === 0) return null;
+  const count = cards.length + notices.length;
+  if (count === 0) return null;
   return (
     <BackgroundThreadContext value>
       <div
@@ -120,7 +184,7 @@ function Tray({ everything }: { everything: ScopedThreadRef }) {
             <ComposerBanner.Content>
               <span className="font-medium">
                 <T>
-                  Waiting on you · <Var>{cards.length}</Var>
+                  Waiting on you · <Var>{count}</Var>
                 </T>
               </span>
             </ComposerBanner.Content>
@@ -132,6 +196,9 @@ function Tray({ everything }: { everything: ScopedThreadRef }) {
             <div className="flex max-h-96 flex-col gap-2 overflow-auto px-2 pb-2">
               {cards.map((card) => (
                 <RequestCardView key={cardKey(card)} card={card} />
+              ))}
+              {notices.map((notice) => (
+                <NoticeCard key={noticeKey(notice)} notice={notice} />
               ))}
             </div>
           </CollapsiblePanel>
@@ -148,6 +215,25 @@ const cardKey = (card: RequestCard) =>
     card.kind === "approval" ? card.approval.requestId : card.input.requestId,
   ]);
 
+const noticeKey = (notice: RequestNotice) =>
+  JSON.stringify([notice.thread.environmentId, notice.thread.threadId, notice.kind]);
+
+/** A wait with no card: the thread itself is where the user ends it. */
+function NoticeCard({ notice }: { notice: RequestNotice }) {
+  const gt = useGT();
+  const text =
+    notice.kind === "plan"
+      ? gt`A plan is ready for you to approve.`
+      : notice.kind === "guests"
+        ? gt`Guest messages wait for you to send or dismiss.`
+        : (notice.detail ?? gt`It waits for a step only you can do.`);
+  return (
+    <CardFrame card={notice} label={gt`Waiting on you in ${{ title: notice.title }}`}>
+      <p className="px-3 pt-1 pb-2 text-foreground/85">{text}</p>
+    </CardFrame>
+  );
+}
+
 function RequestCardView({ card }: { card: RequestCard }) {
   return card.kind === "approval" ? <ApprovalCard card={card} /> : <QuestionCard card={card} />;
 }
@@ -157,7 +243,7 @@ function CardFrame({
   label,
   children,
 }: {
-  card: RequestCard;
+  card: Pick<RequestCard, "thread" | "title" | "owner">;
   label: string;
   children: ReactNode;
 }) {
@@ -165,7 +251,9 @@ function CardFrame({
   return (
     <section aria-label={label} className="rounded-lg border border-border bg-background">
       <div className="flex items-center gap-2 px-3 pt-2">
-        <p className="min-w-0 flex-1 truncate font-medium">{card.title}</p>
+        <p className="min-w-0 flex-1 truncate font-medium">
+          {card.owner ? `${card.owner.title} · ${card.title}` : card.title}
+        </p>
         <InlineButton
           tone="muted"
           onClick={() =>

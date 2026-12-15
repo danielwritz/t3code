@@ -5,7 +5,6 @@ import { T, useMessages } from "gt-react";
 import { useQuietThreadShells } from "~/state/entities";
 import { threadFamilies } from "~/state/threads";
 import { DuetRows } from "./DuetTaskList";
-import { openDuetTask } from "./DuetTasksContext";
 import {
   deriveEverythingTasks,
   familyLimit,
@@ -29,6 +28,7 @@ export function useEverythingQueue(everything: ScopedThreadRef | null, query: st
   return { tasks, families, limited: owners.length > familyLimit };
 }
 
+/** Every task thread, kept reachable: active ones first, resolved ones folded. */
 export function EverythingRows({
   queue,
   query,
@@ -43,25 +43,12 @@ export function EverythingRows({
   return (
     <>
       {queue.families}
-      <DuetRows tasks={queue.tasks} query={query} select={select} selected={selected} />
+      <DuetRows all tasks={queue.tasks} query={query} select={select} selected={selected} />
       {queue.limited && (
         <p className="mt-4 px-2 text-xs text-muted-foreground">
           <T>Finished subagents from the 40 most recent threads are included.</T>
         </p>
       )}
     </>
-  );
-}
-
-export function DuetEverythingTasks({
-  threadRef,
-  query,
-}: {
-  threadRef: ScopedThreadRef;
-  query: string;
-}) {
-  const queue = useEverythingQueue(threadRef, query);
-  return (
-    <EverythingRows queue={queue} query={query} select={(task) => openDuetTask(threadRef, task)} />
   );
 }

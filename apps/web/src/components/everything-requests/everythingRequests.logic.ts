@@ -4,16 +4,34 @@ import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  resolveListedAncestorThreadRef,
+  subagentRequestReachesUser,
+} from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 type Shell = Pick<
   EnvironmentThreadShell,
-  "environmentId" | "id" | "title" | "archivedAt" | "deletedAt" | "source"
+  | "environmentId"
+  | "id"
+  | "title"
+  | "archivedAt"
+  | "deletedAt"
+  | "lineage"
+  | "delegatedFrom"
+  | "source"
 >;
+
+/** The listed thread a helper works for. Null when the asking thread is listed itself. */
+interface RequestOwner {
+  readonly ref: ScopedThreadRef;
+  readonly title: string;
+}
 
 export interface RequestThread {
   readonly ref: ScopedThreadRef;
   readonly title: string;
+  readonly owner: RequestOwner | null;
   /** A direct child of Everything: its approvals already show in ChildThreadApprovals. */
   readonly child: boolean;
 }
@@ -23,45 +41,90 @@ export type RequestCard =
       readonly kind: "approval";
       readonly thread: ScopedThreadRef;
       readonly title: string;
+      readonly owner: RequestOwner | null;
       readonly approval: ThreadPendingApproval;
     }
   | {
       readonly kind: "question";
       readonly thread: ScopedThreadRef;
       readonly title: string;
+      readonly owner: RequestOwner | null;
       readonly input: ThreadPendingUserInput;
     };
 
+/** A thread that waits for the user with no card to answer here: the action is to open it. */
+export interface RequestNotice {
+  readonly kind: "plan" | "guests" | "action";
+  readonly thread: ScopedThreadRef;
+  readonly title: string;
+  readonly owner: RequestOwner | null;
+  /** What the agent said it waits on, for an action. */
+  readonly detail: string | null;
+}
+
 const key = (environmentId: string, threadId: string) => JSON.stringify([environmentId, threadId]);
 
-/** Threads other than Everything that wait on a request with a card. */
+/** auth_refresh and dynamic_tool_call have no card; a wait on user action has no request. */
+function hasCard(shell: Shell) {
+  const request = shell.source.pendingRuntimeRequest;
+  return request != null && request.kind !== "auth_refresh" && request.kind !== "dynamic_tool_call";
+}
+
+function openElsewhere(shell: Shell, everything: ScopedThreadRef | null) {
+  return (
+    shell.archivedAt === null &&
+    shell.deletedAt === null &&
+    !(shell.environmentId === everything?.environmentId && shell.id === everything.threadId)
+  );
+}
+
+function ownerOf(shell: Shell, shells: ReadonlyArray<Shell>): RequestOwner | null {
+  const self = { environmentId: shell.environmentId, threadId: shell.id };
+  const ref = resolveListedAncestorThreadRef(self, shells);
+  if (ref.environmentId === self.environmentId && ref.threadId === self.threadId) return null;
+  const owner = shells.find(
+    (other) => other.environmentId === ref.environmentId && other.id === ref.threadId,
+  );
+  return owner ? { ref, title: owner.title } : null;
+}
+
+/**
+ * Threads other than Everything that wait on a request with a card. A subagent's question that
+ * its own coordinator is about to answer is left to it; an unknown parent is not grounds to hide.
+ */
 export function everythingRequestThreads(
   shells: ReadonlyArray<Shell>,
-  everything: ScopedThreadRef,
+  everything: ScopedThreadRef | null,
   children: ReadonlyArray<Pick<Shell, "environmentId" | "id">>,
 ): RequestThread[] {
   const childKeys = new Set(children.map((child) => key(child.environmentId, child.id)));
+  let sources: Map<string, Shell["source"]> | undefined;
   return shells.flatMap((shell) => {
-    const request = shell.source.pendingRuntimeRequest;
-    // auth_refresh and dynamic_tool_call have no card; a wait on user action has no request.
-    if (!request || request.kind === "auth_refresh" || request.kind === "dynamic_tool_call") {
-      return [];
-    }
-    if (shell.archivedAt !== null || shell.deletedAt !== null) return [];
-    if (shell.environmentId === everything.environmentId && shell.id === everything.threadId) {
-      return [];
+    if (!hasCard(shell) || !openElsewhere(shell, everything)) return [];
+    const { lineage } = shell.source;
+    if (
+      lineage.relationshipToParent === "subagent" &&
+      lineage.sideChat !== true &&
+      lineage.parentThreadId !== null
+    ) {
+      sources ??= new Map(
+        shells.map((other) => [key(other.environmentId, other.id), other.source]),
+      );
+      const parent = sources.get(key(shell.environmentId, lineage.parentThreadId));
+      if (parent !== undefined && !subagentRequestReachesUser(shell.source, parent)) return [];
     }
     return [
       {
         ref: { environmentId: shell.environmentId, threadId: shell.id },
         title: shell.title,
+        owner: ownerOf(shell, shells),
         child: childKeys.has(key(shell.environmentId, shell.id)),
       },
     ];
   });
 }
 
-/** One card per approval and per thread's oldest question (what its own composer shows), oldest first. */
+/** One card per approval and per thread's oldest question, as its composer shows, oldest first. */
 export function everythingRequestCards(
   threads: ReadonlyArray<RequestThread>,
   details: ReadonlyArray<PendingThreadRequests | null>,
@@ -69,31 +132,72 @@ export function everythingRequestCards(
   const cards = threads.flatMap((thread, index): RequestCard[] => {
     const requests = details[index];
     if (!requests) return [];
+    const { ref, title, owner } = thread;
     const approvals: RequestCard[] = thread.child
       ? []
       : requests.approvals.map((approval) => ({
           kind: "approval",
-          thread: thread.ref,
-          title: thread.title,
+          thread: ref,
+          title,
+          owner,
           approval,
         }));
     const oldestQuestion = requests.userInputs.toSorted((a, b) =>
       a.createdAt.localeCompare(b.createdAt),
     )[0];
     return oldestQuestion
-      ? [
-          ...approvals,
-          { kind: "question", thread: thread.ref, title: thread.title, input: oldestQuestion },
-        ]
+      ? [...approvals, { kind: "question", thread: ref, title, owner, input: oldestQuestion }]
       : approvals;
   });
   return cards.toSorted((a, b) => cardCreatedAt(a).localeCompare(cardCreatedAt(b)));
+}
+
+/** Threads other than Everything that wait for the user with no card to answer. */
+export function everythingRequestNotices(
+  shells: ReadonlyArray<Shell>,
+  everything: ScopedThreadRef | null,
+): RequestNotice[] {
+  return shells.flatMap((shell) => {
+    const { source } = shell;
+    // A settled thread keeps an old plan flag; it stopped waiting when it was settled.
+    if (
+      !openElsewhere(shell, everything) ||
+      source.settledAt !== null ||
+      source.settledOverride === "settled"
+    ) {
+      return [];
+    }
+    const thread = { environmentId: shell.environmentId, threadId: shell.id };
+    const waits = (source.pendingBackgroundTasks ?? []).filter(
+      (task) => task.needsUserAction === true,
+    );
+    const kinds: RequestNotice["kind"][] = [];
+    if (!hasCard(shell) && waits.length > 0) kinds.push("action");
+    if (source.hasActionableProposedPlan) kinds.push("plan");
+    if ((source.pendingGuestMessageCount ?? 0) > 0) kinds.push("guests");
+    if (kinds.length === 0) return [];
+    const owner = ownerOf(shell, shells);
+    return kinds.map((kind) => ({
+      kind,
+      thread,
+      title: shell.title,
+      owner,
+      detail: kind === "action" ? (waits[0]?.description?.trim() ?? null) : null,
+    }));
+  });
 }
 
 const cardCreatedAt = (card: RequestCard) =>
   card.kind === "approval" ? card.approval.createdAt : card.input.createdAt;
 
 const cardRequest = (card: RequestCard) => (card.kind === "approval" ? card.approval : card.input);
+
+const sameOwner = (a: RequestOwner | null, b: RequestOwner | null) =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.title === b.title &&
+    key(a.ref.environmentId, a.ref.threadId) === key(b.ref.environmentId, b.ref.threadId));
 
 /** Pending requests keep their identity until they change, so a recompute can keep the old list. */
 export function sameRequestCards(a: ReadonlyArray<RequestCard>, b: ReadonlyArray<RequestCard>) {
@@ -104,8 +208,29 @@ export function sameRequestCards(a: ReadonlyArray<RequestCard>, b: ReadonlyArray
       return (
         card.kind === other.kind &&
         card.title === other.title &&
+        sameOwner(card.owner, other.owner) &&
         cardRequest(card) === cardRequest(other) &&
         key(card.thread.environmentId, card.thread.threadId) ===
+          key(other.thread.environmentId, other.thread.threadId)
+      );
+    })
+  );
+}
+
+export function sameRequestNotices(
+  a: ReadonlyArray<RequestNotice>,
+  b: ReadonlyArray<RequestNotice>,
+) {
+  return (
+    a.length === b.length &&
+    a.every((notice, index) => {
+      const other = b[index]!;
+      return (
+        notice.kind === other.kind &&
+        notice.title === other.title &&
+        notice.detail === other.detail &&
+        sameOwner(notice.owner, other.owner) &&
+        key(notice.thread.environmentId, notice.thread.threadId) ===
           key(other.thread.environmentId, other.thread.threadId)
       );
     })

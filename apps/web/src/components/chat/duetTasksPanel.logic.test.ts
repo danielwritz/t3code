@@ -93,7 +93,10 @@ describe("Duet tasks", () => {
       status: "running",
       lineage: { ...lineage, relationshipToParent: "subagent" },
     });
-    const nested = child("nested", { lineage: { ...worker.lineage, parentThreadId: worker.id } });
+    const nested = child("nested", {
+      createdBy: "agent",
+      lineage: { ...worker.lineage, parentThreadId: worker.id },
+    });
     const side = child("side", { lineage: { ...lineage, sideChat: true } });
     const { important, resolved } = deriveDuetTasks({
       ...base,
@@ -159,6 +162,8 @@ describe("Duet tasks", () => {
       ["busy", "working", false, "thread"],
       ["queued", "working", false, undefined],
     ]);
+    // A failed run asks nothing, so its row says Failed rather than Needs input.
+    expect(important.filter((t) => t.failed).map((t) => t.title)).toEqual(["failed"]);
   });
 
   it("offers Settle on an open task only once its thread is done and settled nowhere", () => {
@@ -172,8 +177,11 @@ describe("Duet tasks", () => {
         child("awaiting", {
           pendingBackgroundTasks: [{ taskId: "sleep", kind: "command", awaited: true }],
         }),
+        child("awaited monitor", {
+          pendingBackgroundTasks: [{ taskId: "watch", kind: "monitor", awaited: true }],
+        }),
       ].map((shell) => canSettleTaskShell(shell)),
-    ).toEqual([false, true, false, false, false, false]);
+    ).toEqual([false, true, false, false, false, false, false]);
   });
 
   it("filters both lists by title without resurrecting resolved work", () => {
@@ -370,7 +378,11 @@ it("reserves the one read for the top local Ready row even if its answer is blan
 
 describe("Finished helpers", () => {
   const helper = (title: string, overrides: Partial<OrchestrationV2ThreadShell> = {}) =>
-    child(title, { lineage: { ...lineage, relationshipToParent: "subagent" }, ...overrides });
+    child(title, {
+      createdBy: "agent",
+      lineage: { ...lineage, relationshipToParent: "subagent" },
+      ...overrides,
+    });
   const pr = (state: "open" | "merged") => ({
     host: "github.com",
     repository: "o/r",
@@ -403,11 +415,11 @@ describe("Finished helpers", () => {
     expect(resolved.map((t) => [t.title, t.canSettle, t.canReopen, t.threadId])).toEqual(
       shells.map((s) => [s.title, false, false, s.id]),
     );
-    // The thread itself can still be settled: a subagent Daniel started keeps Settle.
-    expect(canSettleTaskShell(helper("subagent"))).toBe(true);
+    // The header Settle follows the row.
+    expect(shells.map((shell) => canSettleTaskShell(shell))).toEqual([false, false, false]);
   });
 
-  it("keeps a finished helper with an open PR or a plan to approve Ready for review", () => {
+  it("resolves a finished helper that holds an open PR, and asks the user about a plan", () => {
     expect(
       states(
         derive([
@@ -416,10 +428,17 @@ describe("Finished helpers", () => {
             branchPullRequest: { ...pr("open"), projectId: child("x").projectId },
           }),
           helper("plan", { hasActionableProposedPlan: true }),
+          helper("guests", { pendingGuestMessageCount: 1 }),
         ]),
       ),
-    ).toEqual({ "open PR": "ready", "branch PR": "ready", plan: "ready" });
-    expect(canSettleTaskShell(helper("open PR", { pullRequests: [pr("open")] }))).toBe(true);
+    ).toEqual({
+      "open PR": "resolved",
+      "branch PR": "resolved",
+      plan: "needs_input",
+      guests: "needs_input",
+    });
+    expect(canSettleTaskShell(helper("open PR", { pullRequests: [pr("open")] }))).toBe(false);
+    expect(canSettleTaskShell(helper("plan", { hasActionableProposedPlan: true }))).toBe(true);
   });
 
   it("keeps a helper waiting on a question or approval in Needs input", () => {
@@ -435,7 +454,7 @@ describe("Finished helpers", () => {
     ).toEqual({ question: "needs_input", approval: "needs_input", failed: "needs_input" });
   });
 
-  it("leaves a finished side chat the user started Ready for review", () => {
+  it("leaves a finished side chat the user started ready, with Settle", () => {
     const { important } = derive([child("mine", { createdBy: "user" })]);
     expect(important.map((t) => [t.title, t.state, t.canSettle])).toEqual([
       ["mine", "ready", true],
@@ -478,6 +497,8 @@ describe("Finished helpers", () => {
     expect(queue.important).toMatchObject([
       { threadId: fresh.id, state: "ready", context: { owner } },
     ]);
+    expect(queue.updates.map((task) => [task.threadId, task.update])).toEqual([[fresh.id, "done"]]);
+    expect(queue.working).toEqual([]);
   });
 
   it("shows Working while an idle turn still runs subagents, commands or waits on a child", () => {
@@ -497,7 +518,13 @@ describe("Finished helpers", () => {
       counted: "working",
       "child wait": "working",
     });
-    expect(shells.map((shell) => canSettleTaskShell(shell))).toEqual([false, false, false, false]);
+    // Settling stops an unawaited command, so only that one may settle while it reads Working.
+    expect(shells.map((shell) => canSettleTaskShell(shell))).toEqual([false, true, false, false]);
+    const rows = derive(shells).important;
+    expect(rows.find((t) => t.title === "command")).toMatchObject({
+      canSettle: true,
+      stop: { kind: "thread" },
+    });
   });
 
   it("resolves a finished subagent with no thread of its own", () => {
@@ -516,6 +543,36 @@ describe("Finished helpers", () => {
     expect(
       deriveDuetTasks({ ...base, projection: { runs: [], subagents: [mine] } }).important[0]?.state,
     ).toBe("ready");
+  });
+
+  it("keeps a finished subagent the user started Ready with Settle in every list", () => {
+    const shell = child("mine", {
+      lineage: { ...lineage, relationshipToParent: "subagent" },
+      latestRunCompletedAt: at(3),
+    });
+    const mine = {
+      ...agent,
+      createdBy: "user" as const,
+      childThreadId: shell.id,
+      status: "completed" as const,
+      completedAt: at(3),
+    };
+    const fromParent = deriveDuetTasks({
+      ...base,
+      projection: { runs: [], subagents: [mine] },
+      shells: [shell],
+    }).important;
+    const listed = {
+      ...makeThreadFixture({ id: shell.id, title: "mine", lineage: shell.lineage }),
+      source: shell,
+    };
+    const owner = makeThreadFixture({ id: parent, title: "Operations" });
+    const fromEverything = deriveEverythingTasks([owner, listed], null, "").important;
+    expect([...fromParent, ...fromEverything].map((t) => [t.state, t.canSettle])).toEqual([
+      ["ready", true],
+      ["ready", true],
+    ]);
+    expect(canSettleTaskShell(shell)).toBe(true);
   });
 });
 
@@ -613,6 +670,94 @@ describe("Everything queue", () => {
     expect(deriveEverythingTasks([root, done], null, "oper").resolved[0]?.canReopen).toBe(true);
     expect(deriveEverythingTasks([root, side], null, "unmatched").important).toHaveLength(0);
   });
+  const helperOf = (
+    title: string,
+    source: Partial<OrchestrationV2ThreadShell> = {},
+    parentThreadId = parent,
+  ) => {
+    const helperLineage = { ...lineage, relationshipToParent: "subagent" as const, parentThreadId };
+    return {
+      ...makeThreadFixture({ id: ThreadId.make(title), title, lineage: helperLineage }),
+      source: child(title, { createdBy: "agent", lineage: helperLineage, ...source }),
+    };
+  };
+  const added = (title: string, source: Partial<OrchestrationV2ThreadShell> = {}) => {
+    const task = makeThreadFixture({ id: ThreadId.make(title), title });
+    return {
+      ...task,
+      source: {
+        ...task.source,
+        tags: [taskOwnerTag(parent)],
+        status: "completed" as const,
+        ...source,
+      },
+    };
+  };
+
+  it("folds helpers under their owner, and tells the user only what they started or was marked", () => {
+    const builder = helperOf("Builder", { status: "running" });
+    const marked = {
+      ...helperOf("Marked"),
+      latestRun: { status: "completed", completedAt: "2026-12-15T10:00:01.000Z" } as never,
+      lastVisitedAt: "2026-12-15T10:00:00.000Z",
+    };
+    const { important, resolved, updates, working } = deriveEverythingTasks(
+      [
+        root,
+        builder,
+        helperOf("Reviewer", { status: "running" }, builder.id),
+        helperOf("Asking", {
+          status: "running",
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("q"),
+            kind: "user_input",
+            createdAt: at(1),
+          },
+        }),
+        helperOf("Finished", { pullRequests: [] }),
+        marked,
+        added("Mine"),
+        added("Broken", { status: "failed" }),
+      ],
+      null,
+      "",
+    );
+    // Every thread stays reachable in the full list.
+    expect([...important, ...resolved]).toHaveLength(7);
+    expect(updates.map((task) => [task.title, task.update]).sort()).toEqual([
+      ["Broken", "failed"],
+      ["Marked", "unread"],
+      ["Mine", "done"],
+    ]);
+    expect(working.map((job) => [job.title, job.self])).toEqual([["Operations", null]]);
+    const helpers = working[0]!.helpers;
+    const titles = helpers.map((task) => task.title);
+    expect(titles.toSorted()).toEqual(["Asking", "Builder", "Reviewer"]);
+    // A helper's helper sits right under it, and knows the chain back to the owner.
+    expect(titles.indexOf("Reviewer")).toBe(titles.indexOf("Builder") + 1);
+    expect(helpers.find((task) => task.title === "Reviewer")?.context?.trail).toEqual([
+      helpers.find((task) => task.title === "Builder")?.key,
+    ]);
+    expect(helpers.find((task) => task.title === "Builder")?.context?.trail).toEqual([]);
+  });
+
+  it("gives a task the user started its own job, with the helpers it runs inside", () => {
+    const mine = added("Mine", { runningSubagentCount: 1 });
+    const { updates, working } = deriveEverythingTasks(
+      [root, mine, helperOf("Worker", { status: "running" }, mine.id)],
+      owner,
+      "",
+    );
+    expect(updates).toEqual([]);
+    expect(working).toMatchObject([
+      {
+        title: "Mine",
+        self: { threadId: mine.id, state: "working" },
+        helpers: [{ title: "Worker" }],
+      },
+    ]);
+  });
+
   it("prioritizes the latest forty eligible family reads", () => {
     const roots = Array.from({ length: 44 }, (_, i) => ({
       ...root,

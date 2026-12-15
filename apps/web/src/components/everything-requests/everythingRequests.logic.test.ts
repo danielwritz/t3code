@@ -1,22 +1,57 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  RuntimeRequestId,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
-import { everythingRequestCards, everythingRequestThreads } from "./everythingRequests.logic";
+import { makeThreadFixture } from "~/test-fixtures";
+import {
+  everythingRequestCards,
+  everythingRequestNotices,
+  everythingRequestThreads,
+} from "./everythingRequests.logic";
 
 const env = EnvironmentId.make("env");
 const everything = { environmentId: env, threadId: ThreadId.make("everything") };
+const at = (second: number) => DateTime.makeUnsafe(second * 1000);
 
-type Shells = Parameters<typeof everythingRequestThreads>[0];
 type Details = Parameters<typeof everythingRequestCards>[1];
 
-function shell(id: string, kind: string | null, extra: { archived?: boolean } = {}) {
-  return {
+function shell(
+  id: string,
+  kind: string | null,
+  extra: {
+    archived?: boolean;
+    parent?: string;
+    source?: Partial<OrchestrationV2ThreadShell>;
+  } = {},
+) {
+  const threadId = ThreadId.make(id);
+  const lineage =
+    extra.parent === undefined
+      ? { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null }
+      : {
+          rootThreadId: ThreadId.make(extra.parent),
+          parentThreadId: ThreadId.make(extra.parent),
+          relationshipToParent: "subagent" as const,
+        };
+  const thread = makeThreadFixture({
     environmentId: env,
-    id: ThreadId.make(id),
+    id: threadId,
     title: `Thread ${id}`,
+    lineage,
     archivedAt: extra.archived ? "2026-12-15T00:00:00.000Z" : null,
-    deletedAt: null,
-    source: { pendingRuntimeRequest: kind === null ? null : { kind } },
-  } as unknown as Shells[number];
+  });
+  const request =
+    kind === null
+      ? null
+      : ({ id: RuntimeRequestId.make(`request-${id}`), kind, createdAt: at(10) } as never);
+  return {
+    ...thread,
+    source: { ...thread.source, lineage, pendingRuntimeRequest: request, ...extra.source },
+  };
 }
 
 const approval = (createdAt: string) => ({ requestId: `a-${createdAt}`, createdAt });
@@ -38,19 +73,72 @@ describe("everythingRequestThreads", () => {
       everything,
       [{ environmentId: env, id: ThreadId.make("child") }],
     );
-    expect(threads.map((thread) => [thread.ref.threadId, thread.child])).toEqual([
-      ["question", false],
-      ["command", false],
-      ["child", true],
+    expect(threads.map((thread) => [thread.ref.threadId, thread.child, thread.owner])).toEqual([
+      ["question", false, null],
+      ["command", false, null],
+      ["child", true, null],
+    ]);
+  });
+
+  it("leaves a helper's question to a coordinator at work or about to wake, and names its owner", () => {
+    const asks = (id: string, parent: string, kind = "user_input", userOnly = false) =>
+      shell(id, kind, {
+        parent,
+        source: {
+          status: "running",
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make(`request-${id}`),
+            kind,
+            createdAt: at(10),
+            ...(userOnly ? { userOnly: true } : {}),
+          } as never,
+        },
+      });
+    const threads = everythingRequestThreads(
+      [
+        // Its last run was requested after the question and ended without an answer.
+        shell("idle", null, { source: { latestRunRequestedAt: at(20) } }),
+        shell("busy", null, { source: { status: "running", latestRunRequestedAt: at(20) } }),
+        // No run since the question: the server is about to wake it.
+        shell("waking", null, { source: { latestRunRequestedAt: at(5) } }),
+        asks("needs-user", "idle"),
+        asks("lead-answers", "busy"),
+        asks("lead-wakes", "waking"),
+        asks("approval", "busy", "command_execution_approval"),
+        asks("user-only", "busy", "user_input", true),
+        asks("deep", "needs-user", "command_execution_approval"),
+        asks("orphan", "gone"),
+      ],
+      everything,
+      [],
+    );
+    expect(threads.map((thread) => [thread.ref.threadId, thread.owner?.title ?? null])).toEqual([
+      ["needs-user", "Thread idle"],
+      ["approval", "Thread busy"],
+      ["user-only", "Thread busy"],
+      // Two levels down, it still names the listed thread at the top.
+      ["deep", "Thread idle"],
+      ["orphan", null],
     ]);
   });
 });
 
 describe("everythingRequestCards", () => {
+  const owner = { ref: { environmentId: env, threadId: ThreadId.make("lead") }, title: "Lead" };
   it("skips a child's approvals but keeps its question, oldest request first", () => {
     const threads = [
-      { ref: { environmentId: env, threadId: ThreadId.make("a") }, title: "A", child: false },
-      { ref: { environmentId: env, threadId: ThreadId.make("b") }, title: "B", child: true },
+      {
+        ref: { environmentId: env, threadId: ThreadId.make("a") },
+        title: "A",
+        owner,
+        child: false,
+      },
+      {
+        ref: { environmentId: env, threadId: ThreadId.make("b") },
+        title: "B",
+        owner: null,
+        child: true,
+      },
     ];
     const details = [
       { approvals: [approval("2026-12-15T10:03:00Z")], userInputs: [] },
@@ -64,17 +152,56 @@ describe("everythingRequestCards", () => {
         card.title,
         card.kind,
         card.kind === "approval" ? card.approval.createdAt : card.input.createdAt,
+        card.owner?.title ?? null,
       ]),
     ).toEqual([
-      ["B", "question", "2026-12-15T10:01:00Z"],
-      ["A", "approval", "2026-12-15T10:03:00Z"],
+      ["B", "question", "2026-12-15T10:01:00Z", null],
+      ["A", "approval", "2026-12-15T10:03:00Z", "Lead"],
     ]);
   });
 
   it("shows nothing for a thread whose details have not loaded", () => {
     const threads = [
-      { ref: { environmentId: env, threadId: ThreadId.make("a") }, title: "A", child: false },
+      {
+        ref: { environmentId: env, threadId: ThreadId.make("a") },
+        title: "A",
+        owner: null,
+        child: false,
+      },
     ];
     expect(everythingRequestCards(threads, [null])).toEqual([]);
+  });
+});
+
+describe("everythingRequestNotices", () => {
+  it("lists waits that have no card, and drops Everything, settled threads and a covered wait", () => {
+    const signIn = { taskId: "login", kind: "command" as const, needsUserAction: true as const };
+    const notices = everythingRequestNotices(
+      [
+        shell("everything", null, { source: { hasActionableProposedPlan: true } }),
+        shell("plan", null, { source: { hasActionableProposedPlan: true } }),
+        shell("old-plan", null, { source: { hasActionableProposedPlan: true, settledAt: at(2) } }),
+        shell("guests", null, { source: { pendingGuestMessageCount: 2 } }),
+        shell("sign-in", null, {
+          parent: "plan",
+          source: { pendingBackgroundTasks: [{ ...signIn, description: "Sign in to continue" }] },
+        }),
+        shell("asked", "user_input", { source: { pendingBackgroundTasks: [signIn] } }),
+        shell("quiet", null),
+      ],
+      everything,
+    );
+    expect(
+      notices.map((notice) => [
+        notice.thread.threadId,
+        notice.kind,
+        notice.detail,
+        notice.owner?.title ?? null,
+      ]),
+    ).toEqual([
+      ["plan", "plan", null, null],
+      ["guests", "guests", null, null],
+      ["sign-in", "action", "Sign in to continue", "Thread plan"],
+    ]);
   });
 });

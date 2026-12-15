@@ -226,6 +226,22 @@ const asksParent = (thread: OrchestrationV2ThreadShell) =>
   subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
 
 /**
+ * Whether a subagent's own request reaches the user rather than its coordinator: the rule
+ * `pendingSubagentRequestsByThread` flags its parent by. False when the parent is not listed.
+ */
+export function subagentRequestReachesUser(
+  child: OrchestrationV2ThreadShell,
+  parent: OrchestrationV2ThreadShell | undefined,
+): boolean {
+  const request = rolledUpRequest(child, subagentRequest(child));
+  if (request === null) return false;
+  if (request !== "user_input") return true;
+  if (parent === undefined) return false;
+  const askedAt = child.pendingRuntimeRequest?.createdAt;
+  return !(askedAt !== undefined && wakeIsPending(parent, askedAt)) && !isChildRunLive(parent);
+}
+
+/**
  * The threads to flag for a subagent's live approval, up its
  * subagent chain and through a side chat to its parent. `delegated` are tasks this
  * environment's threads delegated to linked environments, with what each one, or its
