@@ -128,7 +128,22 @@ describe("voiceMessageFormat", () => {
       DIRECT_AUDIO_CONCISE_PROMPT,
     ]) {
       expect(note).toContain("Tell news in your own words");
-      expect(note).toContain("Never quote a report or say task titles");
+      expect(note).toContain("never quote a report or say task titles");
+    }
+  });
+
+  it("still gives a report, title or number when the user asks for it", () => {
+    for (const note of [
+      BRIEF_VOICE_TEXT_HINT,
+      CONCISE_VOICE_TEXT_HINT,
+      DIRECT_AUDIO_BRIEF_PROMPT,
+      DIRECT_AUDIO_CONCISE_PROMPT,
+    ]) {
+      // "Which PR is that?" or "read me the report" must not be refused on a call.
+      expect(note).toContain(
+        "Unless asked, never quote a report or say task titles, issue numbers, branch names, or commit ids.",
+      );
+      expect(note).not.toMatch(/(?<!unless asked, )\bnever quote\b/i);
     }
   });
 

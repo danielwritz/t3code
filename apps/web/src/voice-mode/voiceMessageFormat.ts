@@ -10,7 +10,7 @@ import type { VoiceReplyStyle } from "./voiceModeStore";
 const CALL_STATE =
   "This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally.";
 const NEWS_IN_OWN_WORDS =
-  "Tell news in your own words: what changed for the user, then what's next. Never quote a report or say task titles, issue numbers, branch names, or commit ids.";
+  "Tell news in your own words: what changed for the user, then what's next. Unless asked, never quote a report or say task titles, issue numbers, branch names, or commit ids.";
 const ACK_BEFORE_TOOLS =
   'If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them.';
 const BRIEF_LENGTH =
