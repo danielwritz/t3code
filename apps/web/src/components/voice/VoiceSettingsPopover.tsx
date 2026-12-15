@@ -31,6 +31,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Separator } from "../ui/separator";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Switch } from "../ui/switch";
+import { OrbPalettePicker, OrbShapePicker } from "./VoiceOrbPickers";
 
 const SPEEDS = [0.75, 1, 1.05, 1.25, 1.5] as const;
 
@@ -479,6 +480,13 @@ export function VoiceSettingsPopover(props: {
 
             <Separator />
 
+            <ThreadOrbAppearanceRow
+              threadKey={props.activeThreadKey}
+              threadTitle={props.activeThreadTitle}
+            />
+
+            <Separator />
+
             {/* Behavior toggles */}
             <div className="grid gap-2">
               <ToggleRow
@@ -525,6 +533,56 @@ export function VoiceSettingsPopover(props: {
         />
       ) : null}
     </>
+  );
+}
+
+/** Orb shape and colour for the active thread, or the thread default when no thread is active. */
+function ThreadOrbAppearanceRow(props: {
+  readonly threadKey: string | null;
+  readonly threadTitle: string | null;
+}) {
+  const gt = useGT();
+  const threadOrbPalette = useVoiceModeStore((s) => s.settings.threadOrbPalette);
+  const threadOrbShape = useVoiceModeStore((s) => s.settings.threadOrbShape);
+  const override = useVoiceModeStore((s) =>
+    props.threadKey ? s.settings.perThreadOrb[props.threadKey] : undefined,
+  );
+  const updateSettings = useVoiceModeStore((s) => s.updateSettings);
+  const setThreadOrb = useVoiceModeStore((s) => s.setThreadOrb);
+  const threadKey = props.threadKey;
+  const shape = threadKey ? (override?.shape ?? "auto") : threadOrbShape;
+  const palette = threadKey ? (override?.palette ?? "auto") : threadOrbPalette;
+  return (
+    <div className="grid gap-1.5" data-voice-orb-appearance-row>
+      <span className="font-medium text-foreground">{gt`Orb shape & colour`}</span>
+      <span className="truncate text-muted-foreground">
+        {threadKey
+          ? gt`For "${{ title: props.threadTitle ?? gt`this thread` }}". Auto follows the default.`
+          : gt`Default for every thread orb.`}
+      </span>
+      <OrbShapePicker
+        compact
+        allowAuto
+        label={gt`Orb shape`}
+        value={shape}
+        palette={palette === "auto" ? null : palette}
+        onChange={(value) => {
+          if (threadKey) setThreadOrb(threadKey, { shape: value === "auto" ? undefined : value });
+          else updateSettings({ threadOrbShape: value });
+        }}
+      />
+      <OrbPalettePicker
+        compact
+        allowAuto
+        label={gt`Orb colour`}
+        value={palette}
+        shape={shape === "auto" ? null : shape}
+        onChange={(value) => {
+          if (threadKey) setThreadOrb(threadKey, { palette: value === "auto" ? undefined : value });
+          else updateSettings({ threadOrbPalette: value });
+        }}
+      />
+    </div>
   );
 }
 

@@ -6,6 +6,7 @@ import {
   CopyIcon,
   MicIcon,
   MicOffIcon,
+  PaletteIcon,
   PhoneCallIcon,
   PhoneOffIcon,
   Volume2Icon,
@@ -35,7 +36,9 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
+import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { CallDeskBoard, CallDeskTranscript } from "./CallDeskPanels";
+import { OrbPalettePicker, OrbShapePicker } from "./VoiceOrbPickers";
 import { OrbCardHeader } from "./VoiceOrbPopover";
 
 export function useCallDeskStatusLabel(): string {
@@ -125,6 +128,36 @@ export function CallDeskCard(props: {
   );
 }
 
+/** Live shape and colour for the Call Desk orb, so a pick shows on the orb mid-call. */
+function CallDeskAppearance() {
+  const gt = useGT();
+  const palette = useVoiceModeStore((s) => s.settings.callDeskOrbPalette);
+  const shape = useVoiceModeStore((s) => s.settings.callDeskOrbShape);
+  const updateSettings = useVoiceModeStore((s) => s.updateSettings);
+  return (
+    <div data-call-desk-appearance className="flex shrink-0 flex-col gap-1.5 text-xs">
+      <OrbShapePicker
+        compact
+        label={gt`Call Desk orb shape`}
+        value={shape}
+        palette={palette}
+        onChange={(value) => {
+          if (value !== "auto") updateSettings({ callDeskOrbShape: value });
+        }}
+      />
+      <OrbPalettePicker
+        compact
+        label={gt`Call Desk orb colour`}
+        value={palette}
+        shape={shape}
+        onChange={(value) => {
+          if (value !== "auto") updateSettings({ callDeskOrbPalette: value });
+        }}
+      />
+    </div>
+  );
+}
+
 function OfflineBanner() {
   const gt = useGT();
   const { copyToClipboard, isCopied } = useCopyToClipboard();
@@ -162,6 +195,7 @@ function CallControls() {
   const speakerMuted = useCallDeskStore((s) => s.speakerMuted);
   const announceFinished = useCallDeskStore((s) => s.announceFinished);
   const live = isCallLive(phase);
+  const [lookOpen, setLookOpen] = useState(false);
   return (
     <div className="flex shrink-0 flex-col gap-2 border-b border-border px-4 pb-3">
       <div className="flex items-center gap-2">
@@ -200,7 +234,22 @@ function CallControls() {
             </Button>
           </>
         )}
+        {/* Orb look lives here, not in the header, so the title keeps its room on a phone. */}
+        <Button
+          type="button"
+          size="icon-xs"
+          variant={lookOpen ? "secondary" : "ghost"}
+          className="ml-auto"
+          data-call-desk-appearance-toggle
+          aria-label={gt`Call Desk orb shape and colour`}
+          aria-expanded={lookOpen}
+          title={gt`Orb shape & colour`}
+          onClick={() => setLookOpen((open) => !open)}
+        >
+          <PaletteIcon />
+        </Button>
       </div>
+      {lookOpen ? <CallDeskAppearance /> : null}
       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
         <label className="flex cursor-pointer items-center gap-2">
           <Switch size="sm" checked={announceFinished} onCheckedChange={setAnnounceFinished} />

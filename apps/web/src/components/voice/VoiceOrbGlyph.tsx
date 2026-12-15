@@ -1,5 +1,5 @@
-// Fork-only: the animated Voice Orb: a soft shape in the voice's own geometry with a "mouth" (line,
-// live bars, pause dots, or the voice's wave) that boils through 8 hand-drawn pencil frames.
+// Fork-only: the animated Voice Orb: a soft shape (any of six, in any of six colours) with a "mouth"
+// (line, live bars, pause dots, or the voice's wave) that boils through 8 hand-drawn pencil frames.
 // Frames are drawn straight into the SVG, so a live level never re-renders React.
 import { MicOffIcon, VolumeXIcon } from "lucide-react";
 import { useId, useLayoutEffect, useRef } from "react";
@@ -10,7 +10,9 @@ import {
   ORB_BAR_COUNT,
   ORB_CANVAS,
   ORB_NEUTRAL_TONE,
-  ORB_SHAPES,
+  ORB_SPRING,
+  ORB_STROKE_WIDTH,
+  ORB_WHISPER_STROKE_WIDTH,
   barTargets,
   buildBarsPath,
   buildWavePath,
@@ -18,11 +20,13 @@ import {
   orbBoilFrame,
   orbMouthKind,
   orbShapePaths,
+  resolveOrbShape,
   staticOrbGeometry,
   waveAmplitude,
   waveSpeed,
   type VoiceOrbBadge,
   type VoiceOrbPalette,
+  type VoiceOrbShape,
   type VoiceOrbState,
 } from "./voiceOrbModel";
 import "./voiceOrbs.css";
@@ -39,7 +43,7 @@ interface OrbSim {
 }
 
 // Stiff springs so the bars snap to each syllable.
-const SPRING = 360;
+const SPRING = ORB_SPRING;
 const DAMPING = 2 * Math.sqrt(SPRING) * 0.7;
 const SETTLED = 0.02;
 
@@ -51,6 +55,8 @@ function barsShown(state: VoiceOrbState): boolean {
 export function VoiceOrbGlyph(props: {
   readonly state: VoiceOrbState;
   readonly palette: VoiceOrbPalette;
+  /** Silhouette; defaults to the palette's natural shape so any colour can wear any shape. */
+  readonly shape?: VoiceOrbShape;
   /** 0–1: mic level while listening, output level while speaking. */
   readonly level?: number;
   /** 0 deep … 1 bright: the live voice's tone, which tightens or stretches the mouth. */
@@ -63,6 +69,7 @@ export function VoiceOrbGlyph(props: {
   const {
     state,
     palette,
+    shape: shapeProp,
     level = 0,
     tone = ORB_NEUTRAL_TONE,
     badge = null,
@@ -83,7 +90,7 @@ export function VoiceOrbGlyph(props: {
 
   // Layout effect: the first frame lands before paint, so a state change never flashes.
   // Bars and waves draw every animation frame; a settled line or row of dots sleeps until the
-  // next pencil-boil tick (8 fps), so a resting orb costs eight small DOM writes a second.
+  // next pencil-boil tick (5 fps), so a resting orb costs five small DOM writes a second.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animation loop that draws the SVG mouth while mounted
   useLayoutEffect(() => {
     if (reducedMotion) return;
@@ -171,7 +178,9 @@ export function VoiceOrbGlyph(props: {
   }, [state, palette, reducedMotion]);
 
   const geometry = staticOrbGeometry(state, palette, tone);
-  const shape = orbShapePaths(palette);
+  const shapeKind = resolveOrbShape(palette, shapeProp);
+  const shape = orbShapePaths(shapeKind);
+  const stroke = state === "whisper" ? ORB_WHISPER_STROKE_WIDTH : ORB_STROKE_WIDTH;
   const showBars = barsShown(state);
   const { width, height } = ORB_CANVAS;
 
@@ -179,13 +188,13 @@ export function VoiceOrbGlyph(props: {
     <span
       data-voice-orb
       data-voice-orb-palette={palette}
-      data-voice-orb-shape={ORB_SHAPES[palette]}
+      data-voice-orb-shape={shapeKind}
       data-voice-orb-state={state}
       data-orb-state={state}
       data-orb-mouth={orbMouthKind(state)}
       data-orb-badge={badge ?? undefined}
       className={cn(
-        "relative inline-flex h-12 w-15.5 shrink-0 items-center justify-center max-sm:h-10.5 max-sm:w-13.5",
+        "relative inline-flex h-14 w-18 shrink-0 items-center justify-center max-sm:h-12 max-sm:w-15.5",
         className,
       )}
     >
@@ -216,7 +225,7 @@ export function VoiceOrbGlyph(props: {
             data-orb-path="bars"
             d={geometry.bars}
             opacity={showBars ? 1 : 0}
-            strokeWidth={state === "whisper" ? 1.85 : 2.35}
+            strokeWidth={stroke}
             strokeLinecap="round"
           />
           <path
@@ -225,7 +234,7 @@ export function VoiceOrbGlyph(props: {
             data-orb-path="wave"
             d={geometry.wave}
             opacity={showBars ? 0 : 1}
-            strokeWidth={state === "whisper" ? 1.85 : 2.35}
+            strokeWidth={stroke}
             strokeLinecap="round"
             strokeLinejoin="round"
           />

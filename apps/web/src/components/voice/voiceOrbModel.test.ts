@@ -1,12 +1,24 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  DEFAULT_CALL_DESK_ORB_PALETTE,
+  DEFAULT_CALL_DESK_ORB_SHAPE,
   ORB_BAR_COUNT,
+  ORB_BOIL_FPS,
   ORB_BOIL_FRAMES,
+  ORB_BOIL_STRENGTH,
   ORB_BOIL_TICK_MS,
   ORB_CANVAS,
+  ORB_GAP_PX,
+  ORB_PALETTES,
+  ORB_PRESET,
+  ORB_SHAPE_KINDS,
   ORB_SHAPES,
+  ORB_SPRING,
+  ORB_STROKE_WIDTH,
+  ORB_WHISPER_STROKE_WIDTH,
   THREAD_ORB_PALETTES,
+  assignThreadOrbAppearance,
   assignThreadOrbPalettes,
   barTargets,
   buildBarsPath,
@@ -19,6 +31,7 @@ import {
   orbShapePaths,
   readBarHalfHeights,
   readWavePeak,
+  resolveOrbShape,
   rollingTail,
   staticOrbGeometry,
   threadOrbView,
@@ -87,6 +100,88 @@ function sampleWave(palette: VoiceOrbPalette, tone: number, phase = 0.6): number
   );
 }
 
+describe("Daniel's handcrafted orb preset", () => {
+  it("locks in the values dialled in the Voice Orbs lab", () => {
+    expect(ORB_PRESET).toEqual({
+      palette: "amber",
+      shape: "hexagon",
+      boilStrength: 0.5,
+      boilFps: 5,
+      orbGap: 28,
+      size: 48,
+      overhang: 12,
+      barCount: 13,
+      barMaxHalf: 18,
+      waveMaxAmp: 22,
+      waveSpeed: 9.6,
+      strokeWidth: 3,
+      spring: 360,
+    });
+    expect(ORB_BOIL_FPS).toBe(5);
+    expect(ORB_BOIL_TICK_MS).toBe(200);
+    expect(ORB_BOIL_STRENGTH).toBe(0.5);
+    expect(ORB_BAR_COUNT).toBe(13);
+    expect(ORB_STROKE_WIDTH).toBe(3);
+    expect(ORB_WHISPER_STROKE_WIDTH).toBe(2.2);
+    expect(ORB_SPRING).toBe(360);
+    expect(ORB_GAP_PX).toBe(28);
+    expect(DEFAULT_CALL_DESK_ORB_PALETTE).toBe("amber");
+    expect(DEFAULT_CALL_DESK_ORB_SHAPE).toBe("hexagon");
+  });
+
+  it("sizes the canvas for a 48px shape, 12px overhang and a 22px wave with no clipping", () => {
+    expect(ORB_CANVAS).toEqual({ width: 72, height: 56, cx: 36, cy: 28, radius: 24 });
+    // Loudest wave on every voice and boil frame, plus half the 3px stroke, stays inside 56px.
+    for (const palette of ORB_PALETTES) {
+      for (const frame of FRAMES) {
+        for (const phase of [0, 0.7, 1.9, 3.3, 4.6]) {
+          const peak = readWavePeak(
+            buildWavePath({
+              amplitude: waveAmplitude("speaking", 1, 0.25 * Math.PI),
+              phase,
+              palette,
+              frame,
+              state: "speaking",
+            }),
+          );
+          expect(peak + ORB_STROKE_WIDTH / 2).toBeLessThan(ORB_CANVAS.cy);
+        }
+      }
+    }
+    // Tallest bars stay inside too.
+    const bars = barTargets("user-speaking", 1, 0.3);
+    expect(Math.max(...bars) + ORB_STROKE_WIDTH / 2).toBeLessThan(ORB_CANVAS.cy);
+  });
+
+  it("speaks up to 22px but keeps whispers gentle at about 4–6px", () => {
+    let loudest = 0;
+    for (let t = 0; t < 4; t += 0.05) loudest = Math.max(loudest, waveAmplitude("speaking", 1, t));
+    expect(loudest).toBeGreaterThan(21);
+    expect(loudest).toBeLessThanOrEqual(22);
+    for (const level of [0, 0.3, 0.6, 1]) {
+      for (let t = 0; t < 4; t += 0.25) {
+        const whisper = waveAmplitude("whisper", level, t);
+        expect(whisper).toBeGreaterThan(1.9);
+        expect(whisper).toBeLessThanOrEqual(5.6);
+      }
+    }
+    expect(waveSpeed("speaking", 0.5)).toBeCloseTo(9.6 * (0.78 + 0.5 * 0.48), 6);
+    expect(waveSpeed("whisper", 0.5) / waveSpeed("speaking", 0.5)).toBeCloseTo(0.42, 6);
+    expect(9.6 * 0.42).toBeCloseTo(4.0, 1);
+  });
+
+  it("boils at half strength by default", () => {
+    const listening = barTargets("user-speaking", 0.6, 0.4);
+    const half = buildBarsPath(listening, { frame: 3, stretch: true });
+    expect(half).toBe(buildBarsPath(listening, { frame: 3, stretch: true, boil: 0.5 }));
+    expect(half).not.toBe(buildBarsPath(listening, { frame: 3, stretch: true, boil: 1 }));
+    const line = buildWavePath({ amplitude: 0, phase: 0, frame: 2, state: "idle" });
+    expect(line).toBe(
+      buildWavePath({ amplitude: 0, phase: 0, frame: 2, state: "idle", boil: 0.5 }),
+    );
+  });
+});
+
 describe("voice orb shapes", () => {
   it("gives all six voices their own soft geometric shape", () => {
     expect(ORB_SHAPES).toEqual({
@@ -104,7 +199,7 @@ describe("voice orb shapes", () => {
     const { cx, cy, radius, width, height } = ORB_CANVAS;
     const bodies = new Set<string>();
     for (const palette of ALL_PALETTES) {
-      const { body, ring } = orbShapePaths(palette);
+      const { body, ring } = orbShapePaths(ORB_SHAPES[palette]);
       bodies.add(body);
       for (const path of [body, ring]) {
         expect(path).toMatch(/^M-?[\d.]+ -?[\d.]+/);
@@ -132,6 +227,16 @@ describe("voice orb shapes", () => {
     expect(buildShapePath("diamond", cx, cy, radius).match(/Q/g)).toHaveLength(4);
     expect(buildShapePath("hexagon", cx, cy, radius).match(/Q/g)).toHaveLength(6);
     expect(buildShapePath("triangle", cx, cy, radius).match(/Q/g)).toHaveLength(3);
+  });
+
+  it("lets any colour wear any shape", () => {
+    expect(resolveOrbShape("cyan")).toBe("squircle");
+    expect(resolveOrbShape("cyan", "hexagon")).toBe("hexagon");
+    expect(resolveOrbShape("peach", "clover")).toBe("clover");
+    expect(orbShapePaths("hexagon").body).toBe(
+      buildShapePath("hexagon", ORB_CANVAS.cx, ORB_CANVAS.cy, ORB_CANVAS.radius),
+    );
+    expect(new Set(ORB_SHAPE_KINDS.map((shape) => orbShapePaths(shape).body)).size).toBe(6);
   });
 });
 
@@ -267,15 +372,15 @@ describe("voice orb pencil boil", () => {
     }
   });
 
-  it("steps the boil 8 times a second and offsets each palette", () => {
-    expect(ORB_BOIL_TICK_MS).toBe(125);
+  it("steps the boil 5 times a second and offsets each palette", () => {
+    expect(ORB_BOIL_TICK_MS).toBe(200);
     expect(orbBoilFrame(0, "peach")).toBe(0);
-    expect(orbBoilFrame(124, "peach")).toBe(0);
-    expect(orbBoilFrame(125, "peach")).toBe(1);
-    expect(orbBoilFrame(125 * ORB_BOIL_FRAMES, "peach")).toBe(0);
+    expect(orbBoilFrame(199, "peach")).toBe(0);
+    expect(orbBoilFrame(200, "peach")).toBe(1);
+    expect(orbBoilFrame(200 * ORB_BOIL_FRAMES, "peach")).toBe(0);
     const atOnce = ALL_PALETTES.map((palette) => orbBoilFrame(1_000, palette));
     expect(new Set(atOnce).size).toBe(6);
-    expect(msToNextBoilTick(1_030)).toBeCloseTo(95, 6);
+    expect(msToNextBoilTick(1_030)).toBeCloseTo(170, 6);
   });
 });
 
@@ -283,11 +388,54 @@ describe("voice orb palettes", () => {
   it("keeps a voice's colour and never repeats a colour on screen", () => {
     const seeds = ["a", "b", "c", "d", "e"].map((key) => ({ key, seed: "same-voice" }));
     const palettes = assignThreadOrbPalettes(seeds);
-    expect(new Set(Object.values(palettes)).size).toBe(THREAD_ORB_PALETTES.length);
+    expect(new Set(Object.values(palettes)).size).toBe(THREAD_ORB_PALETTES.length - 1);
     expect(assignThreadOrbPalettes([{ key: "x", seed: "voice-1" }]).x).toBe(
       assignThreadOrbPalettes([{ key: "y", seed: "voice-1" }]).y,
     );
-    expect(Object.values(palettes)).not.toContain("peach");
+    // Five threads fill the five colours the amber Call Desk leaves free.
+    expect(Object.values(palettes)).not.toContain("amber");
+    expect(Object.values(assignThreadOrbPalettes(seeds.slice(0, 3), "cyan"))).not.toContain("cyan");
+  });
+
+  it("gives auto threads distinct colours and shapes, skipping the Call Desk's first", () => {
+    const seeds = ["a", "b", "c", "d", "e"].map((key) => ({ key, seed: `voice-${key}` }));
+    const looks = Object.values(
+      assignThreadOrbAppearance(seeds, { callDesk: { palette: "amber", shape: "hexagon" } }),
+    );
+    expect(new Set(looks.map((look) => look.palette)).size).toBe(5);
+    expect(new Set(looks.map((look) => look.shape)).size).toBe(5);
+    expect(looks.map((look) => look.palette)).not.toContain("amber");
+    expect(looks.map((look) => look.shape)).not.toContain("hexagon");
+    // An auto thread keeps its palette's natural shape when it is free.
+    for (const look of looks) expect(look.shape).toBe(ORB_SHAPES[look.palette]);
+
+    // A cyan circle Call Desk pushes the peach thread (naturally a circle) onto another shape.
+    const custom = assignThreadOrbAppearance(
+      ["p", "q", "r", "s", "t"].map((key) => ({ key, seed: `s-${key}` })),
+      { callDesk: { palette: "cyan", shape: "circle" } },
+    );
+    expect(Object.values(custom).map((look) => look.shape)).not.toContain("circle");
+    expect(Object.values(custom).map((look) => look.palette)).not.toContain("cyan");
+  });
+
+  it("applies thread defaults and per-thread picks over auto", () => {
+    const seeds = [
+      { key: "a", seed: "voice-a" },
+      { key: "b", seed: "voice-b" },
+    ];
+    const fixed = assignThreadOrbAppearance(seeds, { palette: "violet", shape: "clover" });
+    expect(fixed.a).toEqual({ palette: "violet", shape: "clover" });
+    expect(fixed.b).toEqual({ palette: "violet", shape: "clover" });
+
+    const mixed = assignThreadOrbAppearance(seeds, {
+      shape: "triangle",
+      overrides: { b: { palette: "cyan", shape: "hexagon" } },
+    });
+    expect(mixed.b).toEqual({ palette: "cyan", shape: "hexagon" });
+    expect(mixed.a?.shape).toBe("triangle");
+    // Auto colours step past the colour thread b fixed for itself.
+    expect(mixed.a?.palette).not.toBe("cyan");
+    expect(mixed.a?.palette).not.toBe("amber");
   });
 });
 

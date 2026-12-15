@@ -1,7 +1,53 @@
 // Fork-only: pure model for the floating Voice Orbs: palettes, states, and mouth geometry.
 // Kept free of React so the shapes the orb draws can be unit-tested frame by frame.
 import type { CallDeskPhase } from "../../voice-mode/callDeskClient";
+import {
+  DEFAULT_CALL_DESK_ORB_PALETTE,
+  DEFAULT_CALL_DESK_ORB_SHAPE,
+  ORB_SHAPE_KINDS,
+  type VoiceOrbAppearanceOverride,
+  type VoiceOrbPalette,
+  type VoiceOrbShape,
+} from "../../voice-mode/voiceOrbAppearance";
 import type { VoiceMicPhase, VoiceThreadPhase } from "../../voice-mode/voiceModeStore";
+
+export type { VoiceOrbPalette, VoiceOrbShape } from "../../voice-mode/voiceOrbAppearance";
+export {
+  DEFAULT_CALL_DESK_ORB_PALETTE,
+  DEFAULT_CALL_DESK_ORB_SHAPE,
+  ORB_PALETTES,
+  ORB_SHAPE_KINDS,
+} from "../../voice-mode/voiceOrbAppearance";
+
+/**
+ * Daniel's handcrafted orb, dialled in the Voice Orbs lab (call/checks/voice-orbs-lab.html).
+ * Every size, speed and stroke below comes from here.
+ */
+export const ORB_PRESET = {
+  palette: "amber",
+  shape: "hexagon",
+  /** Pencil-boil wobble; 1 is the lab's full-strength boil. */
+  boilStrength: 0.5,
+  /** Hand-drawn frames shown per second. */
+  boilFps: 5,
+  /** Space between orbs in the cluster, px (desktop). */
+  orbGap: 28,
+  /** Shape width, px. */
+  size: 48,
+  /** How far the mouth reaches past each side of the shape, px. */
+  overhang: 12,
+  barCount: 13,
+  /** Tallest listening bar, px from the centre line. */
+  barMaxHalf: 18,
+  /** Tallest speaking wave, px from the centre line. */
+  waveMaxAmp: 22,
+  /** Speaking wave flow, radians per second. */
+  waveSpeed: 9.6,
+  /** Mouth stroke, px (whispers draw thinner). */
+  strokeWidth: 3,
+  /** Bar spring stiffness. */
+  spring: 360,
+} as const;
 
 /** What an orb's "mouth" is doing right now. */
 export type VoiceOrbState =
@@ -16,33 +62,49 @@ export type VoiceOrbState =
 /** Small status mark in the orb's corner, only when something needs a look. */
 export type VoiceOrbBadge = "mic-off" | "speaker-off" | "needs-input" | "error" | null;
 
-/** Call Desk keeps warm peach; Thread Voice slots rotate through the rest. */
-export type VoiceOrbPalette = "peach" | "cyan" | "violet" | "amber" | "mint" | "rose";
-
+/** Order Thread Voice orbs pick colours in; the Call Desk's colour is skipped first. */
 export const THREAD_ORB_PALETTES: ReadonlyArray<VoiceOrbPalette> = [
   "cyan",
   "violet",
   "amber",
   "mint",
   "rose",
+  "peach",
 ];
 
 export const CALL_DESK_ORB_KEY = "call-desk";
 
-/** SVG canvas: a 46px shape inside a 62×48 box, so the mouth reaches just past the shape. */
-export const ORB_CANVAS = { width: 62, height: 48, cx: 31, cy: 24, radius: 23 } as const;
+/**
+ * SVG canvas: a 48px shape with 12px of mouth overhang each side (72 wide), and 56 tall so a
+ * 22px wave with a 3px stroke and the boil never clips.
+ */
+export const ORB_CANVAS = {
+  width: ORB_PRESET.size + ORB_PRESET.overhang * 2,
+  height: Math.max(ORB_PRESET.size + 8, ORB_PRESET.barMaxHalf * 2 + 12),
+  cx: ORB_PRESET.size / 2 + ORB_PRESET.overhang,
+  cy: Math.max(ORB_PRESET.size + 8, ORB_PRESET.barMaxHalf * 2 + 12) / 2,
+  radius: ORB_PRESET.size / 2,
+} as const;
 
-export const ORB_BAR_COUNT = 13;
+export const ORB_BAR_COUNT = ORB_PRESET.barCount;
+/** Mouth stroke while speaking, listening or resting. */
+export const ORB_STROKE_WIDTH = ORB_PRESET.strokeWidth;
+/** Thinner mouth stroke for a whisper. */
+export const ORB_WHISPER_STROKE_WIDTH = 2.2;
+/** Bar spring stiffness. */
+export const ORB_SPRING = ORB_PRESET.spring;
+/** Desktop gap between orbs, px (`gap-7`). */
+export const ORB_GAP_PX = ORB_PRESET.orbGap;
 const BAR_SPACING = 4.3;
 const BAR_DOT = 0.01;
-const BAR_MAX_HALF = 16;
+const BAR_MAX_HALF = ORB_PRESET.barMaxHalf;
 const WAVE_START = 3;
 const WAVE_END = ORB_CANVAS.width - 3;
 const WAVE_STEPS = 48;
 /** Tallest speaking wave, in px from the centre line. */
-const WAVE_MAX_AMP = 15.5;
+const WAVE_MAX_AMP = ORB_PRESET.waveMaxAmp;
 /** Speaking wave flow, radians per second, before the voice's tone speeds or slows it. */
-const WAVE_SPEED = 8.2;
+const WAVE_SPEED = ORB_PRESET.waveSpeed;
 
 function hashString(value: string): number {
   let hash = 2166136261;
@@ -53,29 +115,85 @@ function hashString(value: string): number {
   return hash >>> 0;
 }
 
+/** An orb's colour and shape together. */
+export interface VoiceOrbAppearance {
+  readonly palette: VoiceOrbPalette;
+  readonly shape: VoiceOrbShape;
+}
+
+/** First free entry of `list` from `start`, or `list[start]` when all are taken. */
+function firstFree<T>(list: ReadonlyArray<T>, start: number, taken: ReadonlySet<T>): T {
+  for (let step = 0; step < list.length; step++) {
+    const candidate = list[(start + step) % list.length]!;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return list[start % list.length]!;
+}
+
 /**
- * Picks a palette for each Thread Voice orb from its voice (or thread) so a voice keeps its colour,
- * then steps past colours already taken so orbs on screen never share one.
+ * Picks a colour and shape for each Thread Voice orb. A thread's own pick wins, then the thread
+ * default; on "auto" a voice (or thread) keeps its colour by hashing its seed, and steps past colours
+ * and shapes already on screen, the Call Desk's first, so every orb stands apart.
  */
-export function assignThreadOrbPalettes(
+export function assignThreadOrbAppearance(
   seeds: ReadonlyArray<{ readonly key: string; readonly seed: string }>,
-): Readonly<Record<string, VoiceOrbPalette>> {
-  const taken = new Set<VoiceOrbPalette>();
-  const result: Record<string, VoiceOrbPalette> = {};
+  options: {
+    readonly callDesk?: VoiceOrbAppearance;
+    readonly palette?: "auto" | VoiceOrbPalette;
+    readonly shape?: "auto" | VoiceOrbShape;
+    readonly overrides?: Readonly<Record<string, VoiceOrbAppearanceOverride>>;
+  } = {},
+): Readonly<Record<string, VoiceOrbAppearance>> {
+  const callDesk = options.callDesk ?? {
+    palette: DEFAULT_CALL_DESK_ORB_PALETTE,
+    shape: DEFAULT_CALL_DESK_ORB_SHAPE,
+  };
+  const defaultPalette = options.palette ?? "auto";
+  const defaultShape = options.shape ?? "auto";
+  const overrides = options.overrides ?? {};
+  const takenPalettes = new Set<VoiceOrbPalette>([callDesk.palette]);
+  const takenShapes = new Set<VoiceOrbShape>([callDesk.shape]);
+  // Fixed picks claim their colour and shape before any "auto" orb chooses.
+  for (const { key } of seeds) {
+    const fixedPalette =
+      overrides[key]?.palette ?? (defaultPalette === "auto" ? null : defaultPalette);
+    const fixedShape = overrides[key]?.shape ?? (defaultShape === "auto" ? null : defaultShape);
+    if (fixedPalette) takenPalettes.add(fixedPalette);
+    if (fixedShape) takenShapes.add(fixedShape);
+  }
+  const result: Record<string, VoiceOrbAppearance> = {};
   for (const { key, seed } of seeds) {
-    const start = hashString(seed) % THREAD_ORB_PALETTES.length;
-    let pick = THREAD_ORB_PALETTES[start]!;
-    for (let step = 0; step < THREAD_ORB_PALETTES.length; step++) {
-      const candidate = THREAD_ORB_PALETTES[(start + step) % THREAD_ORB_PALETTES.length]!;
-      if (!taken.has(candidate)) {
-        pick = candidate;
-        break;
-      }
-    }
-    taken.add(pick);
-    result[key] = pick;
+    const override = overrides[key];
+    const palette =
+      override?.palette ??
+      (defaultPalette !== "auto"
+        ? defaultPalette
+        : firstFree(
+            THREAD_ORB_PALETTES,
+            hashString(seed) % THREAD_ORB_PALETTES.length,
+            takenPalettes,
+          ));
+    takenPalettes.add(palette);
+    const shape =
+      override?.shape ??
+      (defaultShape !== "auto"
+        ? defaultShape
+        : firstFree(ORB_SHAPE_KINDS, ORB_SHAPE_KINDS.indexOf(ORB_SHAPES[palette]), takenShapes));
+    takenShapes.add(shape);
+    result[key] = { palette, shape };
   }
   return result;
+}
+
+/** Colours only, for callers that keep each palette's own shape. */
+export function assignThreadOrbPalettes(
+  seeds: ReadonlyArray<{ readonly key: string; readonly seed: string }>,
+  callDeskPalette: VoiceOrbPalette = DEFAULT_CALL_DESK_ORB_PALETTE,
+): Readonly<Record<string, VoiceOrbPalette>> {
+  const appearance = assignThreadOrbAppearance(seeds, {
+    callDesk: { palette: callDeskPalette, shape: ORB_SHAPES[callDeskPalette] },
+  });
+  return Object.fromEntries(Object.entries(appearance).map(([key, value]) => [key, value.palette]));
 }
 
 /** Tone used when the audio gives no reading: halfway between deep and bright. */
@@ -83,9 +201,7 @@ export const ORB_NEUTRAL_TONE = 0.5;
 
 // Shapes
 
-/** Every voice has its own soft geometric silhouette. */
-export type VoiceOrbShape = "circle" | "squircle" | "diamond" | "hexagon" | "triangle" | "clover";
-
+/** Each palette's natural shape, used when a caller names a colour but no shape. */
 export const ORB_SHAPES: Readonly<Record<VoiceOrbPalette, VoiceOrbShape>> = {
   peach: "circle",
   cyan: "squircle",
@@ -179,22 +295,26 @@ export function buildShapePath(shape: VoiceOrbShape, cx: number, cy: number, r: 
   }
 }
 
-const shapeCache = new Map<VoiceOrbPalette, { readonly body: string; readonly ring: string }>();
+/** The shape an orb draws: the one asked for, else its palette's natural shape. */
+export function resolveOrbShape(palette: VoiceOrbPalette, shape?: VoiceOrbShape): VoiceOrbShape {
+  return shape ?? ORB_SHAPES[palette];
+}
 
-/** The orb's body (disc, glow, clip and mask) and its mic ring, both in the voice's own shape. */
-export function orbShapePaths(palette: VoiceOrbPalette): {
+const shapeCache = new Map<VoiceOrbShape, { readonly body: string; readonly ring: string }>();
+
+/** The orb's body (disc, glow, clip and mask) and its mic ring, both in the orb's shape. */
+export function orbShapePaths(shape: VoiceOrbShape): {
   readonly body: string;
   readonly ring: string;
 } {
-  let paths = shapeCache.get(palette);
+  let paths = shapeCache.get(shape);
   if (!paths) {
     const { cx, cy, radius } = ORB_CANVAS;
-    const shape = ORB_SHAPES[palette];
     paths = {
       body: buildShapePath(shape, cx, cy, radius),
       ring: buildShapePath(shape, cx, cy, radius + 3.2),
     };
-    shapeCache.set(palette, paths);
+    shapeCache.set(shape, paths);
   }
   return paths;
 }
@@ -203,8 +323,10 @@ export function orbShapePaths(palette: VoiceOrbPalette): {
 
 /** Hand-drawn frames each mouth cycles through, like a pencil line redrawn on every frame. */
 export const ORB_BOIL_FRAMES = 8;
-export const ORB_BOIL_FPS = 8;
+export const ORB_BOIL_FPS = ORB_PRESET.boilFps;
 export const ORB_BOIL_TICK_MS = 1000 / ORB_BOIL_FPS;
+/** Default pencil-boil strength: half the lab's full wobble, a calm hand-drawn shimmer. */
+export const ORB_BOIL_STRENGTH = ORB_PRESET.boilStrength;
 const BOIL_KNOTS = 11;
 
 /** Per-palette frame offset, so orbs side by side never boil in step. */
@@ -257,7 +379,7 @@ function boilFrame(frame: number): BoilFrame {
   return BOIL_TABLE[index]!;
 }
 
-/** Which of the 8 boil frames an orb shows at `nowMs`, stepping every 125 ms. */
+/** Which of the 8 boil frames an orb shows at `nowMs`, stepping every 200 ms. */
 export function orbBoilFrame(nowMs: number, palette: VoiceOrbPalette): number {
   return (Math.floor(nowMs / ORB_BOIL_TICK_MS) + BOIL_SALT[palette]) % ORB_BOIL_FRAMES;
 }
@@ -342,7 +464,7 @@ export function buildBarsPath(
   halfHeights: ReadonlyArray<number>,
   options: { readonly frame?: number; readonly boil?: number; readonly stretch?: boolean } = {},
 ): string {
-  const { frame = 0, boil = 1, stretch = false } = options;
+  const { frame = 0, boil = ORB_BOIL_STRENGTH, stretch = false } = options;
   const marks = boilFrame(frame).marks;
   const span = (ORB_BAR_COUNT - 1) * BAR_SPACING;
   const left = ORB_CANVAS.cx - span / 2;
@@ -427,7 +549,7 @@ export function buildWavePath(input: {
   readonly state?: VoiceOrbState;
 }): string {
   const { amplitude, phase, palette = "peach", tone = ORB_NEUTRAL_TONE, frame = 0 } = input;
-  const boil = (input.boil ?? 1) * lineBoil(input.state ?? "speaking");
+  const boil = (input.boil ?? ORB_BOIL_STRENGTH) * lineBoil(input.state ?? "speaking");
   const sheet = boilFrame(frame);
   const { cy } = ORB_CANVAS;
   const shift = sheet.xShift * boil;
@@ -455,8 +577,9 @@ export function waveAmplitude(state: VoiceOrbState, level: number, t: number): n
     return (WAVE_MAX_AMP * 0.32 + WAVE_MAX_AMP * 0.68 * Math.sqrt(clamped)) * breath;
   }
   if (state === "whisper") {
+    // Kept to about 4–6 px so a whisper stays unmistakably softer than speech.
     const sway = 0.85 + 0.15 * Math.sin(t * 1.5);
-    return (WAVE_MAX_AMP * 0.16 + WAVE_MAX_AMP * 0.18 * Math.sqrt(clamped)) * sway;
+    return (WAVE_MAX_AMP * 0.13 + WAVE_MAX_AMP * 0.12 * Math.sqrt(clamped)) * sway;
   }
   return 0;
 }

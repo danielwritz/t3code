@@ -28,13 +28,13 @@ import {
   CALL_DESK_ORB_KEY,
   ORB_NEUTRAL_TONE,
   ORB_TALKING_LEVEL,
-  assignThreadOrbPalettes,
+  assignThreadOrbAppearance,
   callDeskOrbView,
   clampDragDelta,
   edgeClampedLeft,
   rollingTail,
   threadOrbView,
-  type VoiceOrbPalette,
+  type VoiceOrbAppearance,
 } from "./voiceOrbModel";
 
 const HOVER_GRACE_MS = 220;
@@ -77,6 +77,11 @@ function VoiceOrbCluster() {
 
   const sessionOrder = useVoiceModeStore((s) => s.sessionOrder);
   const perThreadVoice = useVoiceModeStore((s) => s.settings.perThreadVoice);
+  const callDeskPalette = useVoiceModeStore((s) => s.settings.callDeskOrbPalette);
+  const callDeskShape = useVoiceModeStore((s) => s.settings.callDeskOrbShape);
+  const threadOrbPalette = useVoiceModeStore((s) => s.settings.threadOrbPalette);
+  const threadOrbShape = useVoiceModeStore((s) => s.settings.threadOrbShape);
+  const perThreadOrb = useVoiceModeStore((s) => s.settings.perThreadOrb);
   const joinThread = useVoiceModeStore((s) => s.joinThread);
   const drawerOpen = useCallDeskStore((s) => s.drawerOpen);
   const callPhase = useCallDeskStore((s) => s.callPhase);
@@ -108,8 +113,14 @@ function VoiceOrbCluster() {
   const orbKeys = [...(callDeskShown ? [CALL_DESK_ORB_KEY] : []), ...sessionOrder];
   if (orbKeys.length === 0) return null;
 
-  const palettes = assignThreadOrbPalettes(
+  const appearances = assignThreadOrbAppearance(
     sessionOrder.map((key) => ({ key, seed: perThreadVoice[key]?.voiceId ?? key })),
+    {
+      callDesk: { palette: callDeskPalette, shape: callDeskShape },
+      palette: threadOrbPalette,
+      shape: threadOrbShape,
+      overrides: perThreadOrb,
+    },
   );
   const pinnedKey = drawerOpen
     ? CALL_DESK_ORB_KEY
@@ -258,7 +269,7 @@ function VoiceOrbCluster() {
         </button>
 
         {/* Generous gaps so the mouth tails that reach past each shape never crowd the next orb. */}
-        <div data-voice-orbs-row className="flex items-center gap-6 max-sm:gap-4">
+        <div data-voice-orbs-row className="flex items-center gap-7 max-sm:gap-4">
           {callDeskShown ? (
             <CallDeskOrb
               crowded={orbKeys.length > 1}
@@ -273,7 +284,7 @@ function VoiceOrbCluster() {
             <ThreadOrb
               key={key}
               threadKey={key}
-              palette={palettes[key] ?? "cyan"}
+              appearance={appearances[key] ?? { palette: "cyan", shape: "squircle" }}
               crowded={orbKeys.length > 1}
               expanded={shownKey === key}
               pinned={pinnedKey === key}
@@ -390,6 +401,8 @@ function CallDeskOrb(props: OrbButtonProps) {
   const speakerTone = useCallDeskStore((s) => s.speakerTone);
   const offline = useCallDeskStore((s) => s.serverStatus === "offline");
   const hasError = useCallDeskStore((s) => s.error !== null);
+  const palette = useVoiceModeStore((s) => s.settings.callDeskOrbPalette);
+  const shape = useVoiceModeStore((s) => s.settings.callDeskOrbShape);
   const status = useCallDeskStatusLabel();
   const talking = phase === "listening" && !micMuted && micLevel >= ORB_TALKING_LEVEL;
   const talkedRecently = useHeldTrue(talking, PAUSE_HOLD_MS);
@@ -405,7 +418,8 @@ function CallDeskOrb(props: OrbButtonProps) {
   return (
     <OrbButton {...props} orbKey={CALL_DESK_ORB_KEY} label={gt`Call Desk: ${{ status }}`}>
       <VoiceOrbGlyph
-        palette="peach"
+        palette={palette}
+        shape={shape}
         state={view.state}
         badge={view.badge}
         level={phase === "speaking" ? speakerLevel : micLevel}
@@ -417,7 +431,7 @@ function CallDeskOrb(props: OrbButtonProps) {
 }
 
 function ThreadOrb(
-  props: OrbButtonProps & { readonly threadKey: string; readonly palette: VoiceOrbPalette },
+  props: OrbButtonProps & { readonly threadKey: string; readonly appearance: VoiceOrbAppearance },
 ) {
   const gt = useGT();
   const session = useVoiceModeStore((s) => s.sessions[props.threadKey]);
@@ -455,7 +469,8 @@ function ThreadOrb(
       label={gt`${{ title: session.title }} voice: ${{ status }}`}
     >
       <VoiceOrbGlyph
-        palette={props.palette}
+        palette={props.appearance.palette}
+        shape={props.appearance.shape}
         state={view.state}
         badge={view.badge}
         level={speaking ? speakingLevel : micTarget ? micLevel : 0}

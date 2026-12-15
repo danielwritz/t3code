@@ -10,7 +10,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { commands, page } from "vite-plus/test/browser";
+import { commands, page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import { environmentCatalog } from "../../connection/catalog";
@@ -24,8 +24,9 @@ import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { GlobalVoiceDock } from "./GlobalVoiceDock";
 import { SidebarVoiceBadge } from "./SidebarVoiceBadge";
 import { ThreadVoiceCallButton } from "./ThreadVoiceCallButton";
+import { VoiceOrbAppearanceSettings } from "./VoiceOrbAppearanceSettings";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
-import { readBarHalfHeights, readWavePeak } from "./voiceOrbModel";
+import { ORB_CANVAS, readBarHalfHeights, readWavePeak } from "./voiceOrbModel";
 
 const envId = "env-local" as EnvironmentId;
 const refA = scopeThreadRef(envId, "thread-alpha" as ThreadId);
@@ -33,10 +34,14 @@ const refB = scopeThreadRef(envId, "thread-beta" as ThreadId);
 const keyA = scopedThreadKey(refA);
 const keyB = scopedThreadKey(refB);
 
+const VOICE_SETTINGS_KEY = "t3code:voice-mode-settings:v1";
+
 function useCleanVoiceStore(): Disposable {
+  window.localStorage.removeItem(VOICE_SETTINGS_KEY);
   useVoiceModeStore.getState().resetAllForTests();
   return {
     [Symbol.dispose]() {
+      window.localStorage.removeItem(VOICE_SETTINGS_KEY);
       useVoiceModeStore.getState().resetAllForTests();
     },
   };
@@ -213,6 +218,128 @@ describe("Voice Mode UI indicators & mute controls", () => {
       expect(fill("speaking")).toBe("rgb(226, 120, 88)");
       expect(fill("idle")).toBe("rgb(206, 193, 240)");
     });
+
+    // Daniel's preset: a 48px shape with 12px of mouth overhang on a 72×56 canvas, 3px strokes.
+    await page.viewport(1280, 800);
+    const box = orb("speaking").getBoundingClientRect();
+    expect(box.width).toBe(72);
+    expect(box.height).toBe(56);
+    expect(orb("speaking").querySelector("svg")!.getAttribute("viewBox")).toBe("0 0 72 56");
+    expect(
+      orb("speaking").querySelector("[data-orb-path=wave]")!.getAttribute("stroke-width"),
+    ).toBe("3");
+    expect(orb("whisper").querySelector("[data-orb-path=wave]")!.getAttribute("stroke-width")).toBe(
+      "2.2",
+    );
+    // A full speaking wave reaches past the old 15.5px cap yet stays inside the canvas.
+    let tallest = 0;
+    await vi.waitFor(
+      () => {
+        const peak = wavePeak("speaking");
+        expect(peak).toBeLessThan(ORB_CANVAS.cy - 1.5);
+        tallest = Math.max(tallest, peak);
+        expect(tallest).toBeGreaterThan(15.5);
+      },
+      { timeout: 4_000, interval: 20 },
+    );
+  });
+
+  it("pairs any colour with any shape", async () => {
+    await using _screen = await render(
+      <div>
+        <VoiceOrbGlyph palette="cyan" shape="hexagon" state="idle" />
+        <VoiceOrbGlyph palette="peach" shape="clover" state="speaking" level={0.5} />
+        <VoiceOrbGlyph palette="violet" state="idle" />
+      </div>,
+    );
+    const orbs = [...document.querySelectorAll<HTMLElement>("[data-voice-orb]")];
+    expect(orbs.map((orb) => [orb.dataset.voiceOrbPalette, orb.dataset.voiceOrbShape])).toEqual([
+      ["cyan", "hexagon"],
+      ["peach", "clover"],
+      ["violet", "diamond"],
+    ]);
+    // The hexagon draws six rounded corners; the colour stays cyan's.
+    const body = orbs[0]!.querySelector("[data-orb-part=disc]")!.getAttribute("d")!;
+    expect(body.match(/Q/g)).toHaveLength(6);
+    await vi.waitFor(() => {
+      expect(getComputedStyle(orbs[0]!.querySelector("[data-orb-part=disc]")!).fill).toBe(
+        "rgb(179, 224, 236)",
+      );
+      expect(getComputedStyle(orbs[1]!.querySelector("[data-orb-part=disc]")!).fill).toBe(
+        "rgb(226, 120, 88)",
+      );
+    });
+  });
+
+  it("picks orb shapes and colours in Settings → Voice and shows them live", async () => {
+    using _voiceStore = useCleanVoiceStore();
+    await page.viewport(1280, 800);
+    await using screen = await render(<VoiceOrbAppearanceSettings />);
+    const settings = () => useVoiceModeStore.getState().settings;
+    const preview = (item: string) =>
+      document.querySelector<HTMLElement>(
+        `[data-voice-orb-preview-item="${item}"] [data-voice-orb]`,
+      )!;
+
+    await expect.element(screen.getByRole("heading", { name: "Voice orbs" })).toBeVisible();
+    // Defaults: Daniel's amber hexagon Call Desk, speaking in the preview.
+    expect(preview("call-desk").dataset.voiceOrbPalette).toBe("amber");
+    expect(preview("call-desk").dataset.voiceOrbShape).toBe("hexagon");
+    expect(preview("call-desk").dataset.orbState).toBe("speaking");
+    const deskShape = screen.getByRole("group", { name: "Call Desk shape" });
+    const deskColour = screen.getByRole("group", { name: "Call Desk colour" });
+    await expect
+      .element(deskShape.getByRole("button", { name: "Hexagon" }))
+      .toHaveAttribute("aria-pressed", "true");
+
+    // Picking a shape and a colour updates the store and the live orb at once.
+    await deskShape.getByRole("button", { name: "Circle" }).click();
+    expect(settings().callDeskOrbShape).toBe("circle");
+    await vi.waitFor(() => expect(preview("call-desk").dataset.voiceOrbShape).toBe("circle"));
+    await deskColour.getByRole("button", { name: "Cyan" }).click();
+    expect(settings().callDeskOrbPalette).toBe("cyan");
+    await vi.waitFor(() => expect(preview("call-desk").dataset.voiceOrbPalette).toBe("cyan"));
+    const saved = JSON.parse(window.localStorage.getItem(VOICE_SETTINGS_KEY)!);
+    expect(saved).toMatchObject({ callDeskOrbPalette: "cyan", callDeskOrbShape: "circle" });
+
+    // The preview state toggle switches the Call Desk orb's mouth.
+    await screen
+      .getByRole("group", { name: "Preview state" })
+      .getByRole("button", {
+        name: "Listening",
+      })
+      .click();
+    await vi.waitFor(() => expect(preview("call-desk").dataset.orbMouth).toBe("bars"));
+
+    // Auto threads stand apart from the Call Desk; a fixed thread default applies to both samples.
+    for (const item of ["preview-thread-1", "preview-thread-2"]) {
+      expect(preview(item).dataset.voiceOrbPalette).not.toBe("cyan");
+      expect(preview(item).dataset.voiceOrbShape).not.toBe("circle");
+    }
+    await screen
+      .getByRole("group", { name: "Thread voice colour" })
+      .getByRole("button", { name: "Violet" })
+      .click();
+    await screen
+      .getByRole("group", { name: "Thread voice shape" })
+      .getByRole("button", { name: "Clover" })
+      .click();
+    expect(settings()).toMatchObject({ threadOrbPalette: "violet", threadOrbShape: "clover" });
+    await vi.waitFor(() => {
+      for (const item of ["preview-thread-1", "preview-thread-2"]) {
+        expect(preview(item).dataset.voiceOrbPalette).toBe("violet");
+        expect(preview(item).dataset.voiceOrbShape).toBe("clover");
+      }
+    });
+
+    // Reset puts Daniel's preset back.
+    await screen.getByRole("button", { name: "Reset orbs" }).click();
+    expect(settings()).toMatchObject({
+      callDeskOrbPalette: "amber",
+      callDeskOrbShape: "hexagon",
+      threadOrbPalette: "auto",
+      threadOrbShape: "auto",
+    });
   });
 
   it("shows each Thread Voice session as its own coloured orb with a hover card that pins on click", async () => {
@@ -263,6 +390,29 @@ describe("Voice Mode UI indicators & mute controls", () => {
     await commands.resetPointer();
     await expect.element(card).toMatchTextContent(/Hub/);
     await expect.element(card).not.toMatchTextContent(/Astra direct audio/);
+
+    // The card's settings pick Hub's own orb shape and colour, live on its orb.
+    await card.getByRole("button", { name: "Voice mode settings" }).click();
+    const orbShape = page.getByRole("group", { name: "Orb shape" });
+    await orbShape.getByRole("button", { name: "Hexagon" }).click();
+    await page
+      .getByRole("group", { name: "Orb colour" })
+      .getByRole("button", { name: "Mint" })
+      .click();
+    expect(useVoiceModeStore.getState().settings.perThreadOrb[keyA]).toEqual({
+      shape: "hexagon",
+      palette: "mint",
+    });
+    const hubGlyph = () =>
+      document.querySelector<HTMLElement>(`[data-voice-orb-button="${keyA}"] [data-voice-orb]`)!;
+    await vi.waitFor(() => {
+      expect(hubGlyph().dataset.voiceOrbShape).toBe("hexagon");
+      expect(hubGlyph().dataset.voiceOrbPalette).toBe("mint");
+    });
+    await orbShape.getByRole("button", { name: "Auto shape" }).click();
+    expect(useVoiceModeStore.getState().settings.perThreadOrb[keyA]).toEqual({ palette: "mint" });
+    await userEvent.keyboard("{Escape}");
+    await expect.element(orbShape).not.toBeInTheDocument();
 
     // Focus mic moves the mic to Hub; speaker mute and push-to-talk live in the card.
     await card.getByRole("button", { name: "Focus mic" }).click();
@@ -499,11 +649,14 @@ describe("Call Desk orb", () => {
     await expect.element(card.getByText("Offline", { exact: true })).toBeVisible();
     await expect.element(card.getByText(CALL_DESK_START_COMMAND)).toBeVisible();
     await expect.element(card.getByRole("button", { name: "Start call" })).toBeDisabled();
-    // The header button pins the peach Call Desk orb's card, with an amber mark while offline.
+    // The header button pins the amber hexagon Call Desk orb's card, with a mark while offline.
     const orb = document.querySelector<HTMLElement>('[data-call-desk="orb"]');
     expect(orb?.dataset.orbPinned).toBe("true");
     expect(orb?.querySelector("[data-voice-orb]")?.getAttribute("data-voice-orb-palette")).toBe(
-      "peach",
+      "amber",
+    );
+    expect(orb?.querySelector("[data-voice-orb]")?.getAttribute("data-voice-orb-shape")).toBe(
+      "hexagon",
     );
     expect(orb?.querySelector("[data-voice-orb]")?.getAttribute("data-orb-badge")).toBe(
       "needs-input",
@@ -514,6 +667,27 @@ describe("Call Desk orb", () => {
     await expect.element(card.getByText("Ready", { exact: true })).toBeVisible();
     await expect.element(card.getByText("~22 min")).toBeVisible();
     await expect.element(card.getByRole("button", { name: "Start call" })).toBeEnabled();
+
+    // The card's look button switches the orb's shape and colour live.
+    await card.getByRole("button", { name: "Call Desk orb shape and colour" }).click();
+    await card
+      .getByRole("group", { name: "Call Desk orb shape" })
+      .getByRole("button", { name: "Clover" })
+      .click();
+    await card
+      .getByRole("group", { name: "Call Desk orb colour" })
+      .getByRole("button", { name: "Rose" })
+      .click();
+    const deskGlyph = () =>
+      document.querySelector<HTMLElement>('[data-call-desk="orb"] [data-voice-orb]');
+    await vi.waitFor(() => {
+      expect(deskGlyph()?.dataset.voiceOrbShape).toBe("clover");
+      expect(deskGlyph()?.dataset.voiceOrbPalette).toBe("rose");
+    });
+    expect(useVoiceModeStore.getState().settings).toMatchObject({
+      callDeskOrbPalette: "rose",
+      callDeskOrbShape: "clover",
+    });
 
     await card.getByRole("button", { name: "Close Call Desk" }).click();
     await expect.element(card).not.toBeInTheDocument();
@@ -600,6 +774,14 @@ describe("Call Desk orb", () => {
         (orb) => orb.dataset.voiceOrbButton,
       ),
     ).toEqual(["call-desk", keyB]);
+    // 28px between orbs on desktop; the thread orb never copies the Call Desk's amber hexagon.
+    const row = document.querySelector<HTMLElement>("[data-voice-orbs-row]")!;
+    expect(getComputedStyle(row).columnGap).toBe("28px");
+    const threadGlyph = document.querySelector<HTMLElement>(
+      `[data-voice-orb-button="${keyB}"] [data-voice-orb]`,
+    )!;
+    expect(threadGlyph.dataset.voiceOrbPalette).not.toBe("amber");
+    expect(threadGlyph.dataset.voiceOrbShape).not.toBe("hexagon");
     await act(async () => {
       useVoiceModeStore.getState().leaveAll();
     });

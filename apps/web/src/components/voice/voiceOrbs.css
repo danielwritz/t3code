@@ -1,11 +1,12 @@
 /* Fork-only: colours and motion for the floating Voice Orbs (VoiceOrbGlyph).
    Each orb has a soft pastel fill, a deeper speaking fill, and a dark ink for its mouth.
+   The default (no palette) is Daniel's amber.
    Keyed by data attributes so components stay free of raw colour classes. */
 
 [data-voice-orb] {
-  --voice-orb-soft: #f2c5b4;
-  --voice-orb-deep: #e27858;
-  --voice-orb-ink: #24130d;
+  --voice-orb-soft: #f4d89b;
+  --voice-orb-deep: #e39d34;
+  --voice-orb-ink: #271805;
 }
 
 [data-voice-orb-palette="peach"] {
@@ -42,6 +43,17 @@
   --voice-orb-soft: #f0bed0;
   --voice-orb-deep: #db5f8d;
   --voice-orb-ink: #2b0c19;
+}
+
+/* Mini shape and colour swatches in the orb pickers. */
+[data-orb-swatch="fill"] {
+  fill: var(--voice-orb-soft);
+  stroke: var(--voice-orb-deep);
+}
+
+[data-orb-swatch="plain"] {
+  fill: none;
+  stroke: currentColor;
 }
 
 [data-voice-orb] [data-orb-part="disc"] {
