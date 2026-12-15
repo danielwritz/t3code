@@ -617,6 +617,7 @@ function createVoiceUtteranceQueue(initial: {
             threadRunning: threadRuntimeIsActive(shell?.runtime),
             providers,
             inputMode: store.settings.inputMode,
+            replyStyle: store.settings.replyStyle,
             conciseVoiceHint: store.settings.conciseVoiceHint,
             ...(dest.cloudProvider ? { cloudSpeechProvider: dest.cloudProvider } : {}),
             ...(dest.cloudModel ? { cloudSpeechModel: dest.cloudModel } : {}),

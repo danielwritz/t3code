@@ -39,13 +39,9 @@ import {
   invalidateCachedSpeechStatus,
   type LiveSpeechStreamHandle,
 } from "./voiceLiveTranscriber";
-import {
-  CONCISE_VOICE_TEXT_HINT,
-  DIRECT_AUDIO_CONCISE_PROMPT,
-  DIRECT_AUDIO_PLAIN_PROMPT,
-} from "./voiceMessageFormat";
+import { directAudioPromptForStyle, voiceTextHintForStyle } from "./voiceMessageFormat";
 import type { CapturedVoiceUtterance } from "./voiceMicCapture";
-import type { VoiceInputMode } from "./voiceModeStore";
+import type { VoiceInputMode, VoiceReplyStyle } from "./voiceModeStore";
 import { useVoiceTranscriptStore, type VoiceTranscriptKeys } from "./voiceTranscriptStore";
 
 interface StartTurnInput {
@@ -77,6 +73,7 @@ export interface VoiceDispatchContext {
   readonly threadRunning: boolean;
   readonly providers: ReadonlyArray<ServerProvider> | undefined;
   readonly inputMode: VoiceInputMode;
+  readonly replyStyle?: VoiceReplyStyle;
   readonly conciseVoiceHint: boolean;
   readonly cloudSpeechProvider?: CloudSpeechProvider;
   readonly cloudSpeechModel?: string;
@@ -332,6 +329,8 @@ export async function dispatchVoiceUtterance(
   const drivers: VoiceDispatchDrivers = context.drivers
     ? { ...DEFAULT_DISPATCH_DRIVERS, ...context.drivers }
     : DEFAULT_DISPATCH_DRIVERS;
+  const replyStyle: VoiceReplyStyle =
+    context.replyStyle ?? (context.conciseVoiceHint ? "brief" : "off");
   const dispatchMode = context.threadRunning ? "steer" : "queue";
   const runtimeMode = context.runtimeMode ?? DEFAULT_RUNTIME_MODE;
 
@@ -362,7 +361,7 @@ export async function dispatchVoiceUtterance(
       utterance,
       context,
     });
-    const text = context.conciseVoiceHint ? DIRECT_AUDIO_CONCISE_PROMPT : DIRECT_AUDIO_PLAIN_PROMPT;
+    const text = directAudioPromptForStyle(replyStyle);
     try {
       await drivers.startTurn(
         {
@@ -427,9 +426,8 @@ export async function dispatchVoiceUtterance(
   }
 
   context.onStatus?.(transcribed.text);
-  const outgoingText = context.conciseVoiceHint
-    ? `${transcribed.text}\n\n${CONCISE_VOICE_TEXT_HINT}`
-    : transcribed.text;
+  const textHint = voiceTextHintForStyle(replyStyle);
+  const outgoingText = textHint ? `${transcribed.text}\n\n${textHint}` : transcribed.text;
 
   await drivers.startTurn(
     {

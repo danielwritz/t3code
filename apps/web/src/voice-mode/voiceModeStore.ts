@@ -18,6 +18,7 @@ export type VoiceInputMode = "auto" | "direct-audio" | "stt";
 export type VoiceCaptureMode = "hands-free" | "push-to-talk";
 export type VoiceTtsProvider = "auto" | "local" | "elevenlabs" | "system";
 export type VoiceVadSensitivity = "low" | "normal" | "high";
+export type VoiceReplyStyle = "brief" | "normal" | "off";
 
 export type VoiceThreadPhase =
   | "listening"
@@ -58,6 +59,7 @@ export interface VoiceModeSettings {
   readonly stitchPauses: boolean;
   readonly bargeInEnabled: boolean;
   readonly proactiveAnnouncements: boolean;
+  readonly replyStyle: VoiceReplyStyle;
   readonly conciseVoiceHint: boolean;
   readonly speakerChimes: boolean;
   readonly whisperThinking: boolean;
@@ -202,6 +204,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   stitchPauses: true,
   bargeInEnabled: true,
   proactiveAnnouncements: true,
+  replyStyle: "brief",
   conciseVoiceHint: true,
   speakerChimes: true,
   whisperThinking: true,
@@ -253,6 +256,12 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
     obj.vadSensitivity === "low" || obj.vadSensitivity === "normal" || obj.vadSensitivity === "high"
       ? obj.vadSensitivity
       : DEFAULT_VOICE_MODE_SETTINGS.vadSensitivity;
+  const replyStyle: VoiceReplyStyle =
+    obj.replyStyle === "brief" || obj.replyStyle === "normal" || obj.replyStyle === "off"
+      ? obj.replyStyle
+      : obj.conciseVoiceHint === false
+        ? "off"
+        : DEFAULT_VOICE_MODE_SETTINGS.replyStyle;
 
   const perThreadVoice: Record<string, VoiceThreadVoiceAssignment> = {};
   if (obj.perThreadVoice && typeof obj.perThreadVoice === "object") {
@@ -292,10 +301,8 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
       typeof obj.proactiveAnnouncements === "boolean"
         ? obj.proactiveAnnouncements
         : DEFAULT_VOICE_MODE_SETTINGS.proactiveAnnouncements,
-    conciseVoiceHint:
-      typeof obj.conciseVoiceHint === "boolean"
-        ? obj.conciseVoiceHint
-        : DEFAULT_VOICE_MODE_SETTINGS.conciseVoiceHint,
+    replyStyle,
+    conciseVoiceHint: replyStyle !== "off",
     speakerChimes:
       typeof obj.speakerChimes === "boolean"
         ? obj.speakerChimes
@@ -596,7 +603,13 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
 
   updateSettings: (patch) => {
     set((state) => {
-      const nextSettings = sanitizeSettings({ ...state.settings, ...patch });
+      const merged: Record<string, unknown> = { ...state.settings, ...patch };
+      if (patch.replyStyle !== undefined) {
+        merged.conciseVoiceHint = patch.replyStyle !== "off";
+      } else if (patch.conciseVoiceHint !== undefined) {
+        merged.replyStyle = patch.conciseVoiceHint ? "brief" : "off";
+      }
+      const nextSettings = sanitizeSettings(merged);
       saveSettings(nextSettings);
       return { settings: nextSettings };
     });

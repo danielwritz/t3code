@@ -206,4 +206,27 @@ describe("useVoiceModeStore", () => {
     store().flushPendingStitch();
     expect(store().stitchFlushRequest).toBe(1);
   });
+
+  it("defaults spoken reply style to brief, migrates legacy concise off, and persists picks", async () => {
+    expect(DEFAULT_VOICE_MODE_SETTINGS.replyStyle).toBe("brief");
+    const store = () => useVoiceModeStore.getState();
+    store().updateSettings({ replyStyle: "normal" });
+    expect(store().settings.replyStyle).toBe("normal");
+    expect(store().settings.conciseVoiceHint).toBe(true);
+    store().updateSettings({ replyStyle: "off" });
+    expect(store().settings.replyStyle).toBe("off");
+    expect(store().settings.conciseVoiceHint).toBe(false);
+
+    // Legacy saved settings without `replyStyle` honor `conciseVoiceHint: false` -> "off".
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ conciseVoiceHint: false }));
+    vi.resetModules();
+    const offLoaded = await import("./voiceModeStore");
+    expect(offLoaded.useVoiceModeStore.getState().settings.replyStyle).toBe("off");
+    expect(offLoaded.useVoiceModeStore.getState().settings.conciseVoiceHint).toBe(false);
+
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ conciseVoiceHint: true }));
+    vi.resetModules();
+    const briefLoaded = await import("./voiceModeStore");
+    expect(briefLoaded.useVoiceModeStore.getState().settings.replyStyle).toBe("brief");
+  });
 });
