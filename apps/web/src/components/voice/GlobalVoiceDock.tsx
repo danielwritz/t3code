@@ -1,6 +1,6 @@
 // Fork-only: the floating Voice Orbs, mounted at the root `_chat` layout.
-// One draggable cluster above the composer (high enough that its subtitle clears it) holds one orb
-// per Thread Voice session. A single-line subtitle under the orbs shows what is being said; hovering an orb raises
+// One draggable cluster holds one orb per Thread Voice session. It sits just above everything T3 stacks on the
+// composer (voiceOrbPlacement.ts), centred on the chat pane, and shrinks to a small row when there is no room. A single-line subtitle under the orbs shows what is being said; hovering an orb raises
 // its frosted card, and clicking a live orb mutes or unmutes the microphone.
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useGT } from "gt-react";
@@ -25,17 +25,24 @@ import {
   ORB_NEUTRAL_TONE,
   assignThreadOrbAppearance,
   clampDragDelta,
-  edgeClampedLeft,
   rollingTail,
   threadOrbView,
   type VoiceOrbAppearance,
 } from "./voiceOrbModel";
+import { useVoiceOrbAnchor } from "./useVoiceOrbAnchor";
+import {
+  ORB_SUBTITLE_ROOM_PX,
+  edgeClampedLeftAt,
+  fallbackOrbPlacement,
+  placeOrbs,
+  type OrbPlacement,
+} from "./voiceOrbPlacement";
 
 const HOVER_OPEN_MS = 220;
 const HOVER_GRACE_MS = 220;
 const SUBTITLE_WIDTH = "min(28rem, calc(100vw - 2rem))";
-/** Room kept under the orb row for the subtitle when clamping a drag. */
-const SUBTITLE_ROOM_PX = 30;
+/** Height of the full orb row (h-14 orbs plus padding); the small row is measured instead. */
+const ORB_ROW_PX = 60;
 /** Room kept right of the orb row for the controls, join and reset buttons. */
 const TRAILING_ROOM_PX = 100;
 
@@ -79,6 +86,8 @@ function VoiceOrbCluster() {
   const [hoverKey, setHoverKey] = useState<string | null>(null);
   const [threadPin, setThreadPin] = useState<string | null>(null);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  /** Where the cluster was when a drag began; a dragged cluster stays there whatever the composer does. */
+  const [heldPlacement, setHeldPlacement] = useState<OrbPlacement | null>(null);
   const [placement, setPlacement] = useState<"above" | "below">("above");
   const [cardMaxPx, setCardMaxPx] = useState<number | null>(null);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -89,6 +98,7 @@ function VoiceOrbCluster() {
   useEffect(() => {
     const goHome = () => {
       setOffset({ x: 0, y: 0 });
+      setHeldPlacement(null);
       setPlacement("above");
       setCardMaxPx(null);
     };
@@ -99,7 +109,19 @@ function VoiceOrbCluster() {
     };
   }, []);
 
+  const anchor = useVoiceOrbAnchor(sessionOrder.length > 0);
+
   if (sessionOrder.length === 0) return null;
+
+  const autoPlacement =
+    anchor === null
+      ? fallbackOrbPlacement({ width: window.innerWidth, height: window.innerHeight })
+      : placeOrbs({ anchor, viewportHeight: window.innerHeight, rowHeight: ORB_ROW_PX });
+  const spot = heldPlacement ?? autoPlacement;
+  const compact = spot.mode === "compact";
+  const spotLeft = spot.mode === "above" ? spot.centerX : spot.left;
+  // The full row is centred on its `left` by a -50% translate; the small row starts there.
+  const visualLeft = `${spotLeft + offset.x}px${spot.mode === "above" ? " - 50%" : ""}`;
 
   const appearances = assignThreadOrbAppearance(
     sessionOrder.map((key) => ({ key, seed: perThreadVoice[key]?.voiceId ?? key })),
@@ -143,6 +165,7 @@ function VoiceOrbCluster() {
   const onGripDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0 || !clusterRef.current) return;
     event.currentTarget.setPointerCapture(event.pointerId);
+    if (heldPlacement === null) setHeldPlacement(autoPlacement);
     const rect = clusterRef.current.getBoundingClientRect();
     dragStart.current = {
       pointerId: event.pointerId,
@@ -153,7 +176,7 @@ function VoiceOrbCluster() {
         left: rect.left,
         top: rect.top,
         right: rect.right + TRAILING_ROOM_PX,
-        bottom: rect.bottom + SUBTITLE_ROOM_PX,
+        bottom: rect.bottom + ORB_SUBTITLE_ROOM_PX,
       },
     };
   };
@@ -183,10 +206,13 @@ function VoiceOrbCluster() {
   };
   const goHome = () => {
     setOffset({ x: 0, y: 0 });
+    setHeldPlacement(null);
     setPlacement("above");
     setCardMaxPx(null);
   };
   const moved = offset.x !== 0 || offset.y !== 0;
+  // Keeps a card that opens above the orbs on screen when they sit high over a tall question box.
+  const autoCardMaxPx = Math.max(160, window.innerHeight - spot.bottom - ORB_ROW_PX - 16);
 
   return (
     <div
@@ -195,8 +221,20 @@ function VoiceOrbCluster() {
       aria-label={gt`Voice orbs`}
       data-voice-orbs
       data-voice-orbs-offset={`${Math.round(offset.x)},${Math.round(offset.y)}`}
-      style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
-      className="group/orbs fixed bottom-40 left-1/2 z-110 -translate-x-1/2 [-webkit-app-region:no-drag]"
+      data-voice-orbs-placement={spot.mode}
+      data-voice-orbs-held={heldPlacement === null ? undefined : "true"}
+      style={{
+        bottom: `${spot.bottom}px`,
+        left: `${spotLeft}px`,
+        transform: `translate(${offset.x}px, ${offset.y}px)`,
+      }}
+      className={cn(
+        "group/orbs fixed z-110 [-webkit-app-region:no-drag]",
+        spot.mode === "above" && "-translate-x-1/2",
+        compact && "flex items-center",
+        // Glides when the composer stack changes height; a drag moves `transform`, so it follows the pointer.
+        "transition-[left,bottom] duration-200 ease-out motion-reduce:transition-none",
+      )}
     >
       {shownKey !== null ? (
         <VoiceOrbPopover
@@ -204,8 +242,8 @@ function VoiceOrbCluster() {
           orbKey={shownKey}
           label={gt`Voice card`}
           placement={placement}
-          left={edgeClampedLeft(ORB_CARD_WIDTH, offset.x)}
-          maxHeightPx={cardMaxPx}
+          left={edgeClampedLeftAt(ORB_CARD_WIDTH, visualLeft)}
+          maxHeightPx={cardMaxPx ?? (heldPlacement === null ? autoCardMaxPx : null)}
           onPointerEnter={() => clearTimeout(hoverTimer.current)}
           onPointerLeave={hoverOut}
           onPress={() => {
@@ -237,13 +275,17 @@ function VoiceOrbCluster() {
         </button>
 
         {/* Generous gaps so the mouth tails that reach past each shape never crowd the next orb. */}
-        <div data-voice-orbs-row className="flex items-center gap-7 max-sm:gap-4">
+        <div
+          data-voice-orbs-row
+          className={cn("flex items-center", compact ? "gap-3" : "gap-7 max-sm:gap-4")}
+        >
           {sessionOrder.map((key) => (
             <ThreadOrb
               key={key}
               threadKey={key}
               appearance={appearances[key] ?? { palette: "amber", shape: "hexagon" }}
               crowded={sessionOrder.length > 1}
+              compact={compact}
               expanded={shownKey === key}
               pinned={pinnedKey === key}
               onHoverIn={() => hoverIn(key)}
@@ -255,7 +297,12 @@ function VoiceOrbCluster() {
       </div>
 
       {/* Outside the row so they never change its width: the orbs stay centred while dragging. */}
-      <div className="absolute top-1/2 left-full ml-1 flex -translate-y-1/2 items-center gap-1">
+      <div
+        className={cn(
+          "flex items-center gap-1",
+          compact ? "ml-1" : "absolute top-1/2 left-full ml-1 -translate-y-1/2",
+        )}
+      >
         <button
           type="button"
           data-voice-orbs-controls
@@ -301,12 +348,18 @@ function VoiceOrbCluster() {
         ) : null}
       </div>
 
-      <VoiceSubtitle left={edgeClampedLeft(SUBTITLE_WIDTH, offset.x)} />
+      {compact ? (
+        <VoiceSubtitle inline />
+      ) : (
+        <VoiceSubtitle left={edgeClampedLeftAt(SUBTITLE_WIDTH, visualLeft)} />
+      )}
     </div>
   );
 }
 
 interface OrbButtonProps {
+  /** The small row used when there is no room above the composer. */
+  readonly compact?: boolean;
   /** Another orb is on screen, so the one holding the mic gets a ring. */
   readonly crowded: boolean;
   readonly expanded: boolean;
@@ -394,6 +447,7 @@ function ThreadOrb(
         level={speaking ? speakingLevel : micTarget ? micLevel : 0}
         tone={speaking ? speakingTone : micTarget ? micTone : ORB_NEUTRAL_TONE}
         highlighted={props.crowded && micTarget && !micMuted}
+        {...(props.compact ? { className: "h-9 w-11.5 max-sm:h-9 max-sm:w-11.5" } : {})}
       />
     </OrbButton>
   );
@@ -459,7 +513,7 @@ function useVoiceSubtitle(): {
 }
 
 /** The single line under the orbs: rolling, edge-faded speech, or a quiet status. */
-function VoiceSubtitle(props: { readonly left: string }) {
+function VoiceSubtitle(props: { readonly left?: string; readonly inline?: boolean }) {
   const subtitle = useVoiceSubtitle();
   if (!subtitle) return null;
   const rolling =
@@ -469,16 +523,20 @@ function VoiceSubtitle(props: { readonly left: string }) {
       data-voice-subtitle={subtitle.kind}
       data-voice-whisper={subtitle.kind === "whisper" ? "true" : undefined}
       data-voice-live-transcript={subtitle.kind === "live" ? "true" : undefined}
-      style={{ left: props.left }}
+      style={props.inline ? undefined : { left: props.left }}
       className={cn(
-        "pointer-events-none absolute top-full mt-1 flex w-[min(28rem,calc(100vw-2rem))] flex-row-reverse overflow-hidden text-sm leading-6",
+        "pointer-events-none flex flex-row-reverse overflow-hidden text-sm leading-6",
+        props.inline
+          ? "ml-1 w-[min(20rem,calc(100vw-14rem))]"
+          : "absolute top-full mt-1 w-[min(28rem,calc(100vw-2rem))]",
         rolling &&
           "[mask-image:linear-gradient(90deg,transparent,black_12%,black_88%,transparent)]",
       )}
     >
       <span
         className={cn(
-          "mx-auto shrink-0 rounded-full bg-background/55 px-3 whitespace-nowrap backdrop-blur-sm",
+          props.inline ? "mr-auto" : "mx-auto",
+          "shrink-0 rounded-full bg-background/55 px-3 whitespace-nowrap backdrop-blur-sm",
           subtitle.kind === "speaking" && "text-foreground",
           subtitle.kind === "whisper" && "text-muted-foreground italic",
           subtitle.kind === "live" && "text-foreground",

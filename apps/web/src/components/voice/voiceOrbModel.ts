@@ -619,15 +619,6 @@ export function readWavePeak(path: string): number {
   return peak;
 }
 
-/**
- * Keeps a floating element `widthCss` wide fully on screen while it stays centred under the cluster,
- * which sits at `50vw + offsetX`. Returns a CSS `left` for an element placed inside the cluster.
- */
-export function edgeClampedLeft(widthCss: string, offsetX: number): string {
-  const center = `50vw + ${offsetX}px`;
-  return `calc(clamp(0.5rem, calc(${center} - ${widthCss} / 2), calc(100vw - ${widthCss} - 0.5rem)) - (${center}) + 50%)`;
-}
-
 /** Clamps a drag so a rectangle never leaves the viewport's safe margin. */
 export function clampDragDelta(input: {
   readonly rect: {
