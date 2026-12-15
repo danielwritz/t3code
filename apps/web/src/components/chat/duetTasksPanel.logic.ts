@@ -1,10 +1,10 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isListedThreadLineage, type ScopedThreadRef } from "@t3tools/contracts";
-import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { promptTitle } from "@t3tools/client-runtime/state/subagentRuntime";
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import {
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
@@ -33,6 +33,10 @@ export interface DuetTask {
   canSettle: boolean;
   canReopen: boolean;
   stop: ThreadSubagentOverviewRow["stopTarget"];
+  /** Its run failed and it asks the user nothing. */
+  failed: boolean;
+  /** Why the user is told about it: work they started ended, or a finished helper is unread. */
+  update?: "done" | "failed" | "unread";
   readPreview?: boolean;
   context?: {
     ref: ScopedThreadRef;
@@ -40,8 +44,18 @@ export interface DuetTask {
     ownerTitle: string | null;
     remote: boolean;
     at: string;
+    /** Helper threads between the owner and this one, nearest the owner first. */
+    trail: string[];
   };
   preview: ReturnType<typeof extractDuetPreviewCard>;
+}
+
+/** Work under way for one owner: a task the user started, or the helpers an owner's agents run. */
+export interface DuetJob {
+  key: string;
+  title: string;
+  self: DuetTask | null;
+  helpers: DuetTask[];
 }
 
 function clip(text: string, length: number) {
@@ -97,9 +111,15 @@ function classify(status: string, shell: Shell | null): State {
     backgroundWorkNeedsUserAction(shell?.pendingBackgroundTasks ?? [])
   )
     return "needs_input";
-  return working.has(status) || shell?.activeRunId != null || stillBusy(shell)
-    ? "working"
-    : "ready";
+  if (working.has(status) || shell?.activeRunId != null || stillBusy(shell)) return "working";
+  return awaitsUser(shell) ? "needs_input" : "ready";
+}
+
+/** A plan to approve or guest messages to send: the thread waits for the user with no request. */
+function awaitsUser(shell: Shell | null) {
+  return (
+    shell != null && (shell.hasActionableProposedPlan || (shell.pendingGuestMessageCount ?? 0) > 0)
+  );
 }
 
 /**
@@ -119,53 +139,36 @@ function stillBusy(shell: Shell | null) {
 /** Work an agent started for its parent: a subagent, a delegated task, or an agent-made child thread. */
 function isHelperShell(shell: Shell) {
   return (
-    shell.lineage.relationshipToParent === "subagent" ||
+    (shell.lineage.relationshipToParent === "subagent" && shell.createdBy !== "user") ||
     shell.delegatedFrom != null ||
     shell.createdBy === "agent"
   );
 }
 
-/** An open pull request on the thread. A branch or legacy link with no known state counts as open. */
-function hasOpenPullRequest(shell: Shell) {
-  const links = visibleThreadPullRequests(shell.pullRequests ?? []);
-  if (links.some((link) => link.snapshot === null || link.snapshot.state === "open")) return true;
-  return [shell.branchPullRequest, shell.linkedPullRequest].some(
-    (pr) =>
-      pr != null &&
-      !links.some(
-        (link) =>
-          link.number === pr.number &&
-          link.repository.toLowerCase() === pr.repository.toLowerCase(),
-      ),
-  );
-}
-
 /**
- * A finished helper whose result went back to its parent leaves nothing for the user to review,
- * unless it holds an open pull request, a plan to approve, or guest messages.
+ * A finished helper reported to the agent that started it, so it leaves nothing for the user.
+ * An open pull request does not change that: nothing says the user is its reviewer.
  */
-function helperDone(state: State, shell: Shell | null, helper: boolean) {
-  return (
-    state === "ready" &&
-    helper &&
-    !(
-      shell &&
-      (hasOpenPullRequest(shell) ||
-        shell.hasActionableProposedPlan ||
-        (shell.pendingGuestMessageCount ?? 0) > 0)
-    )
-  );
+function helperDone(state: State, helper: boolean) {
+  return state === "ready" && helper;
 }
 
-/** Whether a task's thread can be settled now: done, not waiting on an answer or awaited work. */
+/** Whether a task's thread can settle now: its turn ended and nothing awaited holds it. */
 export function canSettleTaskShell(
   shell: Shell | null,
   status: string = shell?.activityRunStatus ?? shell?.status ?? "idle",
 ) {
   if (!shell) return false;
   const state = classify(status, shell);
+  // Unawaited commands and monitors, like a dev server, keep it Working but do not block settling.
+  const idleBackground =
+    state === "working" &&
+    !working.has(status) &&
+    (shell.runningSubagentCount ?? 0) === 0 &&
+    shell.blockedOnThreadWait !== true;
   return (
-    (state === "ready" || state === "needs_input") &&
+    (state === "ready" || state === "needs_input" || idleBackground) &&
+    !helperDone(state, isHelperShell(shell)) &&
     !shell.pendingRuntimeRequest &&
     !backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? []) &&
     // The server refuses to settle while awaited background work runs.
@@ -190,7 +193,13 @@ function taskFromShell(
   // A subagent record names who started it; a thread alone tells by its lineage and creator.
   const helper = agent ? agent.createdBy !== "user" : shell !== null && isHelperShell(shell);
   // Resolved without settling: no Reopen or Settle, and the row still opens the thread.
-  const state = helperDone(classified, shell, helper) ? "resolved" : classified;
+  const state = helperDone(classified, helper) ? "resolved" : classified;
+  const failed =
+    state === "needs_input" &&
+    status === "failed" &&
+    !shell?.pendingRuntimeRequest &&
+    !backgroundWorkNeedsUserAction(shell?.pendingBackgroundTasks ?? []) &&
+    !awaitsUser(shell);
   const title = formatSubagentDisplayTitle(
     row?.workflowGroup?.workflow.workflowName?.trim() ||
       shell?.title.trim() ||
@@ -207,6 +216,7 @@ function taskFromShell(
     threadId,
     title,
     state,
+    failed,
     remote: agent?.remoteChild,
     canSettle: state !== "resolved" && canSettleTaskShell(shell, status),
     canReopen:
@@ -225,6 +235,8 @@ function taskFromShell(
 
   return {
     task,
+    helper,
+    finishedHelper: helperDone(classified, helper),
     time: finishedAt ? DateTime.toEpochMillis(finishedAt) : 0,
     output: agent?.result ?? (last?.role === "assistant" ? last.text : null),
   };
@@ -257,7 +269,7 @@ export function deriveDuetTasks(
     isThreadHidden,
     resolve,
   });
-  const tasks = new Map<string, { task: DuetTask; time: number; output: string | null }>();
+  const tasks = new Map<string, ReturnType<typeof taskFromShell>>();
 
   function add(shell: Shell | null, row?: ThreadSubagentOverviewRow) {
     const threadId = shell?.id ?? row?.childThreadId ?? null;
@@ -355,11 +367,13 @@ export function deriveEverythingTasks(
     const ref = scopeThreadRef(environmentId, id);
     const key = scopedThreadKey(ref);
     const seen = new Set([key]);
+    const trail: string[] = [];
     let root = byKey.get(scopedThreadKey(owner));
     for (; root && !isListedThreadLineage(root.lineage) && root.lineage.parentThreadId;) {
       const ancestor = scopedThreadKey(owner);
       if (seen.has(ancestor)) break;
       seen.add(ancestor);
+      trail.unshift(ancestor);
       owner = scopeThreadRef(root.environmentId, root.lineage.parentThreadId);
       root = byKey.get(scopedThreadKey(owner));
     }
@@ -381,8 +395,47 @@ export function deriveEverythingTasks(
           ? resolve(msg("Everything"))
           : (root?.title ?? null),
       at: at ? DateTime.formatIso(at) : child.updatedAt,
+      trail,
     };
+    if (entry.task.state === "ready") entry.task.update = "done";
+    else if (entry.task.failed && !entry.helper) entry.task.update = "failed";
+    // A helper nobody opened has no visit to compare: unread means opened before, or marked unread.
+    else if (entry.finishedHelper && hasUnseenCompletion(child)) entry.task.update = "unread";
     tasks.push(entry);
   }
-  return groupTasks(tasks, query);
+  const lists = groupTasks(tasks, query);
+  return { ...lists, ...groupInbox(tasks, resolve) };
+}
+
+const trailOf = (task: DuetTask) => [...(task.context?.trail ?? []), task.key].join("\u0000");
+
+/** What the user is told, and the work under way folded to one job per owner. */
+function groupInbox(tasks: ReturnType<typeof taskFromShell>[], resolve: typeof m) {
+  const updates: DuetTask[] = [];
+  const jobs = new Map<string, DuetJob>();
+  const jobFor = (key: string, title: string) => {
+    const job: DuetJob = jobs.get(key) ?? { key, title, self: null, helpers: [] };
+    jobs.set(key, job);
+    return job;
+  };
+  for (const { task, helper } of tasks) {
+    const context = task.context;
+    if (!context) continue;
+    if (task.update) updates.push(task);
+    if (task.state !== "working" && (task.state !== "needs_input" || task.failed)) continue;
+    if (helper) {
+      const title = context.ownerTitle ?? resolve(msg("Task"));
+      jobFor(scopedThreadKey(context.owner), title).helpers.push(task);
+    } else {
+      const job = jobFor(scopedThreadKey(context.ref), task.title);
+      job.self = task;
+      job.title = task.title;
+    }
+  }
+  const working = [...jobs.values()];
+  // A helper sorts right after the helper that started it; code units keep the separator lowest.
+  for (const job of working) {
+    job.helpers.sort((a, b) => (trailOf(a) < trailOf(b) ? -1 : trailOf(a) > trailOf(b) ? 1 : 0));
+  }
+  return { updates, working };
 }

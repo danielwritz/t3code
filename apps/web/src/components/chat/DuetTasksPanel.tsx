@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { matchesEverything, useEverythingThread } from "./duetEverything";
-import { DuetEverythingTasks } from "./DuetEverythingTasks";
+import { EverythingRows, useEverythingQueue } from "./DuetEverythingTasks";
 import { useStartFreshTask } from "./duetFreshTask";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
@@ -15,9 +15,11 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import { DuetInbox } from "./DuetInbox";
 import { DuetScheduledTasks } from "./DuetScheduledTasks";
 import { DuetTaskList } from "./DuetTaskList";
-import { DuetTasksContext } from "./DuetTasksContext";
+import { DuetTasksContext, openDuetTask } from "./DuetTasksContext";
+import type { DuetTask } from "./duetTasksPanel.logic";
 
 export function QuickAdd() {
   const gt = useGT();
@@ -107,41 +109,93 @@ export function DuetTasksPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
   const [saved] = useEverythingThread();
   const global = matchesEverything(saved, threadRef);
   const [query, setQuery] = useState<string | null>(null);
+  const frame = {
+    query,
+    setQuery,
+    add: <QuickAdd />,
+    schedules: <DuetScheduledTasks threadRef={threadRef} query={query ?? ""} global={global} />,
+  };
+  return global ? (
+    <EverythingPanel threadRef={threadRef} {...frame} />
+  ) : (
+    <DuetPanelFrame {...frame}>
+      <DuetTaskList
+        threadRef={threadRef}
+        isServerThread={host?.isServerThread === true}
+        query={query ?? ""}
+      />
+    </DuetPanelFrame>
+  );
+}
+
+type FrameProps = Omit<Parameters<typeof DuetPanelFrame>[0], "children" | "all">;
+
+function EverythingPanel({ threadRef, ...frame }: FrameProps & { threadRef: ScopedThreadRef }) {
+  const queue = useEverythingQueue(threadRef, frame.query ?? "");
   return (
-    <DuetPanelFrame
-      query={query}
-      setQuery={setQuery}
-      add={<QuickAdd />}
-      schedules={<DuetScheduledTasks threadRef={threadRef} query={query ?? ""} global={global} />}
-    >
-      {global ? (
-        <DuetEverythingTasks threadRef={threadRef} query={query ?? ""} />
+    <EverythingFrame
+      {...frame}
+      queue={queue}
+      everything={threadRef}
+      select={(task) => openDuetTask(threadRef, task)}
+    />
+  );
+}
+
+/** The Everything thread's tasks: what is for the user first, every thread one switch away. */
+export function EverythingFrame({
+  queue,
+  everything,
+  select,
+  selected,
+  ...frame
+}: FrameProps & {
+  queue: ReturnType<typeof useEverythingQueue>;
+  everything: ScopedThreadRef | null;
+  select: (task: DuetTask) => void;
+  selected?: string | undefined;
+}) {
+  const query = frame.query ?? "";
+  const all = <EverythingRows queue={queue} query={query} select={select} selected={selected} />;
+  return (
+    <DuetPanelFrame {...frame} all={all}>
+      {/* A search looks for a thread, so it answers from the full list. */}
+      {query.trim() ? (
+        all
       ) : (
-        <DuetTaskList
-          threadRef={threadRef}
-          isServerThread={host?.isServerThread === true}
-          query={query ?? ""}
-        />
+        <>
+          {queue.families}
+          <DuetInbox
+            everything={everything}
+            tasks={queue.tasks}
+            open={select}
+            selected={selected}
+          />
+        </>
       )}
     </DuetPanelFrame>
   );
 }
 
-export function DuetPanelFrame({
+function DuetPanelFrame({
   query,
   setQuery,
   add,
   schedules,
+  all,
   children,
 }: {
   query: string | null;
   setQuery: (query: string | null) => void;
   add: ReactNode;
   schedules: ReactNode;
+  /** The full list behind a For you view. Without it the children are the full list. */
+  all?: ReactNode;
   children: ReactNode;
 }) {
   const gt = useGT();
-  const [scheduled, setScheduled] = useState(false);
+  const [view, setView] = useState<"main" | "all" | "scheduled">("main");
+  const scheduled = view === "scheduled";
   const search = useRef<HTMLButtonElement>(null);
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -150,17 +204,23 @@ export function DuetPanelFrame({
           <ToggleGroup
             variant="default"
             size="sm"
-            value={[scheduled ? "scheduled" : "all"]}
+            value={[view]}
             onValueChange={(values) => {
-              if (values.length) setScheduled(values[0] === "scheduled");
+              const next = values[0];
+              if (next === "main" || next === "all" || next === "scheduled") setView(next);
             }}
             aria-label={gt`Task view`}
           >
-            <ToggleGroupItem value="all">
-              <span className="px-1.5">
-                <T>All</T>
-              </span>
+            <ToggleGroupItem value="main">
+              <span className="px-1.5">{all ? <T>For you</T> : <T>All</T>}</span>
             </ToggleGroupItem>
+            {all ? (
+              <ToggleGroupItem value="all">
+                <span className="px-1.5">
+                  <T>All threads</T>
+                </span>
+              </ToggleGroupItem>
+            ) : null}
             <ToggleGroupItem value="scheduled">
               <span className="px-1.5">
                 <T>Scheduled</T>
@@ -211,7 +271,7 @@ export function DuetPanelFrame({
           <div hidden={scheduled} className="px-2">
             {add}
           </div>
-          {scheduled ? schedules : children}
+          {scheduled ? schedules : view === "all" && all ? all : children}
         </div>
       </ScrollArea>
     </div>

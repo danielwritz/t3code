@@ -14,8 +14,8 @@ import { useEnvironmentScope } from "~/state/session";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { useEverythingThread } from "../chat/duetEverything";
-import { useEverythingQueue, EverythingRows } from "../chat/DuetEverythingTasks";
-import { DuetPanelFrame, QuickAdd } from "../chat/DuetTasksPanel";
+import { useEverythingQueue } from "../chat/DuetEverythingTasks";
+import { EverythingFrame, QuickAdd } from "../chat/DuetTasksPanel";
 import { DuetTasksContext } from "../chat/DuetTasksContext";
 import { DuetScheduledTasks } from "../chat/DuetScheduledTasks";
 import { useDuetRowAction } from "../chat/DuetRowActions";
@@ -218,7 +218,11 @@ function EnabledTasksPage() {
             detail && "hidden",
           )}
         >
-          <DuetPanelFrame
+          <EverythingFrame
+            queue={queue}
+            everything={saved}
+            select={select}
+            selected={current?.key}
             query={query}
             setQuery={setQuery}
             add={<GlobalAdd saved={saved} />}
@@ -231,14 +235,7 @@ function EnabledTasksPage() {
                 />
               ) : null
             }
-          >
-            <EverythingRows
-              queue={queue}
-              query={query ?? ""}
-              select={select}
-              selected={current?.key}
-            />
-          </DuetPanelFrame>
+          />
         </section>
         <section
           className={cn(

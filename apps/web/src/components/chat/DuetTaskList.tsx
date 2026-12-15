@@ -8,7 +8,7 @@ import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, CircleCheckIcon } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { threadFamilies } from "~/state/threads";
@@ -21,16 +21,26 @@ import { openDuetTask } from "./DuetTasksContext";
 import type { DuetTask } from "./duetTasksPanel.logic";
 import { useDuetTasks } from "./useDuetTasks";
 
-function TaskStatus({
+export function TaskStatus({
   state,
   owner,
+  failed,
+  label,
 }: {
   owner?: string | null;
   state: Exclude<DuetTask["state"], "resolved">;
+  failed?: boolean;
+  /** Replaces the state's own word. */
+  label?: string | undefined;
 }) {
   const gt = useGT();
   const working = state === "working";
-  const color = state === "ready" ? "text-success-foreground" : "text-warning-foreground";
+  const color =
+    state === "ready"
+      ? "text-success-foreground"
+      : failed
+        ? "text-destructive"
+        : "text-warning-foreground";
   return (
     <span
       className={cn(
@@ -59,7 +69,14 @@ function TaskStatus({
           strokeDasharray={working ? "3.6 2.4" : undefined}
         />
       </svg>
-      {working ? gt`Working` : state === "ready" ? gt`Ready for review` : gt`Needs input`}
+      {label ??
+        (working
+          ? gt`Working`
+          : state === "ready"
+            ? gt`Done`
+            : failed
+              ? gt`Failed`
+              : gt`Needs input`)}
       {owner && <span className="text-muted-foreground"> · {owner}</span>}
     </span>
   );
@@ -130,6 +147,82 @@ function TaskPreview({ task, open }: { task: DuetTask; open: () => void }) {
   );
 }
 
+const INDENT = ["", "ms-4", "ms-8", "ms-12"];
+
+/** One task: the row opens its thread and carries the one action its state allows. */
+export function DuetTaskRow({
+  task,
+  actionRef,
+  open,
+  selected,
+  indent = 0,
+  label,
+  action,
+  children,
+}: {
+  task: DuetTask;
+  actionRef: ScopedThreadRef;
+  open: () => void;
+  selected?: boolean;
+  indent?: number;
+  /** Replaces the status word, and shows a resolved task as news rather than as history. */
+  label?: string | undefined;
+  action?: ReactNode;
+  children?: ReactNode;
+}) {
+  const done = task.state === "resolved" && label === undefined;
+  const shown = task.state === "resolved" ? (done ? null : "ready") : task.state;
+  return (
+    <li
+      className={cn(
+        "group/task-row relative motion-safe:animate-step-in",
+        INDENT[Math.min(indent, INDENT.length - 1)],
+      )}
+    >
+      <SharedTooltipTrigger
+        side="left"
+        label={task.title}
+        render={
+          <button
+            type="button"
+            onClick={open}
+            aria-current={selected ? "true" : undefined}
+            className={cn(
+              "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-start transition-colors outline-none group-hover/task-row:bg-accent/60 group-has-[[data-task-actions]_:focus-visible]/task-row:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+              selected && "bg-accent/60",
+              done ? "py-1.5 text-muted-foreground" : "py-2",
+            )}
+          >
+            {done ? (
+              <CircleCheckIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/60" />
+            ) : (
+              <span className="size-4 shrink-0" aria-hidden />
+            )}
+            <span className="min-w-0 flex-1">
+              <span
+                className={cn("block truncate text-sm", !done && "font-medium text-foreground")}
+              >
+                {task.title}
+              </span>
+              {shown && (
+                <TaskStatus
+                  state={shown}
+                  failed={task.failed}
+                  label={label}
+                  owner={task.context?.ownerTitle ?? null}
+                />
+              )}
+            </span>
+            {task.context && !done && <TaskAge at={task.context.at} />}
+          </button>
+        }
+      />
+      {action ?? <RowAction refForTask={actionRef} task={task} />}
+      {children}
+    </li>
+  );
+}
+
 export function DuetTaskList({
   threadRef,
   query,
@@ -165,6 +258,7 @@ export function DuetRows({
   family,
   select,
   selected,
+  all,
 }: {
   threadRef?: ScopedThreadRef;
   tasks: ReturnType<typeof deriveDuetTasks>;
@@ -172,6 +266,8 @@ export function DuetRows({
   family?: ReturnType<typeof threadFamilyRead> | null;
   select?: (task: DuetTask) => void;
   selected?: string | undefined;
+  /** The list of every task thread: what needs the user is counted elsewhere, so no count here. */
+  all?: boolean;
 }) {
   const gt = useGT();
   const { important, resolved } = tasks;
@@ -187,43 +283,14 @@ export function DuetRows({
       if (select) return select(task);
       if (threadRef) openDuetTask(threadRef, task);
     };
-    const done = task.state === "resolved";
     return (
-      <li key={task.key} className="group/task-row relative motion-safe:animate-step-in">
-        <SharedTooltipTrigger
-          side="left"
-          label={task.title}
-          render={
-            <button
-              type="button"
-              onClick={open}
-              aria-current={selected === task.key ? "true" : undefined}
-              className={cn(
-                "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-start transition-colors outline-none group-hover/task-row:bg-accent/60 group-has-[[data-task-actions]_:focus-visible]/task-row:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-                selected === task.key && "bg-accent/60",
-                done ? "py-1.5 text-muted-foreground" : "py-2",
-              )}
-            >
-              {done ? (
-                <CircleCheckIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/60" />
-              ) : (
-                <span className="size-4 shrink-0" aria-hidden />
-              )}
-              <span className="min-w-0 flex-1">
-                <span
-                  className={cn("block truncate text-sm", !done && "font-medium text-foreground")}
-                >
-                  {task.title}
-                </span>
-                {task.state !== "resolved" && (
-                  <TaskStatus state={task.state} owner={task.context?.ownerTitle ?? null} />
-                )}
-              </span>
-              {task.context && !done && <TaskAge at={task.context.at} />}
-            </button>
-          }
-        />
-        <RowAction refForTask={ref} task={task} />
+      <DuetTaskRow
+        key={task.key}
+        task={task}
+        actionRef={ref}
+        open={open}
+        selected={selected === task.key}
+      >
         {task.readPreview && task.threadId && (
           <DuetReadyPreview
             task={task}
@@ -232,7 +299,7 @@ export function DuetRows({
           />
         )}
         {task.preview && <TaskPreview task={task} open={open} />}
-      </li>
+      </DuetTaskRow>
     );
   };
   if (searching && !important.length && !resolved.length)
@@ -252,9 +319,15 @@ export function DuetRows({
               aria-expanded={!collapsed}
               onClick={() => setCollapsed(!collapsed)}
             >
-              <T>Important</T>
-              <span>·</span>
-              {important.length}
+              {all ? (
+                <T>Active</T>
+              ) : (
+                <>
+                  <T>Important</T>
+                  <span>·</span>
+                  {important.length}
+                </>
+              )}
               <ChevronRightIcon className={cn("size-3.5", !collapsed && "rotate-90")} />
             </button>
           ) : (
@@ -276,6 +349,10 @@ export function DuetRows({
               ) : family === "failed" ? (
                 <p className="text-xs text-muted-foreground">
                   <T>Could not load tasks</T>
+                </p>
+              ) : all ? (
+                <p className="text-xs text-muted-foreground">
+                  <T>No active threads</T>
                 </p>
               ) : (
                 <>
