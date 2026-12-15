@@ -20,6 +20,7 @@ import {
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import { mSource as m, msg } from "gt-react";
+import { taskOwnerOf } from "./duetFreshTask.logic";
 
 type Shell = OrchestrationV2ThreadShell;
 type State = "working" | "needs_input" | "ready" | "resolved";
@@ -274,8 +275,9 @@ export function deriveDuetTasks(
   for (const row of rows) add(row.childShell, row);
   for (const shell of relationships) {
     if (
-      shell.lineage.parentThreadId === currentThreadId &&
-      (shell.lineage.sideChat || shell.lineage.relationshipToParent === "fork") &&
+      ((shell.lineage.parentThreadId === currentThreadId &&
+        (shell.lineage.sideChat || shell.lineage.relationshipToParent === "fork")) ||
+        taskOwnerOf(shell) === currentThreadId) &&
       !unsent(shell)
     )
       add(shell);
@@ -337,9 +339,15 @@ export function deriveEverythingTasks(
   for (const child of shells) {
     const { lineage, delegatedFrom, environmentId, id, source } = child;
     if (child.deletedAt || child.archivedAt || lineage.workflowStep || unsent(source)) continue;
-    if (!delegatedFrom && !lineage.sideChat && lineage.relationshipToParent !== "subagent")
+    const added = taskOwnerOf(source);
+    if (
+      !delegatedFrom &&
+      !added &&
+      !lineage.sideChat &&
+      lineage.relationshipToParent !== "subagent"
+    )
       continue;
-    const parent = lineage.parentThreadId;
+    const parent = added ?? lineage.parentThreadId;
     if (!delegatedFrom && !parent) continue;
     let owner = delegatedFrom
       ? scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId)
