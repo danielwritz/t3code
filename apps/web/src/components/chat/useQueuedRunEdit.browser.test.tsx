@@ -28,6 +28,8 @@ import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry
 import { useQueuedRunEdit } from "./useQueuedRunEdit";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
+import { BRIEF_VOICE_TEXT_HINT } from "../../voice-mode/voiceMessageFormat";
+import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 
 interface RunStatus {
   readonly id: RunId;
@@ -325,6 +327,46 @@ describe("useQueuedRunEdit", () => {
     expect(mocks.editQueuedRun).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ input: expect.objectContaining({ text: fragment }) }),
     );
+  });
+
+  it("edits a message queued on a call without its call note and saves the note the call has now", async () => {
+    const { hook } = setup();
+    mocks.editQueuedRun.mockResolvedValue({ _tag: "Success" });
+    await using _screen = await render(view(THREAD_A, "queued", hook));
+    const queuedOnCall = {
+      runId: RUN,
+      messageId: MessageId.make("message-1"),
+      text: `Check the build\n\n${BRIEF_VOICE_TEXT_HINT}`,
+      attachments: [],
+    };
+    try {
+      useVoiceModeStore.getState().joinThread({ threadRef: THREAD_A, title: "Everything" });
+      await act(() => requireHook(hook).beginEdit(queuedOnCall));
+      expect(
+        useComposerDraftStore.getState().getComposerDraft(requireHook(hook).draftTarget)?.prompt ??
+          "",
+      ).toBe("Check the build");
+      await act(() => requireHook(hook).saveEdit(savedContent("Check the build"), () => {}));
+      expect(mocks.editQueuedRun).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          input: expect.objectContaining({ text: `Check the build\n\n${BRIEF_VOICE_TEXT_HINT}` }),
+        }),
+      );
+
+      // After the call ends, the same edit is saved as plain typed text.
+      useVoiceModeStore.getState().leaveAll();
+      await act(() => requireHook(hook).beginEdit(queuedOnCall));
+      expect(
+        useComposerDraftStore.getState().getComposerDraft(requireHook(hook).draftTarget)?.prompt ??
+          "",
+      ).toBe("Check the build");
+      await act(() => requireHook(hook).saveEdit(savedContent("Check the build"), () => {}));
+      expect(mocks.editQueuedRun).toHaveBeenLastCalledWith(
+        expect.objectContaining({ input: expect.objectContaining({ text: "Check the build" }) }),
+      );
+    } finally {
+      useVoiceModeStore.getState().leaveAll();
+    }
   });
 
   it.each([""])(

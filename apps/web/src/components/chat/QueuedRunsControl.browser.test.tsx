@@ -80,6 +80,7 @@ import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/th
 import { act, render as renderUi } from "../../../test/render";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./QueuedRunsControl";
+import { BRIEF_VOICE_TEXT_HINT } from "../../voice-mode/voiceMessageFormat";
 
 function setup() {
   state.workflow = null;
@@ -202,6 +203,32 @@ it("keeps the send shortcut without sending while editing the first queued messa
   await expect.element(moveDown).toBeEnabled();
   await screen.rerender(<QueuedRunsControl {...baseProps} canOperateThread={false} />);
   await expect.element(moveDown).not.toBeInTheDocument();
+});
+
+it("shows and edits a message queued on a call without its call note", async () => {
+  setup();
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: false,
+    queuedRuns: [
+      {
+        run: { id: RunId.make("run:on-call"), userMessageId: "message:on-call" },
+        text: `Check the build\n\n${BRIEF_VOICE_TEXT_HINT}`,
+        attachments: [],
+        stopBlocksPromotion: false,
+      },
+    ],
+  };
+  const onEditQueuedRun = vi.fn();
+  await using _screen = await renderQueue({ onEditQueuedRun });
+
+  const bubble = page.getByText("Check the build", { exact: false });
+  await expect.element(bubble).toBeVisible();
+  expect(bubble.element().textContent).toBe("Check the build");
+  await page.getByRole("button", { name: "Edit queued message" }).click();
+  expect(onEditQueuedRun).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: "Check the build" }),
+  );
 });
 
 it("shows a queued code fragment with its first line's indentation", async () => {

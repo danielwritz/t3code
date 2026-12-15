@@ -84,6 +84,8 @@ import {
 } from "./queuedMessageEdit";
 import type { EditQueuedRunRequest } from "./QueuedRunsControl";
 import type { QueuedMessageStashMove } from "./useComposerStash";
+import { withLiveCallNote } from "../../voice-mode/voiceCallTypedNote";
+import { withoutVoiceCallNotes } from "../../voice-mode/voiceMessageFormat";
 
 interface EditingQueuedRun {
   readonly threadId: ThreadId;
@@ -199,7 +201,11 @@ async function submitQueuedRunEdit(input: {
       input: {
         threadId: editing.threadId,
         runId: editing.runId,
-        text: restoreAttachmentOnlyBootstrapPrompt(editText, uploads.length > 0),
+        text: withLiveCallNote(
+          environmentId,
+          editing.threadId,
+          restoreAttachmentOnlyBootstrapPrompt(editText, uploads.length > 0),
+        ),
         ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
         edit: {
           messageId: editing.messageId,
@@ -325,7 +331,7 @@ export function useQueuedRunEdit(input: {
     if (activeThreadId === null) return;
     if (editing !== null && editing.runId !== request.runId) clearEditDraft(editing.runId);
     const target = queuedRunEditDraftId(routeThreadRef, request.runId);
-    const sentText = stripAttachmentOnlyBootstrapPrompt(request.text);
+    const sentText = stripAttachmentOnlyBootstrapPrompt(withoutVoiceCallNotes(request.text));
     const message = serverProjection?.messages.find((message) => message.id === request.messageId);
     const context = message?.context;
     const referenced = new Set(collectInlineContextIds(sentText));

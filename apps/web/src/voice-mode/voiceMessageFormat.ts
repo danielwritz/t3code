@@ -71,21 +71,28 @@ export function isDirectAudioBoilerplateText(text: string): boolean {
   return DIRECT_AUDIO_BOILERPLATE_PROMPTS.has(text.trim());
 }
 
-/** Removes any voice-call reply hint Voice Mode appends to transcribed turns. */
+/**
+ * Removes every voice-call note Voice Mode appended to a turn, old and new, however many are
+ * stacked at the end. The text before them is what the user said or typed.
+ */
 export function stripVoiceConciseHint(text: string): {
   readonly stripped: boolean;
   readonly text: string;
 } {
-  const trimmedEnd = text.trimEnd();
-  for (const hint of VOICE_TEXT_HINTS) {
-    if (trimmedEnd.endsWith(hint)) {
-      return {
-        stripped: true,
-        text: trimmedEnd.slice(0, trimmedEnd.length - hint.length).trimEnd(),
-      };
-    }
+  let rest = text.trimEnd();
+  let stripped = false;
+  let hint = VOICE_TEXT_HINTS.find((candidate) => rest.endsWith(candidate));
+  while (hint !== undefined) {
+    rest = rest.slice(0, rest.length - hint.length).trimEnd();
+    stripped = true;
+    hint = VOICE_TEXT_HINTS.find((candidate) => rest.endsWith(candidate));
   }
-  return { stripped: false, text };
+  return stripped ? { stripped, text: rest } : { stripped, text };
+}
+
+/** What the user typed or said, without the call guidance Voice Mode added to it. */
+export function withoutVoiceCallNotes(text: string): string {
+  return stripVoiceConciseHint(text).text;
 }
 
 /** Length in seconds of a Voice Mode clip (16 kHz mono 16-bit WAV), or null when unknown. */

@@ -15,6 +15,7 @@ import { trimMessageText } from "@t3tools/shared/model";
 import { Schema } from "effect";
 import { collectComposerPromptInlineTokens } from "../../composer-editor-mentions";
 import { PLAN_IMPLEMENTATION_PROMPT_PREFIX } from "../../proposedPlan";
+import { withoutVoiceCallNotes } from "../../voice-mode/voiceMessageFormat";
 
 const CLAUDE_ULTRATHINK_PREFIX = "Ultrathink:\n";
 const TRAILING_LEGACY_CONTEXT =
@@ -105,7 +106,7 @@ export function recallableComposerPrompt(
   messageText: string,
   keptContextIds: ReadonlySet<string> = new Set(),
 ): string {
-  let prompt = trimMessageText(messageText);
+  let prompt = trimMessageText(withoutVoiceCallNotes(messageText));
   if (prompt.startsWith(CLAUDE_ULTRATHINK_PREFIX)) {
     prompt = prompt.slice(CLAUDE_ULTRATHINK_PREFIX.length);
   }
