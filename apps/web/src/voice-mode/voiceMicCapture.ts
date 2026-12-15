@@ -6,6 +6,7 @@ import { chooseRecordingMicrophone } from "../speech/browserMicrophones";
 import workletUrl from "../speech/pcmWorklet.ts?worker&url";
 import { requestMicrophone } from "../speech/requestMicrophone";
 import type { VoiceCaptureMode, VoiceVadSensitivity } from "./voiceModeStore";
+import { attachEvaluationMic, observeMic } from "./recording/evaluation";
 import { zeroCrossingTone } from "./voiceTone";
 
 const SAMPLE_RATE = 16_000;
@@ -328,7 +329,44 @@ function trimTrailingSilence(
   return { chunks: chunks.slice(0, end), samples: total };
 }
 
+/** A mic chunk from `pcmWorklet.ts`: bare samples, or samples with their audio-clock start time. */
+export type VoiceMicChunkMessage =
+  | Float32Array
+  | { readonly pcm: Float32Array; readonly startTime: number };
+
+/**
+ * Reads a mic chunk in either shape. `startTime` is null for a bare chunk or a non-finite time,
+ * so an untimed chunk still reaches speech detection but never the recording timeline.
+ */
+export function readVoiceMicChunk(
+  data: unknown,
+): { readonly pcm: Float32Array; readonly startTime: number | null } | null {
+  if (data instanceof Float32Array) return { pcm: data, startTime: null };
+  if (typeof data !== "object" || data === null || !("pcm" in data)) return null;
+  if (!(data.pcm instanceof Float32Array)) return null;
+  const startTime =
+    "startTime" in data && typeof data.startTime === "number" && Number.isFinite(data.startTime)
+      ? data.startTime
+      : null;
+  return { pcm: data.pcm, startTime };
+}
+
+/**
+ * Wall-clock time (ms, `performance.now()` scale) when a chunk started, or null when the audio
+ * clock cannot place it (no start time, or a context whose `currentTime` is not a finite number).
+ */
+export function voiceMicChunkAtMs(
+  startTime: number | null,
+  currentTime: number,
+  nowMs: number,
+): number | null {
+  if (startTime === null || !Number.isFinite(currentTime) || !Number.isFinite(nowMs)) return null;
+  const atMs = nowMs - (currentTime - startTime) * 1000;
+  return Number.isFinite(atMs) ? atMs : null;
+}
+
 export interface VoiceMicCaptureConfig {
+  readonly utteranceTarget?: () => string | null;
   readonly getCaptureMode: () => VoiceCaptureMode;
   readonly isPttPressed: () => boolean;
   readonly getSensitivity: () => VoiceVadSensitivity;
@@ -360,6 +398,7 @@ export class VoiceMicCapture {
   private worklet: AudioWorkletNode | undefined;
   private abort: AbortController | undefined;
   private running = false;
+  private detachEvaluation: (() => void) | undefined;
 
   constructor(config: VoiceMicCaptureConfig) {
     this.config = config;
@@ -395,18 +434,33 @@ export class VoiceMicCapture {
         this.stop();
         return;
       }
-      const node = new AudioWorkletNode(context, "t3-pcm-capture", { channelCount: 1 });
+      const node = new AudioWorkletNode(context, "t3-pcm-capture", {
+        channelCount: 1,
+        processorOptions: { timed: true },
+      });
       this.worklet = node;
 
-      node.port.onmessage = ({ data }: MessageEvent<Float32Array | number | "stopped">) => {
+      node.port.onmessage = ({ data }: MessageEvent<VoiceMicChunkMessage | number | "stopped">) => {
         if (abort.signal.aborted || !this.running) return;
         if (data === "stopped") return;
         if (typeof data === "number") {
           this.config.onLevel(data);
           return;
         }
-        this.config.onTone?.(zeroCrossingTone(data, SAMPLE_RATE));
-        this.handlePcmChunk(data);
+        const chunk = readVoiceMicChunk(data);
+        if (!chunk) return;
+        const atMs = voiceMicChunkAtMs(chunk.startTime, context.currentTime, performance.now());
+        if (chunk.startTime !== null && atMs !== null) {
+          observeMic(
+            context,
+            chunk.startTime,
+            atMs,
+            chunk.pcm,
+            this.config.utteranceTarget?.() ?? null,
+          );
+        }
+        this.config.onTone?.(zeroCrossingTone(chunk.pcm, SAMPLE_RATE));
+        this.handlePcmChunk(chunk.pcm);
       };
 
       node.onprocessorerror = () => {
@@ -435,6 +489,10 @@ export class VoiceMicCapture {
       }
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
       node.port.postMessage("start");
+      const track = media.getAudioTracks()[0];
+      if (track && typeof window !== "undefined" && window.desktopBridge?.voiceEvaluation) {
+        this.detachEvaluation = attachEvaluationMic(context, track);
+      }
       this.config.onReady();
     } catch (error) {
       if (!abort.signal.aborted) {
@@ -472,6 +530,8 @@ export class VoiceMicCapture {
   stop(): void {
     const hadOpenCapture = this.vad.isSpeaking || this.wasPttPressed;
     this.running = false;
+    this.detachEvaluation?.();
+    this.detachEvaluation = undefined;
     this.abort?.abort();
     this.abort = undefined;
     try {

@@ -1,6 +1,7 @@
 import { PcmResampler } from "./pcmResampler";
 
 declare const sampleRate: number;
+declare const currentTime: number;
 declare class AudioWorkletProcessor {
   readonly port: MessagePort;
 }
@@ -10,6 +11,8 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
   private readonly resampler = new PcmResampler(sampleRate);
   // 100 ms at 16 kHz: a shorter chunk reaches the recognizer sooner.
   private chunk = new Float32Array(1_600);
+  private readonly timed: boolean;
+  private startTime = 0;
   private monoScratch = new Float32Array(128);
   private length = 0;
   private recording = false;
@@ -23,9 +26,17 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
     this.append(pcm, count);
   };
 
-  constructor(options?: { readonly processorOptions?: { readonly meterOnly?: boolean } }) {
+  constructor(options?: {
+    readonly processorOptions?: {
+      readonly meterOnly?: boolean;
+      readonly timed?: boolean;
+      readonly playbackReference?: boolean;
+    };
+  }) {
     super();
     this.meterOnly = options?.processorOptions?.meterOnly === true;
+    this.timed = options?.processorOptions?.timed === true;
+    if (options?.processorOptions?.playbackReference) this.chunk = new Float32Array(320);
     this.port.onmessage = ({ data }) => {
       if (data === "start") this.recording = true;
       if (data === "stop") {
@@ -44,13 +55,14 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
 
   private publish() {
     const pcm = this.chunk.slice(0, this.length);
-    this.port.postMessage(pcm, [pcm.buffer]);
+    this.port.postMessage(this.timed ? { pcm, startTime: this.startTime } : pcm, [pcm.buffer]);
     this.length = 0;
   }
 
   private append(pcm: Float32Array, count: number) {
     let offset = 0;
     while (offset < count) {
+      if (this.timed && this.length === 0) this.startTime = currentTime + offset / 16_000;
       const space = this.chunk.length - this.length;
       const take = Math.min(space, count - offset);
       this.chunk.set(pcm.subarray(offset, offset + take), this.length);

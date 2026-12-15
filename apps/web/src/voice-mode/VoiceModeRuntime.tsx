@@ -16,6 +16,8 @@ import { readPreparedConnection } from "../state/session";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 import { useVoiceTranscriptionDestination } from "../speech/useEnvironmentSpeechInput";
+import { loopbackOrigin } from "./recording/playbackReference";
+import { observeTranscript, traceCall } from "./recording/evaluation";
 import { probeLocalKokoroTts } from "./localKokoroTts";
 import { resolveThreadAudioCapability } from "./voiceDirectAudio";
 import {
@@ -360,6 +362,7 @@ function VoiceThreadWatcher({
 
       let extractor = extractorsRef.current.get(item.id);
       if (!extractor) {
+        traceCall(threadKey, "first-output");
         extractor = new StreamingSentenceExtractor({ skipCodeBlocks: true });
         extractorsRef.current.set(item.id, extractor);
       }
@@ -621,6 +624,7 @@ function createVoiceUtteranceQueue(initial: {
         const hasLivePreview = Boolean(
           store.liveTranscript.trim() || store.liveTranscriptTentative.trim(),
         );
+        traceCall(next.targetKey, "dispatch", next.utterance);
         store.setMicState({
           micPhase: "processing",
           micError: null,
@@ -662,6 +666,7 @@ function createVoiceUtteranceQueue(initial: {
           });
 
           if (abort.signal.aborted) continue;
+          traceCall(next.targetKey, result ? "sent" : "cancel", next.utterance);
           const latestStore = useVoiceModeStore.getState();
           const capturingNow =
             refs.utteranceTargetKey.current !== null || refs.held.current !== null;
@@ -700,6 +705,7 @@ function createVoiceUtteranceQueue(initial: {
           }
         } catch (error) {
           if (abort.signal.aborted) continue;
+          traceCall(next.targetKey, "failed", next.utterance);
           const message =
             error instanceof Error ? error.message : m(msg("Could not send voice message."));
           const latestStore = useVoiceModeStore.getState();
@@ -734,6 +740,7 @@ function createVoiceUtteranceQueue(initial: {
 
   /** Queues a finished clip. A clip for the same thread still waiting its turn absorbs it. */
   const enqueue = (entry: PendingVoiceUtterance) => {
+    traceCall(entry.targetKey, "queued", entry.utterance);
     const queue = refs.pendingUtterances.current;
     const tail = queue.at(-1);
     if (
@@ -743,6 +750,7 @@ function createVoiceUtteranceQueue(initial: {
       canStitchUtterances(tail.utterance, entry.utterance)
     ) {
       // Each live stream heard only its own half, so the joined clip is transcribed whole.
+      traceCall(entry.targetKey, "joined", entry.utterance);
       tail.liveStream?.cancel();
       entry.liveStream?.cancel();
       queue[queue.length - 1] = {
@@ -771,6 +779,7 @@ function createVoiceUtteranceQueue(initial: {
   };
 
   const hold = (entry: PendingVoiceUtterance) => {
+    traceCall(entry.targetKey, "held", entry.utterance);
     const held: HeldVoiceStitch = { ...entry, timer: null };
     refs.held.current = held;
     armHoldTimer(held);
@@ -856,6 +865,7 @@ function createVoiceUtteranceQueue(initial: {
     refs.held.current = null;
     clearHoldTimer(held);
     if (canStitchUtterances(held.utterance, utterance)) {
+      traceCall(targetKey, "joined");
       hold({
         utterance: stitchVoiceUtterances(held.utterance, utterance),
         targetKey,
@@ -1075,6 +1085,7 @@ export function VoiceModeRuntime(
       useVoiceModeStore.getState().setMicState({ micTone: tone }),
     );
     const capture = driversRef.current.createMicCapture({
+      utteranceTarget: () => utteranceTargetKeyRef.current,
       getCaptureMode: () => useVoiceModeStore.getState().settings.captureMode,
       isPttPressed: () => useVoiceModeStore.getState().pttActive,
       getSensitivity: () => useVoiceModeStore.getState().settings.vadSensitivity,
@@ -1088,6 +1099,7 @@ export function VoiceModeRuntime(
       onSpeechStart: (bargeIn, initialChunks) => {
         const store = useVoiceModeStore.getState();
         const targetKey = store.micTargetKey;
+        if (targetKey) traceCall(targetKey, "speech");
         utteranceTargetKeyRef.current = targetKey;
         // Never speak over the user: whatever plays stops, even if the mic did not flag it as
         // barge-in (the line began while the user was already talking).
@@ -1114,12 +1126,23 @@ export function VoiceModeRuntime(
 
           // Direct-audio threads stream too: the words caption the orb and become the clip's
           // transcript in the timeline, while the clip itself is sent without waiting for them.
+          const local =
+            !hasCloudOverride &&
+            prepared?.target?._tag === "PrimaryConnectionTarget" &&
+            prepared.environmentId === targetSession.threadRef.environmentId &&
+            loopbackOrigin(prepared.httpBaseUrl);
+          if (!local) traceCall(targetSession.threadKey, "transcript-gap");
           if (!hasCloudOverride && prepared) {
+            const observe = local
+              ? observeTranscript(targetSession.threadKey, initialChunks ?? [])
+              : undefined;
             const liveStream = driversRef.current.createLiveSpeechStream({
+              ...(observe ? { onFinal: (text: string) => observe("final", text) } : {}),
               prepared,
               waitForPrevious: lastStreamClosedRef.current,
               onPartial: (partial) => {
                 if (streamTokenRef.current !== streamToken) return;
+                observe?.("partial", partial.committed + partial.tentative);
                 useVoiceModeStore.getState().setMicState({
                   liveTranscript: partial.committed,
                   liveTranscriptTentative: partial.tentative,
@@ -1185,6 +1208,7 @@ export function VoiceModeRuntime(
       onUtterance: (utterance) => {
         const store = useVoiceModeStore.getState();
         const targetKey = utteranceTargetKeyRef.current ?? store.micTargetKey;
+        if (targetKey) traceCall(targetKey, "speech-end", utterance);
         utteranceTargetKeyRef.current = null;
         const liveStream = activeLiveStreamRef.current;
         activeLiveStreamRef.current = null;

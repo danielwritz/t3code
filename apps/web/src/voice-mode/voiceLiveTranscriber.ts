@@ -201,6 +201,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export function createLiveSpeechStream(input: {
   readonly prepared: PreparedConnection;
   readonly onPartial: (text: SpeechStreamText) => void;
+  readonly onFinal?: (text: string) => void;
   readonly waitForPrevious?: Promise<void>;
   readonly drivers?: Partial<LiveSpeechStreamDrivers>;
 }): LiveSpeechStreamHandle {
@@ -368,6 +369,7 @@ export function createLiveSpeechStream(input: {
           throw makeAbortError();
         }
         markClosed();
+        input.onFinal?.(rawText);
         return {
           text: rawText.trim(),
           routeLabel,

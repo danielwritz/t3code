@@ -16,6 +16,12 @@ import {
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
 import { cn } from "~/lib/utils";
 import { useThreadShell } from "../../state/entities";
+import {
+  evaluationIndicator,
+  noteHumanCall,
+  noteVisibleThread,
+  useEvaluationStatus,
+} from "../../voice-mode/recording/evaluation";
 import { VoiceModeRuntime } from "../../voice-mode/VoiceModeRuntime";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
@@ -55,7 +61,34 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
     <>
       <VoiceModeRuntime {...(props.hidden !== undefined ? { paused: props.hidden } : {})} />
       {props.hidden ? null : <VoiceOrbCluster />}
+      {props.hidden ? null : <VoiceEvaluationStatus />}
     </>
+  );
+}
+
+function VoiceEvaluationStatus() {
+  const gt = useGT();
+  const status = useEvaluationStatus((s) => s.status);
+  const title = useVoiceModeStore((s) => s.micTargetKey && s.sessions[s.micTargetKey]?.title);
+  const { shownTarget } = useShownThreadRouteTarget();
+  const screen = shownTarget?.kind === "server" ? scopedThreadKey(shownTarget.threadRef) : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mark navigation on the local audio clock
+  useEffect(() => {
+    if (status === "active") noteVisibleThread(screen);
+  }, [screen, status]);
+  if (status === "off") return null;
+  return (
+    <div
+      ref={evaluationIndicator}
+      role="status"
+      className="pointer-events-none fixed top-14 right-3 z-50 max-w-[80vw] truncate rounded-md border bg-background px-2 py-1 text-xs shadow-sm"
+    >
+      {status === "active"
+        ? gt`Local evaluation capturing audio · ${{ name: title ?? "" }}`
+        : status === "failed"
+          ? gt`Local evaluation stopped. Could not save all audio.`
+          : gt`Local evaluation paused`}
+    </div>
   );
 }
 
@@ -332,13 +365,14 @@ function VoiceOrbCluster() {
             type="button"
             data-voice-orbs-add
             aria-label={gt`Join voice on this thread`}
-            onClick={() =>
-              joinThread({
+            onClick={(event) => {
+              const key = joinThread({
                 threadRef: shownThreadRef,
                 title: shownShell?.title ?? gt`Untitled thread`,
                 focusMic: true,
-              })
-            }
+              });
+              noteHumanCall(event.nativeEvent, key);
+            }}
             className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 ring-1 ring-border ring-inset transition-opacity group-hover/orbs:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring max-sm:opacity-70"
           >
             <PlusIcon aria-hidden className="size-3.5" />

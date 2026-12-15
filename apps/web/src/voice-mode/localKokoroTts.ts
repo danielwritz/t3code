@@ -79,6 +79,7 @@ export async function synthesizeLocalKokoroWav(input: {
   readonly baseUrl?: string;
   readonly signal?: AbortSignal;
   readonly fetch?: typeof globalThis.fetch;
+  readonly onSourceVerified?: () => void;
 }): Promise<Blob> {
   const doFetch = input.fetch ?? globalThis.fetch;
   const res = await doFetch(`${input.baseUrl ?? LOCAL_KOKORO_BASE_URL}/api/tts`, {
@@ -98,5 +99,6 @@ export async function synthesizeLocalKokoroWav(input: {
       `Local Kokoro voice failed (HTTP ${res.status})${detail ? `: ${detail.slice(0, 200)}` : ""}`,
     );
   }
+  if (!res.redirected && res.url === LOCAL_KOKORO_BASE_URL + "/api/tts") input.onSourceVerified?.();
   return res.blob();
 }
