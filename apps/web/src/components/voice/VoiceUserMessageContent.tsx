@@ -168,14 +168,20 @@ function TranscribeClipButton(props: {
   const [requested, setRequested] = useState(false);
   const [running, setRunning] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [lookupAttempt, setLookupAttempt] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   const knownSrc = props.file.previewUrl ?? null;
   const resource = attachmentResource(props.file) ?? null;
-  // Only look the clip's URL up once the user asks for words.
+  // Only look the clip's URL up once the user asks for words. A new revision after a failed
+  // lookup makes the asset atom ask again instead of returning the cached failure.
   const lookup = requested && knownSrc === null;
-  const asset = useAssetUrlState(lookup ? props.environmentId : null, lookup ? resource : null);
+  const asset = useAssetUrlState(
+    lookup ? props.environmentId : null,
+    lookup ? resource : null,
+    lookupAttempt === 0 ? undefined : String(lookupAttempt),
+  );
   const resolvedUrl = lookup && asset._tag === "Success" ? asset.url : null;
-  const lookupFailed = lookup && asset._tag === "Failure";
+  const lookupFailed = lookup && asset._tag === "Failure" && asset.waiting !== true;
 
   const start = (url: string) => {
     abortRef.current?.abort();
@@ -219,8 +225,9 @@ function TranscribeClipButton(props: {
         onClick={() => {
           setFailed(false);
           setRunning(true);
-          if (knownSrc === null) setRequested(true);
-          else start(knownSrc);
+          if (knownSrc !== null) start(knownSrc);
+          else if (lookupFailed) setLookupAttempt((attempt) => attempt + 1);
+          else setRequested(true);
         }}
         className="-ms-1 rounded-full px-1 py-0.5 hover:text-message-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-70"
       >

@@ -24,6 +24,22 @@ import { VoiceSettingsPopover } from "./VoiceSettingsPopover";
 import { VoiceUserMessageContent } from "./VoiceUserMessageContent";
 import { ORB_CANVAS, readBarHalfHeights, readWavePeak } from "./voiceOrbModel";
 
+// Off by default; one test turns it on to fail the first clip-URL lookup and pass a retry.
+const fakeClipLookup = vi.hoisted(() => ({ on: false }));
+vi.mock("~/assets/assetUrls", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/assets/assetUrls")>();
+  return {
+    ...actual,
+    useAssetUrlState: (...args: Parameters<typeof actual.useAssetUrlState>) => {
+      const real = actual.useAssetUrlState(...args);
+      if (!fakeClipLookup.on || args[1] === null) return real;
+      return args[2] === undefined
+        ? { _tag: "Failure" as const }
+        : { _tag: "Success" as const, url: `https://clips.test/voice.wav?try=${args[2]}` };
+    },
+  };
+});
+
 const envId = "env-local" as EnvironmentId;
 const refA = scopeThreadRef(envId, "thread-alpha" as ThreadId);
 const refB = scopeThreadRef(envId, "thread-beta" as ThreadId);
@@ -777,6 +793,46 @@ describe("Voice turns in the timeline", () => {
     expect(useVoiceTranscriptStore.getState().byKey["n:voice-bbbb2222.wav"]?.text).toBe(
       "Remind me to call the supplier",
     );
+  });
+
+  it("lets Transcribe ask again after the clip's URL lookup failed", async () => {
+    using _transcripts = useCleanTranscripts();
+    fakeClipLookup.on = true;
+    using _lookup = { [Symbol.dispose]: () => void (fakeClipLookup.on = false) };
+    const seen: string[] = [];
+    await using _screen = await render(
+      <div className="w-96 rounded-2xl bg-message p-3 text-message-foreground">
+        <VoiceUserMessageContent
+          messageId="voice-lookup"
+          files={[
+            {
+              type: "file",
+              id: "clip-lookup" as never,
+              name: "voice-cccc3333.wav",
+              mimeType: "audio/wav",
+              sizeBytes: VOICE_WAV_BYTES,
+            },
+          ]}
+          environmentId={envId}
+          drivers={{
+            transcribeClip: async ({ url }) => {
+              seen.push(url);
+              return "Book the venue for Friday";
+            },
+          }}
+        />
+      </div>,
+    );
+
+    await page.getByRole("button", { name: "Transcribe" }).click();
+    await expect
+      .element(page.getByText("No speech-to-text is ready. Set one up in Settings → Voice."))
+      .toBeVisible();
+    expect(seen).toEqual([]);
+
+    await page.getByRole("button", { name: "Transcribe" }).click();
+    await expect.element(page.getByText("Book the venue for Friday")).toBeVisible();
+    expect(seen).toEqual(["https://clips.test/voice.wav?try=1"]);
   });
 
   it("offers the new pause lengths and the Stitch pauses switch", async () => {

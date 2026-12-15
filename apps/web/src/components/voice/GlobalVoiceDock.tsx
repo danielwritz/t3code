@@ -331,7 +331,6 @@ function OrbButton(
       data-orb-pinned={props.pinned ? "true" : "false"}
       data-orb-mic-muted={props.micMuted ? "true" : undefined}
       aria-label={props.label}
-      aria-expanded={props.expanded}
       aria-pressed={props.micMuted}
       onPointerEnter={(event) => {
         if (event.pointerType === "mouse") props.onHoverIn();
