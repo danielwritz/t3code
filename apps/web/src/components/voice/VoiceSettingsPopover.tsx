@@ -44,9 +44,10 @@ export function VoiceSettingsPopover(props: {
 }) {
   const gt = useGT();
   const silencePresets = [
-    { ms: 700, label: gt`Fast (0.7s)` },
-    { ms: 1150, label: gt`Normal (1.15s)` },
-    { ms: 1600, label: gt`Relaxed (1.6s)` },
+    { ms: 1000, label: gt`Fast (1.0s)` },
+    { ms: 1500, label: gt`Normal (1.5s)` },
+    { ms: 2200, label: gt`Relaxed (2.2s)` },
+    { ms: 3000, label: gt`Patient (3.0s)` },
   ] as const;
   const settings = useVoiceModeStore((s) => s.settings);
   const updateSettings = useVoiceModeStore((s) => s.updateSettings);
@@ -315,6 +316,15 @@ export function VoiceSettingsPopover(props: {
                 </Select>
               </div>
             </div>
+
+            {settings.captureMode === "hands-free" ? (
+              <ToggleRow
+                label={gt`Stitch pauses`}
+                description={gt`Combines back-to-back clips when you pause mid-thought`}
+                checked={settings.stitchPauses}
+                onCheckedChange={(checked) => updateSettings({ stitchPauses: checked })}
+              />
+            ) : null}
 
             {settings.captureMode === "hands-free" ? (
               <div className="grid gap-1">
@@ -588,12 +598,20 @@ function ThreadOrbAppearanceRow(props: {
 
 function ToggleRow(props: {
   readonly label: string;
+  readonly description?: string;
   readonly checked: boolean;
   readonly onCheckedChange: (checked: boolean) => void;
 }) {
   return (
     <label className="flex cursor-pointer items-center justify-between gap-2 text-foreground">
-      <span className="min-w-0 leading-snug">{props.label}</span>
+      {props.description ? (
+        <span className="grid min-w-0 gap-0.5 leading-snug">
+          <span>{props.label}</span>
+          <span className="text-muted-foreground">{props.description}</span>
+        </span>
+      ) : (
+        <span className="min-w-0 leading-snug">{props.label}</span>
+      )}
       <Switch checked={props.checked} onCheckedChange={props.onCheckedChange} />
     </label>
   );

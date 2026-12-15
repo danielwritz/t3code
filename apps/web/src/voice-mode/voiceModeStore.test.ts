@@ -161,11 +161,49 @@ describe("useVoiceModeStore", () => {
     expect(settings.perThreadOrb).toEqual({});
   });
 
-  it("waits 1.15s of silence by default and moves the old 0.65s default up", () => {
-    expect(DEFAULT_VOICE_MODE_SETTINGS.silenceMs).toBe(1_150);
-    useVoiceModeStore.getState().updateSettings({ silenceMs: 650 });
-    expect(useVoiceModeStore.getState().settings.silenceMs).toBe(1_150);
-    useVoiceModeStore.getState().updateSettings({ silenceMs: 700 });
-    expect(useVoiceModeStore.getState().settings.silenceMs).toBe(700);
+  it("waits 1.5s of silence by default and moves both old defaults up", () => {
+    expect(DEFAULT_VOICE_MODE_SETTINGS.silenceMs).toBe(1_500);
+    const store = () => useVoiceModeStore.getState();
+    store().updateSettings({ silenceMs: 650 });
+    expect(store().settings.silenceMs).toBe(1_500);
+    store().updateSettings({ silenceMs: 1_150 });
+    expect(store().settings.silenceMs).toBe(1_500);
+    // Any other choice is the user's own and stays, within 0.4s to 4s.
+    store().updateSettings({ silenceMs: 700 });
+    expect(store().settings.silenceMs).toBe(700);
+    store().updateSettings({ silenceMs: 3_000 });
+    expect(store().settings.silenceMs).toBe(3_000);
+    store().updateSettings({ silenceMs: 9_000 });
+    expect(store().settings.silenceMs).toBe(4_000);
+  });
+
+  it("moves a saved 1.15s pause up on load and keeps a custom one", async () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ silenceMs: 1_150 }));
+    vi.resetModules();
+    const legacy = await import("./voiceModeStore");
+    expect(legacy.useVoiceModeStore.getState().settings.silenceMs).toBe(1_500);
+
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ silenceMs: 2_200 }));
+    vi.resetModules();
+    const custom = await import("./voiceModeStore");
+    expect(custom.useVoiceModeStore.getState().settings.silenceMs).toBe(2_200);
+  });
+
+  it("stitches pauses by default and remembers turning it off", async () => {
+    expect(DEFAULT_VOICE_MODE_SETTINGS.stitchPauses).toBe(true);
+    useVoiceModeStore.getState().updateSettings({ stitchPauses: false });
+    expect(useVoiceModeStore.getState().settings.stitchPauses).toBe(false);
+    expect(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}").stitchPauses).toBe(false);
+    vi.resetModules();
+    const fresh = await import("./voiceModeStore");
+    expect(fresh.useVoiceModeStore.getState().settings.stitchPauses).toBe(false);
+
+    // A held clip can be sent now; with nothing held the request does nothing.
+    const store = () => useVoiceModeStore.getState();
+    store().flushPendingStitch();
+    expect(store().stitchFlushRequest).toBe(0);
+    store().setStitchPending(true);
+    store().flushPendingStitch();
+    expect(store().stitchFlushRequest).toBe(1);
   });
 });

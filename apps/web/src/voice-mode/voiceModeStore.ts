@@ -54,6 +54,8 @@ export interface VoiceModeSettings {
   readonly ttsSpeed: number;
   readonly vadSensitivity: VoiceVadSensitivity;
   readonly silenceMs: number;
+  /** Hands-free: hold a finished clip briefly so a mid-thought pause joins the next one. */
+  readonly stitchPauses: boolean;
   readonly bargeInEnabled: boolean;
   readonly proactiveAnnouncements: boolean;
   readonly conciseVoiceHint: boolean;
@@ -107,6 +109,10 @@ export interface VoiceModeState {
   readonly queuedSpeechCount: number;
   readonly effectiveTtsLabel: string | null;
   readonly dockCollapsed: boolean;
+  /** A finished hands-free clip is held for a moment in case the user keeps talking. */
+  readonly stitchPending: boolean;
+  /** Bumped to ask the runtime to send a held clip now. */
+  readonly stitchFlushRequest: number;
 
   joinThread: (input: {
     readonly threadRef: ScopedThreadRef;
@@ -171,6 +177,9 @@ export interface VoiceModeState {
     >,
   ) => void;
   setDockCollapsed: (collapsed: boolean) => void;
+  setStitchPending: (pending: boolean) => void;
+  /** Sends a clip held for stitching right away instead of waiting out the pause. */
+  flushPendingStitch: () => void;
   resetAllForTests: () => void;
 }
 
@@ -189,7 +198,8 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   ttsVoice: "",
   ttsSpeed: 1.05,
   vadSensitivity: "normal",
-  silenceMs: 1_150,
+  silenceMs: 1_500,
+  stitchPauses: true,
   bargeInEnabled: true,
   proactiveAnnouncements: true,
   conciseVoiceHint: true,
@@ -208,15 +218,17 @@ function clampSpeed(value: unknown): number {
   return Math.max(0.7, Math.min(1.5, Math.round(num * 100) / 100));
 }
 
-/** The old default split mid-thought pauses into several clips; no preset picks it any more. */
-const LEGACY_DEFAULT_SILENCE_MS = 650;
+/** Old defaults split mid-thought pauses into several clips; no preset picks them any more. */
+const LEGACY_DEFAULT_SILENCE_MS: ReadonlySet<number> = new Set([650, 1_150]);
+const MIN_SILENCE_MS = 400;
+const MAX_SILENCE_MS = 4_000;
 
 function clampSilenceMs(value: unknown): number {
   const num =
-    typeof value === "number" && Number.isFinite(value) && value !== LEGACY_DEFAULT_SILENCE_MS
+    typeof value === "number" && Number.isFinite(value) && !LEGACY_DEFAULT_SILENCE_MS.has(value)
       ? value
       : DEFAULT_VOICE_MODE_SETTINGS.silenceMs;
-  return Math.max(400, Math.min(2_500, Math.round(num)));
+  return Math.max(MIN_SILENCE_MS, Math.min(MAX_SILENCE_MS, Math.round(num)));
 }
 
 function sanitizeSettings(raw: unknown): VoiceModeSettings {
@@ -268,6 +280,10 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
     ttsSpeed: clampSpeed(obj.ttsSpeed),
     vadSensitivity,
     silenceMs: clampSilenceMs(obj.silenceMs),
+    stitchPauses:
+      typeof obj.stitchPauses === "boolean"
+        ? obj.stitchPauses
+        : DEFAULT_VOICE_MODE_SETTINGS.stitchPauses,
     bargeInEnabled:
       typeof obj.bargeInEnabled === "boolean"
         ? obj.bargeInEnabled
@@ -349,6 +365,8 @@ function createInitialRuntimeState() {
     queuedSpeechCount: 0,
     effectiveTtsLabel: null as string | null,
     dockCollapsed: false,
+    stitchPending: false,
+    stitchFlushRequest: 0,
   };
 }
 
@@ -434,6 +452,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
               liveTranscript: "",
               liveTranscriptTentative: "",
               pttActive: false,
+              stitchPending: false,
               speakingThreadKey: null,
               speakingKind: null,
               speakingCaption: null,
@@ -623,6 +642,16 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
 
   setDockCollapsed: (collapsed) => {
     set(() => ({ dockCollapsed: collapsed }));
+  },
+
+  setStitchPending: (pending) => {
+    set((state) => (state.stitchPending === pending ? state : { stitchPending: pending }));
+  },
+
+  flushPendingStitch: () => {
+    set((state) =>
+      state.stitchPending ? { stitchFlushRequest: state.stitchFlushRequest + 1 } : state,
+    );
   },
 
   resetAllForTests: () => {

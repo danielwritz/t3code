@@ -498,6 +498,7 @@ function useVoiceSubtitle(): {
   const liveTranscript = useVoiceModeStore((s) => s.liveTranscript);
   const liveTranscriptTentative = useVoiceModeStore((s) => s.liveTranscriptTentative);
   const hasSessions = useVoiceModeStore((s) => s.sessionOrder.length > 0);
+  const stitchPending = useVoiceModeStore((s) => s.stitchPending);
   const threadWorking = useVoiceModeStore((s) =>
     s.sessionOrder.some((key) => s.sessions[key]?.phase === "thinking")
       ? "thinking"
@@ -530,7 +531,7 @@ function useVoiceSubtitle(): {
   if (
     hasSessions &&
     liveWords &&
-    (micPhase === "speech-detected" || micPhase === "processing" || pttActive)
+    (micPhase === "speech-detected" || micPhase === "processing" || pttActive || stitchPending)
   ) {
     return {
       kind: "live",
@@ -538,6 +539,8 @@ function useVoiceSubtitle(): {
       tentative: rollingTail(liveTranscriptTentative, 60),
     };
   }
+  // A pause mid-thought: the clip waits a moment in case the user keeps talking.
+  if (hasSessions && stitchPending) return { kind: "status", text: gt`Holding pause…` };
   if (deskPhase === "connecting") return { kind: "status", text: gt`Connecting…` };
   if (deskPhase === "thinking") {
     const toolBusy =

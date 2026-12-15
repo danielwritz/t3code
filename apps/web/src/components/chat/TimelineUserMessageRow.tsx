@@ -105,6 +105,12 @@ import {
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+// Fork-only: Voice Mode turns read as transcripts.
+import {
+  useDirectAudioVoiceMessage,
+  VoiceUserMessageContent,
+} from "../voice/VoiceUserMessageContent";
+import { stripVoiceConciseHint } from "../../voice-mode/voiceMessageFormat";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -630,7 +636,10 @@ function UserTimelineRow({
   const canOpenSender =
     senderRef !== null &&
     (row.message.linkedSender === undefined || linkedSenderEnvironment !== null);
-  const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
+  const resolvedContext = resolveUserMessageContext({
+    ...row.message,
+    text: stripVoiceConciseHint(userMessage.text).text,
+  });
   const body = splitUserMessageFileQuotes(resolvedContext.text, resolvedContext.records);
   const annotationImages = new Map(
     resolvedContext.records.flatMap((candidate) => {
@@ -736,12 +745,21 @@ function UserTimelineRow({
     !fileCardsOnly &&
     !audioOnly &&
     otherUserFiles.length > 0;
+  const voiceClip = useDirectAudioVoiceMessage({
+    messageId: row.message.id,
+    text: resolvedContext.text,
+    audio: userAudio,
+    eligible:
+      !folded &&
+      userMessage.attribution !== "guest" &&
+      userImages.length + userVideos.length + otherUserFiles.length + unknownAttachments.length ===
+        0,
+  });
   const fileCopyMarkdown = (file: ChatFileAttachment) =>
     attachmentReferences.find((reference) => reference.attachmentId === file.id)?.source;
-  const plainText = replaceComposerContextReferences(
-    resolvedContext.text,
-    (reference) => reference.label,
-  );
+  const plainText = voiceClip
+    ? (voiceClip.transcript ?? "")
+    : replaceComposerContextReferences(resolvedContext.text, (reference) => reference.label);
   const promptLink = promptLinkFor(plainText);
   const foldSummary = folded
     ? composerFileLinksToPlainText(
@@ -774,8 +792,9 @@ function UserTimelineRow({
           },
           records: copyRecords,
         });
-  const copyText =
-    resolvedContext.text || mediaCopyRecords.map(formatComposerContextReference).join("\n");
+  const copyText = voiceClip
+    ? (voiceClip.transcript ?? "")
+    : resolvedContext.text || mediaCopyRecords.map(formatComposerContextReference).join("\n");
   const copySnapshot = async (id: string) => {
     const image = userImages.find((candidate) => candidate.id === id);
     const record = resolvedContext.records
@@ -1158,7 +1177,15 @@ function UserTimelineRow({
             )}
           >
             {!mediaAboveText && mediaBlock}
-            {userAudio.length > 0 ? (
+            {voiceClip ? (
+              <VoiceUserMessageContent
+                messageId={row.message.id}
+                files={userAudio}
+                environmentId={ctx.activeThreadEnvironmentId}
+                onOpenFile={ctx.onFileOpen}
+              />
+            ) : null}
+            {userAudio.length > 0 && !voiceClip ? (
               <div className={cn("flex max-w-full flex-col gap-1", !audioOnly && "mb-2")}>
                 {userAudio.map((file) => (
                   <InlineAudioPreview
@@ -1268,7 +1295,7 @@ function UserTimelineRow({
                 ))}
               </div>
             ) : null}
-            {fileCardsOnly || audioOnly ? null : (
+            {fileCardsOnly || audioOnly || voiceClip ? null : (
               <div onCopyCapture={onBodyCopyCapture}>
                 <CollapsibleUserMessageBody
                   text={body.text}

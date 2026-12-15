@@ -6,13 +6,21 @@ import {
   PrimaryConnectionTarget,
 } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import type { LegendListRef } from "@legendapp/list/react";
+import { createRef, type ComponentProps } from "react";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
+import { MessagesTimeline } from "../chat/MessagesTimeline";
+import {
+  CONCISE_VOICE_TEXT_HINT,
+  DIRECT_AUDIO_CONCISE_PROMPT,
+} from "../../voice-mode/voiceMessageFormat";
+import { useVoiceTranscriptStore } from "../../voice-mode/voiceTranscriptStore";
 import { environmentCatalog } from "../../connection/catalog";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import {
@@ -26,6 +34,8 @@ import { SidebarVoiceBadge } from "./SidebarVoiceBadge";
 import { ThreadVoiceCallButton } from "./ThreadVoiceCallButton";
 import { VoiceOrbAppearanceSettings } from "./VoiceOrbAppearanceSettings";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
+import { VoiceSettingsPopover } from "./VoiceSettingsPopover";
+import { VoiceUserMessageContent } from "./VoiceUserMessageContent";
 import { ORB_CANVAS, readBarHalfHeights, readWavePeak } from "./voiceOrbModel";
 
 const envId = "env-local" as EnvironmentId;
@@ -815,5 +825,238 @@ describe("Call Desk orb", () => {
     await page.getByRole("button", { name: "Call Desk", exact: true }).click();
     await page.getByRole("button", { name: /Icons/ }).click();
     await vi.waitFor(() => expect(desk.requests).toContain("/api/open-thread"));
+  });
+});
+
+type TimelineEntry = ComponentProps<typeof MessagesTimeline>["timelineEntries"][number];
+
+const CREATED_AT = "2026-12-14T21:12:28.000Z";
+/** Two seconds of 16 kHz mono 16-bit silence, as Voice Mode records it. */
+const VOICE_WAV_BYTES = 44 + 2 * 32_000;
+const SILENT_WAV =
+  "data:audio/wav;base64,UklGRiUAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQEAAACA";
+
+function voiceMessage(
+  id: string,
+  text: string,
+  clip: { readonly id: string; readonly name: string } | null,
+): TimelineEntry {
+  return {
+    id: `entry-${id}`,
+    kind: "message",
+    createdAt: CREATED_AT,
+    message: {
+      id: MessageId.make(id),
+      role: "user",
+      text,
+      runId: null,
+      createdAt: CREATED_AT,
+      updatedAt: CREATED_AT,
+      streaming: false,
+      ...(clip
+        ? {
+            attachments: [
+              {
+                type: "file",
+                id: clip.id,
+                name: clip.name,
+                mimeType: "audio/wav",
+                sizeBytes: VOICE_WAV_BYTES,
+                previewUrl: SILENT_WAV,
+              },
+            ],
+          }
+        : {}),
+    },
+  } as TimelineEntry;
+}
+
+function renderVoiceTimeline(entries: ReadonlyArray<TimelineEntry>) {
+  const container = document.createElement("div");
+  container.style.cssText = "height: 900px; width: 760px; display: flex; flex-direction: column;";
+  return render(
+    <MessagesTimeline
+      isWorking={false}
+      listRef={createRef<LegendListRef | null>()}
+      latestRun={null}
+      turnDiffSummaries={[]}
+      runs={[]}
+      routeThreadKey={`env-local:thread-voice-${Math.random().toString(36).slice(2)}`}
+      onOpenThread={() => {}}
+      onForkFromRun={async () => {}}
+      supportsConversationRollback={false}
+      onRevertToTurnCount={() => {}}
+      isRevertingCheckpoint={false}
+      onImageExpand={() => {}}
+      activeThreadEnvironmentId={envId}
+      markdownCwd={undefined}
+      resolvedTheme="light"
+      timestampFormat="locale"
+      workspaceRoot={undefined}
+      anchorMessageId={null}
+      onAnchorReady={() => {}}
+      onAnchorSizeChanged={() => {}}
+      contentInsetEndAdjustment={0}
+      emptyPlaceholderInset={0}
+      liveFollowEnabled
+      onIsAtEndChange={() => {}}
+      timelineEntries={[...entries]}
+    />,
+    { container },
+  );
+}
+
+function useCleanTranscripts(): Disposable {
+  useVoiceTranscriptStore.getState().resetForTests();
+  return { [Symbol.dispose]: () => useVoiceTranscriptStore.getState().resetForTests() };
+}
+
+describe("Voice turns in the timeline", () => {
+  it("shows a Direct Provider Audio turn as its transcript with the clip tucked away", async () => {
+    using _transcripts = useCleanTranscripts();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    useVoiceTranscriptStore.getState().setReadyTranscript(
+      {
+        messageId: "voice-ready",
+        attachmentId: "clip-ready",
+        attachmentName: "voice-mxo377rn.wav",
+      },
+      "Can you check why the nightly build failed?",
+    );
+    await using screen = await renderVoiceTimeline([
+      voiceMessage("voice-ready", DIRECT_AUDIO_CONCISE_PROMPT, {
+        id: "clip-ready",
+        name: "voice-mxo377rn.wav",
+      }),
+    ]);
+
+    const bubble = screen.container.querySelector('[data-voice-user-message="ready"]');
+    await expect
+      .element(page.getByText("Can you check why the nightly build failed?"))
+      .toBeVisible();
+    expect(screen.container.textContent).not.toContain("Listen to the attached voice clip");
+    expect(screen.container.textContent).not.toContain("voice-mxo377rn");
+    expect(bubble).not.toBeNull();
+    expect(screen.container.querySelector("audio")).toBeNull();
+
+    // One click on the quiet "Voice · 0:02" toggle brings the recording back.
+    const toggle = page.getByRole("button", { name: "Voice · 0:02" });
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(page.getByRole("button", { name: "Play recording" })).toBeVisible();
+
+    // Copy gives the words, never the prompt.
+    await page.getByRole("button", { name: "Copy message" }).click();
+    expect(writeText).toHaveBeenCalledWith("Can you check why the nightly build failed?");
+    writeText.mockRestore();
+  });
+
+  it("shows a pending note, offers Transcribe for an old clip, and strips the concise hint", async () => {
+    using _transcripts = useCleanTranscripts();
+    useVoiceTranscriptStore
+      .getState()
+      .setPendingTranscript({ messageId: "voice-pending", attachmentId: "clip-pending" });
+    await using screen = await renderVoiceTimeline([
+      voiceMessage("voice-pending", DIRECT_AUDIO_CONCISE_PROMPT, {
+        id: "clip-pending",
+        name: "voice-aaaa1111.wav",
+      }),
+      voiceMessage("voice-old", DIRECT_AUDIO_CONCISE_PROMPT, {
+        id: "clip-old",
+        name: "voice-bbbb2222.wav",
+      }),
+      voiceMessage("voice-stt", `Deploy the fix to staging\n\n${CONCISE_VOICE_TEXT_HINT}`, null),
+    ]);
+
+    await expect.element(page.getByText("Transcribing voice note…")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Transcribe" })).toBeVisible();
+    await expect.element(page.getByText("Deploy the fix to staging")).toBeVisible();
+    const text = screen.container.textContent ?? "";
+    expect(text).not.toContain("Listen to the attached voice clip");
+    expect(text).not.toContain("[Voice call:");
+    expect(text).not.toContain("voice-aaaa1111");
+    // With no words yet, the copy button has nothing to copy for those two turns.
+    expect(page.getByRole("button", { name: "Copy message" }).elements()).toHaveLength(1);
+  });
+
+  it("transcribes an old clip on request and shows a gentle note when no speech model is ready", async () => {
+    using _transcripts = useCleanTranscripts();
+    const clip = {
+      type: "file" as const,
+      id: "clip-old" as never,
+      name: "voice-bbbb2222.wav",
+      mimeType: "audio/wav",
+      sizeBytes: VOICE_WAV_BYTES,
+      previewUrl: SILENT_WAV,
+    };
+    const answers = [Promise.withResolvers<string>(), Promise.withResolvers<string>()];
+    let calls = 0;
+    const seen: string[] = [];
+    await using _screen = await render(
+      <div className="w-96 rounded-2xl bg-message p-3 text-message-foreground">
+        <VoiceUserMessageContent
+          messageId="voice-old"
+          files={[clip]}
+          environmentId={envId}
+          drivers={{
+            transcribeClip: ({ url }) => {
+              seen.push(url);
+              return answers[calls++]!.promise;
+            },
+          }}
+        />
+      </div>,
+    );
+
+    const transcribe = page.getByRole("button", { name: "Transcribe" });
+    await transcribe.click();
+    await expect.element(page.getByRole("button", { name: "Transcribing…" })).toBeDisabled();
+    expect(seen).toEqual([SILENT_WAV]);
+    await act(async () => {
+      answers[0]!.reject(new Error("No speech-to-text model is ready."));
+      await answers[0]!.promise.catch(() => {});
+    });
+    await expect
+      .element(page.getByText("No speech-to-text is ready. Set one up in Settings → Voice."))
+      .toBeVisible();
+
+    await page.getByRole("button", { name: "Transcribe" }).click();
+    await act(async () => {
+      answers[1]!.resolve("Remind me to call the supplier");
+      await answers[1]!.promise;
+    });
+    await expect.element(page.getByText("Remind me to call the supplier")).toBeVisible();
+    expect(useVoiceTranscriptStore.getState().byKey["n:voice-bbbb2222.wav"]?.text).toBe(
+      "Remind me to call the supplier",
+    );
+  });
+
+  it("offers the new pause lengths and the Stitch pauses switch", async () => {
+    using _voiceStore = useCleanVoiceStore();
+    await using _screen = await render(
+      <VoiceSettingsPopover
+        environmentId={envId}
+        activeThreadKey={null}
+        activeThreadTitle={null}
+        directAudioSupported={false}
+        directAudioLabel={null}
+      />,
+    );
+    await page.getByRole("button", { name: "Voice mode settings" }).click();
+    const pause = page.getByRole("combobox", { name: "Pause before send" });
+    await expect.element(pause).toHaveTextContent("Normal (1.5s)");
+    await pause.click();
+    for (const label of ["Fast (1.0s)", "Normal (1.5s)", "Relaxed (2.2s)", "Patient (3.0s)"]) {
+      await expect.element(page.getByRole("option", { name: label })).toBeVisible();
+    }
+    await page.getByRole("option", { name: "Patient (3.0s)" }).click();
+    expect(useVoiceModeStore.getState().settings.silenceMs).toBe(3_000);
+
+    await expect
+      .element(page.getByText("Combines back-to-back clips when you pause mid-thought"))
+      .toBeVisible();
+    await page.getByRole("switch", { name: /Stitch pauses/ }).click();
+    expect(useVoiceModeStore.getState().settings.stitchPauses).toBe(false);
   });
 });

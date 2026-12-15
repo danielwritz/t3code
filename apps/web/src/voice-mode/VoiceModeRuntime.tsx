@@ -7,7 +7,7 @@ import { getCloudSpeechKeys, getSpeechSynthesisModels } from "@t3tools/client-ru
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { msg } from "gt-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { m } from "../i18n/messages";
 
@@ -24,7 +24,13 @@ import {
   prewarmVoiceSpeech,
   type LiveSpeechStreamHandle,
 } from "./voiceLiveTranscriber";
-import { VoiceMicCapture, type CapturedVoiceUtterance } from "./voiceMicCapture";
+import {
+  canStitchUtterances,
+  silentVoiceSpacer,
+  stitchVoiceUtterances,
+  VoiceMicCapture,
+  type CapturedVoiceUtterance,
+} from "./voiceMicCapture";
 import { useVoiceModeStore, type VoiceThreadSession } from "./voiceModeStore";
 import type { VoiceNarrationQueue } from "./voiceNarrationQueue";
 import { playSoftVoiceChime, voiceNarrationQueue } from "./voiceNarrationQueue";
@@ -62,6 +68,8 @@ export interface VoiceRuntimeDrivers {
     | "stopWhispersForThread"
   >;
   readonly playChime: typeof playSoftVoiceChime;
+  /** Hands-free stitch hold in ms (defaults to `STITCH_GRACE_MS`); 0 sends every clip at once. */
+  readonly stitchGraceMs?: number;
 }
 
 const DEFAULT_RUNTIME_DRIVERS: VoiceRuntimeDrivers = {
@@ -503,6 +511,354 @@ function VoiceThreadWatcher({
   return null;
 }
 
+/** How long a finished hands-free clip waits for the user to keep talking before it is sent. */
+const STITCH_GRACE_MS = 850;
+
+interface PendingVoiceUtterance {
+  readonly utterance: CapturedVoiceUtterance;
+  readonly targetKey: string;
+  readonly liveStream: LiveSpeechStreamHandle | null;
+}
+
+interface HeldVoiceStitch extends PendingVoiceUtterance {
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+interface VoiceRuntimeRefs {
+  readonly drivers: { current: VoiceRuntimeDrivers };
+  readonly providers: { current: ReturnType<typeof useEnvironmentProviders> };
+  readonly targetShell: { current: ReturnType<typeof useThreadShell> };
+  readonly speechDest: {
+    current: Partial<ReturnType<typeof useVoiceTranscriptionDestination>>;
+  };
+  readonly utteranceTargetKey: { current: string | null };
+  readonly activeLiveStream: { current: LiveSpeechStreamHandle | null };
+  readonly streamToken: { current: number };
+  readonly pendingUtterances: { current: PendingVoiceUtterance[] };
+  readonly activeDispatch: {
+    current: { readonly threadKey: string; readonly abort: AbortController } | null;
+  };
+  readonly draining: { current: boolean };
+  readonly held: { current: HeldVoiceStitch | null };
+  /** True while the user speaks again on top of a held clip, feeding the same live stream. */
+  readonly resumingHeld: { current: boolean };
+}
+
+function idleMicPhase(refs: VoiceRuntimeRefs): "processing" | "idle" | "listening" {
+  return refs.activeDispatch.current
+    ? "processing"
+    : useVoiceModeStore.getState().micMuted
+      ? "idle"
+      : "listening";
+}
+
+/**
+ * The send side of Voice Mode: a FIFO of finished clips drained one turn at a time, plus the
+ * short hold that lets a hands-free pause mid-thought join the next clip instead of becoming
+ * its own message.
+ */
+function createVoiceUtteranceQueue(initial: {
+  readonly drivers: VoiceRuntimeDrivers;
+  readonly providers: ReturnType<typeof useEnvironmentProviders>;
+  readonly targetShell: ReturnType<typeof useThreadShell>;
+  readonly speechDest: Partial<ReturnType<typeof useVoiceTranscriptionDestination>>;
+}) {
+  const refs: VoiceRuntimeRefs = {
+    drivers: { current: initial.drivers },
+    providers: { current: initial.providers },
+    targetShell: { current: initial.targetShell },
+    speechDest: { current: initial.speechDest },
+    utteranceTargetKey: { current: null },
+    activeLiveStream: { current: null },
+    streamToken: { current: 0 },
+    pendingUtterances: { current: [] },
+    activeDispatch: { current: null },
+    draining: { current: false },
+    held: { current: null },
+    resumingHeld: { current: false },
+  };
+  const drain = async () => {
+    if (refs.draining.current) return;
+    refs.draining.current = true;
+    try {
+      while (refs.pendingUtterances.current.length > 0) {
+        const next = refs.pendingUtterances.current.shift()!;
+        const store = useVoiceModeStore.getState();
+        const targetSession = store.sessions[next.targetKey];
+        if (!targetSession) {
+          next.liveStream?.cancel();
+          continue;
+        }
+
+        const abort = new AbortController();
+        refs.activeDispatch.current = { threadKey: targetSession.threadKey, abort };
+
+        const hasLivePreview = Boolean(
+          store.liveTranscript.trim() || store.liveTranscriptTentative.trim(),
+        );
+        store.setMicState({
+          micPhase: "processing",
+          micError: null,
+          ...(!hasLivePreview && !next.liveStream ? { liveTranscript: m(msg("Sending…")) } : {}),
+        });
+        store.patchSession(targetSession.threadKey, { phase: "sending", lastError: null });
+
+        try {
+          const drivers = refs.drivers.current;
+          const shell = drivers.getShell(targetSession.threadRef) ?? refs.targetShell.current;
+          const providers = drivers.readProviders
+            ? drivers.readProviders(targetSession.threadRef.environmentId)
+            : refs.providers.current.get(targetSession.threadRef.environmentId);
+          const dest = refs.speechDest.current;
+          const result = await drivers.dispatchUtterance(next.utterance, {
+            threadRef: targetSession.threadRef,
+            modelSelection: shell?.modelSelection,
+            runtimeMode: shell?.runtimeMode,
+            threadRunning: threadRuntimeIsActive(shell?.runtime),
+            providers,
+            inputMode: store.settings.inputMode,
+            conciseVoiceHint: store.settings.conciseVoiceHint,
+            ...(dest.cloudProvider ? { cloudSpeechProvider: dest.cloudProvider } : {}),
+            ...(dest.cloudModel ? { cloudSpeechModel: dest.cloudModel } : {}),
+            ...(next.liveStream ? { liveStream: next.liveStream } : {}),
+            onStatus: (status) => {
+              if (abort.signal.aborted) return;
+              const current = useVoiceModeStore.getState();
+              if (
+                status === "Transcribing…" &&
+                (current.liveTranscript.trim() || current.liveTranscriptTentative.trim())
+              ) {
+                return;
+              }
+              current.setMicState({ liveTranscript: status, liveTranscriptTentative: "" });
+            },
+            signal: abort.signal,
+          });
+
+          if (abort.signal.aborted) continue;
+          const latestStore = useVoiceModeStore.getState();
+          const capturingNow =
+            refs.utteranceTargetKey.current !== null || refs.held.current !== null;
+          const capturingSameThread =
+            refs.utteranceTargetKey.current === targetSession.threadKey ||
+            refs.held.current?.targetKey === targetSession.threadKey;
+          const postMicPhase = latestStore.micMuted ? "idle" : "listening";
+          if (result) {
+            latestStore.patchSession(targetSession.threadKey, {
+              ...(capturingSameThread ? {} : { phase: "thinking" }),
+              inputRouteLabel: result.routeLabel,
+              lastError: null,
+            });
+            if (!capturingNow) {
+              latestStore.setMicState({
+                micPhase: postMicPhase,
+                liveTranscript: result.transcript ?? "",
+                liveTranscriptTentative: "",
+                micError: null,
+              });
+            }
+          } else {
+            if (!capturingSameThread) {
+              latestStore.patchSession(targetSession.threadKey, {
+                phase:
+                  latestStore.micTargetKey === targetSession.threadKey ? "listening" : "watching",
+              });
+            }
+            if (!capturingNow) {
+              latestStore.setMicState({
+                micPhase: postMicPhase,
+                liveTranscript: "",
+                liveTranscriptTentative: "",
+              });
+            }
+          }
+        } catch (error) {
+          if (abort.signal.aborted) continue;
+          const message =
+            error instanceof Error ? error.message : m(msg("Could not send voice message."));
+          const latestStore = useVoiceModeStore.getState();
+          const capturingNow =
+            refs.utteranceTargetKey.current !== null || refs.held.current !== null;
+          latestStore.patchSession(targetSession.threadKey, {
+            ...(refs.utteranceTargetKey.current === targetSession.threadKey
+              ? {}
+              : { phase: "error" }),
+            lastError: message,
+          });
+          latestStore.setMicState({
+            micError: message,
+            ...(capturingNow
+              ? {}
+              : {
+                  micPhase: latestStore.micMuted ? "idle" : "listening",
+                  liveTranscript: "",
+                  liveTranscriptTentative: "",
+                }),
+          });
+        } finally {
+          if (refs.activeDispatch.current?.abort === abort) {
+            refs.activeDispatch.current = null;
+          }
+        }
+      }
+    } finally {
+      refs.draining.current = false;
+    }
+  };
+
+  /** Queues a finished clip. A clip for the same thread still waiting its turn absorbs it. */
+  const enqueue = (entry: PendingVoiceUtterance) => {
+    const queue = refs.pendingUtterances.current;
+    const tail = queue.at(-1);
+    if (
+      tail &&
+      tail.targetKey === entry.targetKey &&
+      useVoiceModeStore.getState().settings.stitchPauses &&
+      canStitchUtterances(tail.utterance, entry.utterance)
+    ) {
+      // Each live stream heard only its own half, so the joined clip is transcribed whole.
+      tail.liveStream?.cancel();
+      entry.liveStream?.cancel();
+      queue[queue.length - 1] = {
+        utterance: stitchVoiceUtterances(tail.utterance, entry.utterance),
+        targetKey: entry.targetKey,
+        liveStream: null,
+      };
+    } else {
+      queue.push(entry);
+    }
+    void drain();
+  };
+
+  const clearHoldTimer = (held: HeldVoiceStitch) => {
+    if (held.timer === null) return;
+    clearTimeout(held.timer);
+    held.timer = null;
+  };
+
+  const armHoldTimer = (held: HeldVoiceStitch) => {
+    clearHoldTimer(held);
+    held.timer = setTimeout(() => {
+      held.timer = null;
+      if (refs.held.current === held && !refs.resumingHeld.current) flushHeld();
+    }, refs.drivers.current.stitchGraceMs ?? STITCH_GRACE_MS);
+  };
+
+  const hold = (entry: PendingVoiceUtterance) => {
+    const held: HeldVoiceStitch = { ...entry, timer: null };
+    refs.held.current = held;
+    armHoldTimer(held);
+    const store = useVoiceModeStore.getState();
+    store.setStitchPending(true);
+    store.setMicState({ micPhase: idleMicPhase(refs) });
+  };
+
+  /** Sends the held clip now. A clip for a thread the user left is dropped instead. */
+  const flushHeld = () => {
+    const held = refs.held.current;
+    if (!held) return;
+    refs.held.current = null;
+    clearHoldTimer(held);
+    useVoiceModeStore.getState().setStitchPending(false);
+    let liveStream = held.liveStream;
+    if (refs.resumingHeld.current) {
+      // The user is mid-sentence on the same live stream: the held clip goes on its own by batch
+      // transcription, and the words still coming become a clip of their own.
+      refs.resumingHeld.current = false;
+      if (refs.activeLiveStream.current === liveStream) refs.activeLiveStream.current = null;
+      refs.streamToken.current += 1;
+      liveStream?.cancel();
+      liveStream = null;
+    }
+    if (!(held.targetKey in useVoiceModeStore.getState().sessions)) {
+      liveStream?.cancel();
+      return;
+    }
+    enqueue({ utterance: held.utterance, targetKey: held.targetKey, liveStream });
+  };
+
+  /** Forgets the held clip without sending it (its thread was left, or the runtime unmounts). */
+  const dropHeld = () => {
+    const held = refs.held.current;
+    if (!held) return;
+    refs.held.current = null;
+    clearHoldTimer(held);
+    if (refs.resumingHeld.current) {
+      refs.resumingHeld.current = false;
+      if (refs.activeLiveStream.current === held.liveStream) refs.activeLiveStream.current = null;
+    }
+    held.liveStream?.cancel();
+    useVoiceModeStore.getState().setStitchPending(false);
+  };
+
+  /**
+   * Speech started again on the held clip's thread: stop the countdown and keep feeding the same
+   * live stream, after a short breath so the speech model hears a natural pause.
+   */
+  const resumeHeld = (
+    targetKey: string,
+    initialChunks: ReadonlyArray<Float32Array> | undefined,
+  ): boolean => {
+    const held = refs.held.current;
+    if (!held || held.targetKey !== targetKey) return false;
+    clearHoldTimer(held);
+    refs.resumingHeld.current = true;
+    if (held.liveStream) {
+      held.liveStream.feed(silentVoiceSpacer());
+      for (const chunk of initialChunks ?? []) held.liveStream.feed(chunk);
+    }
+    refs.activeLiveStream.current = held.liveStream;
+    return true;
+  };
+
+  /** A noise blip on top of a held clip: the held clip stays, and its countdown starts again. */
+  const abandonResume = (): boolean => {
+    if (!refs.resumingHeld.current) return false;
+    refs.resumingHeld.current = false;
+    refs.activeLiveStream.current = null;
+    const held = refs.held.current;
+    if (held) armHoldTimer(held);
+    return true;
+  };
+
+  /** The continuation ended: join it to the held clip and wait once more. */
+  const completeResume = (utterance: CapturedVoiceUtterance, targetKey: string): boolean => {
+    const wasResuming = refs.resumingHeld.current;
+    refs.resumingHeld.current = false;
+    const held = refs.held.current;
+    if (!wasResuming || !held || held.targetKey !== targetKey) return false;
+    refs.held.current = null;
+    clearHoldTimer(held);
+    if (canStitchUtterances(held.utterance, utterance)) {
+      hold({
+        utterance: stitchVoiceUtterances(held.utterance, utterance),
+        targetKey,
+        liveStream: held.liveStream,
+      });
+      return true;
+    }
+    // Past 90 s: the held clip goes now, and the new words start a fresh hold. Their shared
+    // live stream heard both, so each is transcribed on its own.
+    held.liveStream?.cancel();
+    useVoiceModeStore.getState().setStitchPending(false);
+    enqueue({ utterance: held.utterance, targetKey, liveStream: null });
+    hold({ utterance, targetKey, liveStream: null });
+    return true;
+  };
+
+  return {
+    /** Mutable state shared with the mic callbacks, which only touch it from effects and events. */
+    refs,
+    enqueue,
+    hold,
+    flushHeld,
+    dropHeld,
+    resumeHeld,
+    abandonResume,
+    completeResume,
+  };
+}
+
 /**
  * Mounted once at the root `_chat` layout so Voice Mode stays continuously live across
  * thread switches, multi-thread calls, and background completions.
@@ -516,7 +872,6 @@ export function VoiceModeRuntime(
   const drivers: VoiceRuntimeDrivers = props.drivers
     ? { ...DEFAULT_RUNTIME_DRIVERS, ...props.drivers }
     : DEFAULT_RUNTIME_DRIVERS;
-  const driversRef = useRef<VoiceRuntimeDrivers>(DEFAULT_RUNTIME_DRIVERS);
 
   const sessionOrder = useVoiceModeStore((s) => s.sessionOrder);
   const sessions = useVoiceModeStore((s) => s.sessions);
@@ -525,6 +880,7 @@ export function VoiceModeRuntime(
   const speakerMuted = useVoiceModeStore((s) => s.speakerMuted);
   const pttActive = useVoiceModeStore((s) => s.pttActive);
   const captureMode = useVoiceModeStore((s) => s.settings.captureMode);
+  const stitchFlushRequest = useVoiceModeStore((s) => s.stitchFlushRequest);
 
   const providersByEnv = useEnvironmentProviders();
   const liveSpeechDestination = useVoiceTranscriptionDestination();
@@ -538,9 +894,27 @@ export function VoiceModeRuntime(
     ? drivers.readTranscriptionDestination()
     : liveSpeechDestination;
 
-  const providersRef = useRef(providersByEnv);
-  const targetShellRef = useRef(targetShell);
-  const speechDestRef = useRef(speechDestination);
+  const [queue] = useState(() =>
+    createVoiceUtteranceQueue({
+      drivers: DEFAULT_RUNTIME_DRIVERS,
+      providers: providersByEnv,
+      targetShell,
+      speechDest: speechDestination,
+    }),
+  );
+  const {
+    drivers: driversRef,
+    providers: providersRef,
+    targetShell: targetShellRef,
+    speechDest: speechDestRef,
+    utteranceTargetKey: utteranceTargetKeyRef,
+    activeLiveStream: activeLiveStreamRef,
+    streamToken: streamTokenRef,
+    pendingUtterances: pendingUtterancesRef,
+    activeDispatch: activeDispatchRef,
+    held: heldStitchRef,
+    resumingHeld: resumingHeldRef,
+  } = queue.refs;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps imperative mic callback refs synchronized with live atoms
   useEffect(() => {
@@ -548,25 +922,19 @@ export function VoiceModeRuntime(
     providersRef.current = providersByEnv;
     targetShellRef.current = targetShell;
     speechDestRef.current = speechDestination;
-  }, [drivers, providersByEnv, targetShell, speechDestination]);
+  }, [
+    drivers,
+    driversRef,
+    providersByEnv,
+    providersRef,
+    speechDestination,
+    speechDestRef,
+    targetShell,
+    targetShellRef,
+  ]);
 
   const micRef = useRef<Pick<VoiceMicCapture, "start" | "stop" | "flushPushToTalk"> | null>(null);
-  const utteranceTargetKeyRef = useRef<string | null>(null);
-  const activeLiveStreamRef = useRef<LiveSpeechStreamHandle | null>(null);
   const lastStreamClosedRef = useRef<Promise<void>>(Promise.resolve());
-  const streamTokenRef = useRef(0);
-  const pendingUtterancesRef = useRef<
-    Array<{
-      readonly utterance: CapturedVoiceUtterance;
-      readonly targetKey: string;
-      readonly liveStream: LiveSpeechStreamHandle | null;
-    }>
-  >([]);
-  const activeDispatchRef = useRef<{
-    readonly threadKey: string;
-    readonly abort: AbortController;
-  } | null>(null);
-  const drainingRef = useRef(false);
   const activeCount = sessionOrder.length;
   const shouldCaptureMic =
     activeCount > 0 && !micMuted && micTargetKey !== null && props.paused !== true;
@@ -575,6 +943,10 @@ export function VoiceModeRuntime(
   // Muting the mic stops capture only and never aborts a finished utterance.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts pending voice uploads only when the user leaves that thread's call
   useEffect(() => {
+    const held = heldStitchRef.current;
+    if (held && !(held.targetKey in sessions)) {
+      queue.dropHeld();
+    }
     const kept: typeof pendingUtterancesRef.current = [];
     for (const entry of pendingUtterancesRef.current) {
       if (entry.targetKey in sessions) {
@@ -600,12 +972,34 @@ export function VoiceModeRuntime(
       active.abort.abort();
       activeDispatchRef.current = null;
     }
-  }, [sessions]);
+  }, [
+    activeDispatchRef,
+    activeLiveStreamRef,
+    heldStitchRef,
+    pendingUtterancesRef,
+    queue,
+    sessions,
+    streamTokenRef,
+    utteranceTargetKeyRef,
+  ]);
+
+  // A clip held for stitching belongs to the thread it was spoken to: moving the mic sends it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes the imperative stitch hold when the mic target moves to another thread
+  useEffect(() => {
+    const held = heldStitchRef.current;
+    if (held && held.targetKey !== micTargetKey) queue.flushHeld();
+  }, [heldStitchRef, micTargetKey, queue]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends a held clip when the user asks to send it now
+  useEffect(() => {
+    if (stitchFlushRequest > 0) queue.flushHeld();
+  }, [queue, stitchFlushRequest]);
 
   // Abort everything on full runtime unmount.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up pending voice dispatches on unmount
   useEffect(
     () => () => {
+      queue.dropHeld();
       streamTokenRef.current += 1;
       activeLiveStreamRef.current?.cancel();
       activeLiveStreamRef.current = null;
@@ -616,7 +1010,7 @@ export function VoiceModeRuntime(
       activeDispatchRef.current?.abort.abort();
       activeDispatchRef.current = null;
     },
-    [],
+    [activeDispatchRef, activeLiveStreamRef, pendingUtterancesRef, queue, streamTokenRef],
   );
 
   // Immediately stop narration when global speaker mute is turned on or all calls end.
@@ -625,7 +1019,7 @@ export function VoiceModeRuntime(
     if (speakerMuted || activeCount === 0) {
       driversRef.current.narrationQueue.stopAll();
     }
-  }, [speakerMuted, activeCount]);
+  }, [activeCount, driversRef, speakerMuted]);
 
   // Flush push-to-talk immediately on release.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes buffered PTT audio when user releases push-to-talk
@@ -642,137 +1036,14 @@ export function VoiceModeRuntime(
       micRef.current?.stop();
       micRef.current = null;
       utteranceTargetKeyRef.current = null;
+      // Muting never drops finished speech: a clip held for stitching is sent now.
+      queue.flushHeld();
       useVoiceModeStore.getState().setMicState({
         micPhase: activeDispatchRef.current ? "processing" : "idle",
         micLevel: 0,
       });
       return;
     }
-
-    const drainUtteranceQueue = async () => {
-      if (drainingRef.current) return;
-      drainingRef.current = true;
-      try {
-        while (pendingUtterancesRef.current.length > 0) {
-          const next = pendingUtterancesRef.current.shift()!;
-          const store = useVoiceModeStore.getState();
-          const targetSession = store.sessions[next.targetKey];
-          if (!targetSession) {
-            next.liveStream?.cancel();
-            continue;
-          }
-
-          const abort = new AbortController();
-          activeDispatchRef.current = { threadKey: targetSession.threadKey, abort };
-
-          const hasLivePreview = Boolean(
-            store.liveTranscript.trim() || store.liveTranscriptTentative.trim(),
-          );
-          store.setMicState({
-            micPhase: "processing",
-            micError: null,
-            ...(!hasLivePreview && !next.liveStream ? { liveTranscript: m(msg("Sending…")) } : {}),
-          });
-          store.patchSession(targetSession.threadKey, { phase: "sending", lastError: null });
-
-          try {
-            const shell =
-              driversRef.current.getShell(targetSession.threadRef) ?? targetShellRef.current;
-            const providers = driversRef.current.readProviders
-              ? driversRef.current.readProviders(targetSession.threadRef.environmentId)
-              : providersRef.current.get(targetSession.threadRef.environmentId);
-            const dest = speechDestRef.current;
-            const result = await driversRef.current.dispatchUtterance(next.utterance, {
-              threadRef: targetSession.threadRef,
-              modelSelection: shell?.modelSelection,
-              runtimeMode: shell?.runtimeMode,
-              threadRunning: threadRuntimeIsActive(shell?.runtime),
-              providers,
-              inputMode: store.settings.inputMode,
-              conciseVoiceHint: store.settings.conciseVoiceHint,
-              ...(dest.cloudProvider ? { cloudSpeechProvider: dest.cloudProvider } : {}),
-              ...(dest.cloudModel ? { cloudSpeechModel: dest.cloudModel } : {}),
-              ...(next.liveStream ? { liveStream: next.liveStream } : {}),
-              onStatus: (status) => {
-                if (abort.signal.aborted) return;
-                const current = useVoiceModeStore.getState();
-                if (
-                  status === "Transcribing…" &&
-                  (current.liveTranscript.trim() || current.liveTranscriptTentative.trim())
-                ) {
-                  return;
-                }
-                current.setMicState({ liveTranscript: status, liveTranscriptTentative: "" });
-              },
-              signal: abort.signal,
-            });
-
-            if (abort.signal.aborted) continue;
-            const latestStore = useVoiceModeStore.getState();
-            const capturingNow = utteranceTargetKeyRef.current !== null;
-            const capturingSameThread = utteranceTargetKeyRef.current === targetSession.threadKey;
-            const postMicPhase = latestStore.micMuted ? "idle" : "listening";
-            if (result) {
-              latestStore.patchSession(targetSession.threadKey, {
-                ...(capturingSameThread ? {} : { phase: "thinking" }),
-                inputRouteLabel: result.routeLabel,
-                lastError: null,
-              });
-              if (!capturingNow) {
-                latestStore.setMicState({
-                  micPhase: postMicPhase,
-                  liveTranscript: result.transcript ?? "",
-                  liveTranscriptTentative: "",
-                  micError: null,
-                });
-              }
-            } else {
-              if (!capturingSameThread) {
-                latestStore.patchSession(targetSession.threadKey, {
-                  phase:
-                    latestStore.micTargetKey === targetSession.threadKey ? "listening" : "watching",
-                });
-              }
-              if (!capturingNow) {
-                latestStore.setMicState({
-                  micPhase: postMicPhase,
-                  liveTranscript: "",
-                  liveTranscriptTentative: "",
-                });
-              }
-            }
-          } catch (error) {
-            if (abort.signal.aborted) continue;
-            const message =
-              error instanceof Error ? error.message : m(msg("Could not send voice message."));
-            const latestStore = useVoiceModeStore.getState();
-            const capturingNow = utteranceTargetKeyRef.current !== null;
-            latestStore.patchSession(targetSession.threadKey, {
-              ...(utteranceTargetKeyRef.current === targetSession.threadKey
-                ? {}
-                : { phase: "error" }),
-              lastError: message,
-            });
-            latestStore.setMicState({
-              micError: message,
-              ...(capturingNow
-                ? {}
-                : {
-                    micPhase: latestStore.micMuted ? "idle" : "listening",
-                    liveTranscript: "",
-                    liveTranscriptTentative: "",
-                  }),
-            });
-          } finally {
-            if (activeDispatchRef.current?.abort === abort) {
-              activeDispatchRef.current = null;
-            }
-          }
-        }
-      } finally {
-        drainingRef.current = false;
-      }
-    };
 
     const micTone = createVoiceToneTracker((tone) =>
       useVoiceModeStore.getState().setMicState({ micTone: tone }),
@@ -795,6 +1066,14 @@ export function VoiceModeRuntime(
         if (bargeIn && store.settings.bargeInEnabled) {
           driversRef.current.narrationQueue.stopAll();
         }
+        // Talking again after a pause continues the held clip: same live stream, same words.
+        if (targetKey && queue.resumeHeld(targetKey, initialChunks)) {
+          store.setMicState({ micPhase: "speech-detected", micError: null });
+          store.patchSession(targetKey, { phase: "capturing" });
+          return;
+        }
+        // A clip still held for another thread goes to that thread now.
+        queue.flushHeld();
         // Defensively cancel any un-flushed previous stream before opening the next one.
         activeLiveStreamRef.current?.cancel();
         activeLiveStreamRef.current = null;
@@ -802,22 +1081,12 @@ export function VoiceModeRuntime(
         const streamToken = ++streamTokenRef.current;
         const targetSession = targetKey ? store.sessions[targetKey] : undefined;
         if (targetSession) {
-          const shell =
-            driversRef.current.getShell(targetSession.threadRef) ?? targetShellRef.current;
-          const providers = driversRef.current.readProviders
-            ? driversRef.current.readProviders(targetSession.threadRef.environmentId)
-            : providersRef.current.get(targetSession.threadRef.environmentId);
-          const cap = resolveThreadAudioCapability({
-            modelSelection: shell?.modelSelection,
-            providers,
-          });
-          const useDirectAudio =
-            cap.supported &&
-            (store.settings.inputMode === "direct-audio" || store.settings.inputMode === "auto");
           const hasCloudOverride = Boolean(speechDestRef.current.cloudProvider);
           const prepared = driversRef.current.readConnection(targetSession.threadRef.environmentId);
 
-          if (!useDirectAudio && !hasCloudOverride && prepared) {
+          // Direct-audio threads stream too: the words caption the orb and become the clip's
+          // transcript in the timeline, while the clip itself is sent without waiting for them.
+          if (!hasCloudOverride && prepared) {
             const liveStream = driversRef.current.createLiveSpeechStream({
               prepared,
               waitForPrevious: lastStreamClosedRef.current,
@@ -851,6 +1120,19 @@ export function VoiceModeRuntime(
         activeLiveStreamRef.current?.feed(chunk);
       },
       onSpeechCancel: () => {
+        // A blip on top of a held clip never loses the words already held.
+        if (queue.abandonResume()) {
+          utteranceTargetKeyRef.current = null;
+          const store = useVoiceModeStore.getState();
+          store.setMicState({
+            micPhase: activeDispatchRef.current
+              ? "processing"
+              : store.micMuted
+                ? "idle"
+                : "listening",
+          });
+          return;
+        }
         streamTokenRef.current += 1;
         activeLiveStreamRef.current?.cancel();
         activeLiveStreamRef.current = null;
@@ -879,6 +1161,7 @@ export function VoiceModeRuntime(
         const liveStream = activeLiveStreamRef.current;
         activeLiveStreamRef.current = null;
         if (!targetKey || !(targetKey in store.sessions)) {
+          resumingHeldRef.current = false;
           liveStream?.cancel();
           store.setMicState({
             micPhase: activeDispatchRef.current
@@ -891,8 +1174,15 @@ export function VoiceModeRuntime(
           });
           return;
         }
-        pendingUtterancesRef.current.push({ utterance, targetKey, liveStream });
-        void drainUtteranceQueue();
+        if (queue.completeResume(utterance, targetKey)) return;
+        queue.flushHeld();
+        const { settings } = store;
+        const graceMs = driversRef.current.stitchGraceMs ?? STITCH_GRACE_MS;
+        if (settings.captureMode === "hands-free" && settings.stitchPauses && graceMs > 0) {
+          queue.hold({ utterance, targetKey, liveStream });
+        } else {
+          queue.enqueue({ utterance, targetKey, liveStream });
+        }
       },
       onError: (message) => {
         useVoiceModeStore.getState().setMicState({
@@ -919,7 +1209,17 @@ export function VoiceModeRuntime(
       capture.stop();
       if (micRef.current === capture) micRef.current = null;
     };
-  }, [shouldCaptureMic]);
+  }, [
+    activeDispatchRef,
+    activeLiveStreamRef,
+    driversRef,
+    queue,
+    resumingHeldRef,
+    shouldCaptureMic,
+    speechDestRef,
+    streamTokenRef,
+    utteranceTargetKeyRef,
+  ]);
 
   // Global Voice Mode keyboard shortcuts while at least one call is active.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers window keydown listener while voice calls are active
@@ -944,7 +1244,7 @@ export function VoiceModeRuntime(
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeCount]);
+  }, [activeCount, driversRef]);
 
   if (activeCount === 0) return null;
 

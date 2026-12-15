@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import { VoiceActivityDetector } from "./voiceMicCapture";
+import {
+  canStitchUtterances,
+  MAX_UTTERANCE_SAMPLES,
+  stitchVoiceUtterances,
+  VoiceActivityDetector,
+} from "./voiceMicCapture";
 
 function toneChunk(amplitude: number, samples = 1_600): Float32Array {
   const arr = new Float32Array(samples);
@@ -139,5 +144,67 @@ describe("VoiceActivityDetector", () => {
     });
     expect(canceled.utterance).toBeNull();
     expect(canceled.speechCanceled).toBe(true);
+  });
+});
+
+function push(vad: VoiceActivityDetector, chunk: Float32Array, silenceLimitMs: number) {
+  return vad.pushChunk({
+    chunk,
+    sensitivity: "normal",
+    silenceLimitMs,
+    agentSpeaking: false,
+    bargeInEnabled: true,
+  });
+}
+
+function clip(samples: number, value: number) {
+  const pcm16k = new Float32Array(new ArrayBuffer(samples * 4)).fill(value);
+  return { pcm16k, sampleRate: 16_000, durationMs: Math.round(samples / 16) };
+}
+
+describe("dead air and stitching", () => {
+  it("trims the dead air a pause leaves, keeping about 250 ms after the last word", () => {
+    const vad = new VoiceActivityDetector();
+    const speech = toneChunk(0.12);
+    const quiet = toneChunk(0.001);
+    for (let i = 0; i < 10; i++) push(vad, speech, 1_500);
+    let utterance = null;
+    for (let i = 0; i < 15 && !utterance; i++) utterance = push(vad, quiet, 1_500).utterance;
+    // 1 s of speech + 300 ms of quiet, not the full 1.5 s of hang-time.
+    expect(utterance?.durationMs).toBe(1_300);
+    expect(utterance?.pcm16k.length).toBe(13 * 1_600);
+  });
+
+  it("never trims a clip below the shortest one Voice Mode sends", () => {
+    const vad = new VoiceActivityDetector();
+    expect(push(vad, toneChunk(0.12, 320), 500).speechStarted).toBe(true);
+    const quiet = toneChunk(0.001, 4_000);
+    push(vad, quiet, 500);
+    const { utterance } = push(vad, quiet, 500);
+    expect(utterance?.pcm16k.length).toBe(320 + 8_000);
+  });
+
+  it("keeps everything when a clip is cut at 90 s mid-speech", () => {
+    const vad = new VoiceActivityDetector();
+    const speech = toneChunk(0.12);
+    const quiet = toneChunk(0.001);
+    for (let i = 0; i < 894; i++) push(vad, speech, 1_500);
+    let utterance = null;
+    for (let i = 0; i < 6; i++) utterance = push(vad, quiet, 1_500).utterance ?? utterance;
+    expect(utterance?.pcm16k.length).toBe(MAX_UTTERANCE_SAMPLES);
+  });
+
+  it("joins two clips with a 180 ms breath and stops at 90 s", () => {
+    const joined = stitchVoiceUtterances(clip(1_600, 0.5), clip(800, -0.5));
+    expect(joined.pcm16k.length).toBe(1_600 + 2_880 + 800);
+    expect(joined.durationMs).toBe(330);
+    expect(joined.sampleRate).toBe(16_000);
+    expect(joined.pcm16k[1_599]).toBe(0.5);
+    expect(joined.pcm16k.slice(1_600, 4_480).every((sample) => sample === 0)).toBe(true);
+    expect(joined.pcm16k[4_480]).toBe(-0.5);
+
+    const long = clip(MAX_UTTERANCE_SAMPLES - 2_880 - 100, 0.1);
+    expect(canStitchUtterances(long, clip(100, 0.1))).toBe(true);
+    expect(canStitchUtterances(long, clip(101, 0.1))).toBe(false);
   });
 });
