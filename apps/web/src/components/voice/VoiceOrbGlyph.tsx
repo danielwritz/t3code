@@ -64,6 +64,8 @@ export function VoiceOrbGlyph(props: {
   readonly badge?: VoiceOrbBadge;
   /** Ring, in the orb's own shape, that marks the orb that has the mic. */
   readonly highlighted?: boolean;
+  /** The call does not hear the user: the orb turns grey whatever its colour. */
+  readonly micOff?: boolean;
   readonly className?: string;
 }) {
   const {
@@ -74,6 +76,7 @@ export function VoiceOrbGlyph(props: {
     tone = ORB_NEUTRAL_TONE,
     badge = null,
     highlighted = false,
+    micOff = false,
     className,
   } = props;
   const id = useId().replace(/[^\w-]/g, "");
@@ -193,6 +196,7 @@ export function VoiceOrbGlyph(props: {
       data-orb-state={state}
       data-orb-mouth={orbMouthKind(state)}
       data-orb-badge={badge ?? undefined}
+      data-orb-mic-off={micOff ? "true" : undefined}
       className={cn(
         "relative inline-flex h-14 w-18 shrink-0 items-center justify-center max-sm:h-12 max-sm:w-15.5",
         className,

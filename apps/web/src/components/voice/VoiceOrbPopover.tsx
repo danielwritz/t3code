@@ -1,9 +1,8 @@
-// Fork-only: the frosted card that rises from a Voice Orb on hover (or stays when pinned),
-// plus the Thread Voice card it shows for a thread's orb.
+// Fork-only: the frosted card that rises from a Voice Orb. Hover shows a small card (name, Mute, Hang up);
+// the … button pins the full Thread Voice card with speaker, settings and Hang up all.
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
-  CrosshairIcon,
   MicIcon,
   MicOffIcon,
   PhoneOffIcon,
@@ -26,8 +25,9 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
 import { VoiceSettingsPopover } from "./VoiceSettingsPopover";
 
-/** Width every orb card shares; also used to keep the card on screen. */
+/** Card widths; also used to keep the card on screen. */
 export const ORB_CARD_WIDTH = "min(23rem, calc(100vw - 1rem))";
+export const ORB_MINI_CARD_WIDTH = "min(15rem, calc(100vw - 1rem))";
 
 export function VoiceOrbPopover(props: {
   readonly orbKey: string;
@@ -35,10 +35,11 @@ export function VoiceOrbPopover(props: {
   readonly placement: "above" | "below";
   readonly left: string;
   readonly maxHeightPx: number | null;
+  readonly mini: boolean;
   readonly onPointerEnter: () => void;
   readonly onPointerLeave: () => void;
-  /** Any press inside a hovered card pins it, so typing or a nested menu never drops it. */
-  readonly onPress: () => void;
+  /** Any press inside a hovered full card pins it, so typing or a nested menu never drops it. */
+  readonly onPress?: (() => void) | undefined;
   readonly children: ReactNode;
 }) {
   return (
@@ -47,6 +48,7 @@ export function VoiceOrbPopover(props: {
       aria-label={props.label}
       data-voice-orb-popover={props.orbKey}
       data-placement={props.placement}
+      data-voice-card-size={props.mini ? "mini" : "full"}
       onPointerEnter={(event) => {
         if (event.pointerType === "mouse") props.onPointerEnter();
       }}
@@ -56,14 +58,15 @@ export function VoiceOrbPopover(props: {
       onPointerDownCapture={(event) => {
         if (event.target instanceof Element && event.target.closest("[data-orb-card-action]"))
           return;
-        props.onPress();
+        props.onPress?.();
       }}
       style={{
         left: props.left,
+        width: props.mini ? ORB_MINI_CARD_WIDTH : ORB_CARD_WIDTH,
         ...(props.maxHeightPx === null ? {} : { maxHeight: `${props.maxHeightPx}px` }),
       }}
       className={cn(
-        "absolute z-10 flex max-h-[min(36rem,calc(100dvh-16rem))] w-[min(23rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-2xl bg-popover/95 text-popover-foreground shadow-xl ring-1 ring-border backdrop-blur-md",
+        "absolute z-10 flex max-h-[min(36rem,calc(100dvh-16rem))] flex-col overflow-hidden rounded-2xl bg-popover/95 text-popover-foreground shadow-xl ring-1 ring-border backdrop-blur-md",
         props.placement === "above" ? "bottom-full mb-2" : "top-full mt-10",
       )}
     >
@@ -124,14 +127,11 @@ export function ThreadVoiceCard(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
-  const navigate = useNavigate();
   const session = useVoiceModeStore((s) => s.sessions[props.threadKey]);
   const sessionCount = useVoiceModeStore((s) => s.sessionOrder.length);
   const isMicTarget = useVoiceModeStore((s) => s.micTargetKey === props.threadKey);
-  const micMuted = useVoiceModeStore((s) => s.micMuted);
   const speakerMuted = useVoiceModeStore((s) => s.speakerMuted);
   const pttActive = useVoiceModeStore((s) => s.pttActive);
-  const captureMode = useVoiceModeStore((s) => s.settings.captureMode);
   const micPhase = useVoiceModeStore((s) => s.micPhase);
   const micError = useVoiceModeStore((s) => s.micError);
   const liveTranscript = useVoiceModeStore((s) => s.liveTranscript);
@@ -141,11 +141,7 @@ export function ThreadVoiceCard(props: {
   const speakingCaption = useVoiceModeStore((s) => s.speakingCaption);
   const effectiveTtsLabel = useVoiceModeStore((s) => s.effectiveTtsLabel);
   const statusLabel = useThreadVoiceStatusLabel(props.threadKey);
-  const toggleThreadMic = useVoiceModeStore((s) => s.toggleThreadMic);
   const toggleSpeakerMuted = useVoiceModeStore((s) => s.toggleSpeakerMuted);
-  const setPttActive = useVoiceModeStore((s) => s.setPttActive);
-  const setMicTarget = useVoiceModeStore((s) => s.setMicTarget);
-  const leaveThread = useVoiceModeStore((s) => s.leaveThread);
   const leaveAll = useVoiceModeStore((s) => s.leaveAll);
   if (!session) return null;
 
@@ -153,27 +149,11 @@ export function ThreadVoiceCard(props: {
   const liveWords = isMicTarget && Boolean(liveTranscript.trim() || liveTranscriptTentative.trim());
   const capturing = isMicTarget && (micPhase === "speech-detected" || pttActive);
   const errorText = (isMicTarget ? micError : null) || session.lastError;
-  // This call's own mic: only the mic target hears the user.
-  const micOff = !isMicTarget || micMuted;
 
   return (
     <>
       <OrbCardHeader
-        title={
-          <button
-            type="button"
-            data-voice-card-title
-            onClick={() =>
-              void navigate({
-                to: "/$environmentId/$threadId",
-                params: buildThreadRouteParams(session.threadRef),
-              })
-            }
-            className="min-w-0 cursor-pointer truncate text-left text-sm font-semibold hover:underline focus-visible:underline focus-visible:outline-hidden"
-          >
-            {session.title}
-          </button>
-        }
+        title={<CallTitleButton threadKey={props.threadKey} />}
         pinned={props.pinned}
         onTogglePin={props.onTogglePin}
         closeLabel={gt`Close voice card`}
@@ -235,27 +215,7 @@ export function ThreadVoiceCard(props: {
       </div>
 
       <div className="flex flex-wrap items-center gap-1 border-t border-border px-3 py-2">
-        <SharedTooltipTrigger
-          render={
-            <Button
-              type="button"
-              size="xs-pill"
-              variant={micOff ? "destructive" : "secondary"}
-              data-voice-mic-mute
-              aria-pressed={micOff}
-              aria-label={micOff ? gt`Unmute microphone (Alt+M)` : gt`Mute microphone (Alt+M)`}
-              onClick={() => toggleThreadMic(props.threadKey)}
-            />
-          }
-          label={micOff ? gt`Unmute mic (Alt+M)` : gt`Mute mic (Alt+M)`}
-        >
-          {micOff ? (
-            <MicOffIcon aria-hidden className="size-3.5" />
-          ) : (
-            <MicIcon aria-hidden className="size-3.5" />
-          )}
-          <span>{micOff ? gt`Mic off` : gt`Mic`}</span>
-        </SharedTooltipTrigger>
+        <MicToggleButton threadKey={props.threadKey} size="xs-pill" />
 
         <SharedTooltipTrigger
           render={
@@ -282,36 +242,7 @@ export function ThreadVoiceCard(props: {
           )}
         </SharedTooltipTrigger>
 
-        {sessionCount > 1 && !isMicTarget ? (
-          <Button
-            type="button"
-            size="xs-pill"
-            variant="outline"
-            data-voice-focus-mic
-            onClick={() => setMicTarget(props.threadKey)}
-          >
-            <CrosshairIcon aria-hidden className="size-3.5" />
-            {gt`Focus mic`}
-          </Button>
-        ) : null}
-
-        {captureMode === "push-to-talk" && !micMuted && isMicTarget ? (
-          <Button
-            type="button"
-            size="xs-pill"
-            variant={pttActive ? "default" : "outline"}
-            data-voice-ptt
-            onPointerDown={() => setPttActive(true)}
-            onPointerUp={() => setPttActive(false)}
-            onPointerLeave={() => {
-              if (pttActive) setPttActive(false);
-            }}
-            onPointerCancel={() => setPttActive(false)}
-            className="select-none"
-          >
-            {pttActive ? gt`Release to send` : gt`Hold to talk`}
-          </Button>
-        ) : null}
+        <PushToTalkButton threadKey={props.threadKey} size="xs-pill" />
 
         {speakingHere ? (
           <SharedTooltipTrigger
@@ -344,34 +275,169 @@ export function ThreadVoiceCard(props: {
             directAudioSupported={session.directAudioSupported}
             directAudioLabel={session.inputRouteLabel}
           />
-          <Button
-            type="button"
+          <HangUpButton
+            threadKey={props.threadKey}
+            title={session.title}
             size="xs-pill"
             variant="ghost-destructive"
-            data-voice-leave
-            aria-label={gt`Leave voice on ${{ title: session.title }}`}
-            onClick={() => leaveThread(props.threadKey)}
-          >
-            <PhoneOffIcon aria-hidden className="size-3.5" />
-            {gt`Leave`}
-          </Button>
+          />
           {sessionCount > 1 ? (
             <Button
               type="button"
               size="xs-pill"
               variant="ghost-destructive"
               data-voice-leave-all
-              aria-label={gt`End voice mode`}
+              aria-label={gt`Hang up all calls`}
               onClick={() => {
                 voiceNarrationQueue.stopAll();
                 leaveAll();
               }}
             >
-              {gt`Leave all`}
+              {gt`Hang up all`}
             </Button>
           ) : null}
         </span>
       </div>
     </>
+  );
+}
+
+/** The small card a hovered orb raises: the call's name, Mute or Unmute, and Hang up. */
+export function ThreadVoiceMiniCard(props: { readonly threadKey: string }) {
+  const session = useVoiceModeStore((s) => s.sessions[props.threadKey]);
+  const isMicTarget = useVoiceModeStore((s) => s.micTargetKey === props.threadKey);
+  const micError = useVoiceModeStore((s) => s.micError);
+  if (!session) return null;
+  const errorText = (isMicTarget ? micError : null) || session.lastError;
+  return (
+    <div className="flex flex-col gap-2 p-3">
+      <CallTitleButton threadKey={props.threadKey} />
+      {errorText ? (
+        <p data-voice-caption className="line-clamp-3 text-xs leading-snug text-destructive">
+          {errorText}
+        </p>
+      ) : null}
+      <div className="grid grid-cols-2 gap-2">
+        <MicToggleButton threadKey={props.threadKey} size="sm" />
+        <HangUpButton
+          threadKey={props.threadKey}
+          title={session.title}
+          size="sm"
+          variant="destructive-outline"
+        />
+      </div>
+      <PushToTalkButton threadKey={props.threadKey} size="sm" />
+    </div>
+  );
+}
+
+function CallTitleButton(props: { readonly threadKey: string }) {
+  const navigate = useNavigate();
+  const session = useVoiceModeStore((s) => s.sessions[props.threadKey]);
+  if (!session) return null;
+  return (
+    <button
+      type="button"
+      data-voice-card-title
+      onClick={() =>
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(session.threadRef),
+        })
+      }
+      className="min-w-0 cursor-pointer truncate text-left text-sm font-semibold hover:underline focus-visible:underline focus-visible:outline-hidden"
+    >
+      {session.title}
+    </button>
+  );
+}
+
+/** This call's own mic. Unmuting a call that does not hold the mic moves the mic to it. */
+function MicToggleButton(props: { readonly threadKey: string; readonly size: "sm" | "xs-pill" }) {
+  const gt = useGT();
+  const isMicTarget = useVoiceModeStore((s) => s.micTargetKey === props.threadKey);
+  const micMuted = useVoiceModeStore((s) => s.micMuted);
+  const toggleThreadMic = useVoiceModeStore((s) => s.toggleThreadMic);
+  const micOff = !isMicTarget || micMuted;
+  // Alt+M acts on the call that holds the mic, so only that call shows it.
+  const label = isMicTarget
+    ? micOff
+      ? gt`Unmute microphone (Alt+M)`
+      : gt`Mute microphone (Alt+M)`
+    : gt`Unmute microphone`;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          size={props.size}
+          variant="secondary"
+          data-voice-mic-mute
+          aria-pressed={micOff}
+          aria-label={label}
+          onClick={() => toggleThreadMic(props.threadKey)}
+        />
+      }
+      label={
+        isMicTarget ? (micOff ? gt`Unmute mic (Alt+M)` : gt`Mute mic (Alt+M)`) : gt`Unmute mic`
+      }
+    >
+      {micOff ? (
+        <MicOffIcon aria-hidden className="size-3.5 text-destructive" />
+      ) : (
+        <MicIcon aria-hidden className="size-3.5" />
+      )}
+      <span>{micOff ? gt`Unmute` : gt`Mute`}</span>
+    </SharedTooltipTrigger>
+  );
+}
+
+function HangUpButton(props: {
+  readonly threadKey: string;
+  readonly title: string;
+  readonly size: "sm" | "xs-pill";
+  readonly variant: "destructive-outline" | "ghost-destructive";
+}) {
+  const gt = useGT();
+  const leaveThread = useVoiceModeStore((s) => s.leaveThread);
+  return (
+    <Button
+      type="button"
+      size={props.size}
+      variant={props.variant}
+      data-voice-leave
+      aria-label={gt`Hang up ${{ title: props.title }}`}
+      onClick={() => leaveThread(props.threadKey)}
+    >
+      <PhoneOffIcon aria-hidden className="size-3.5" />
+      {gt`Hang up`}
+    </Button>
+  );
+}
+
+function PushToTalkButton(props: { readonly threadKey: string; readonly size: "sm" | "xs-pill" }) {
+  const gt = useGT();
+  const isMicTarget = useVoiceModeStore((s) => s.micTargetKey === props.threadKey);
+  const micMuted = useVoiceModeStore((s) => s.micMuted);
+  const pttActive = useVoiceModeStore((s) => s.pttActive);
+  const captureMode = useVoiceModeStore((s) => s.settings.captureMode);
+  const setPttActive = useVoiceModeStore((s) => s.setPttActive);
+  if (captureMode !== "push-to-talk" || micMuted || !isMicTarget) return null;
+  return (
+    <Button
+      type="button"
+      size={props.size}
+      variant={pttActive ? "default" : "outline"}
+      data-voice-ptt
+      onPointerDown={() => setPttActive(true)}
+      onPointerUp={() => setPttActive(false)}
+      onPointerLeave={() => {
+        if (pttActive) setPttActive(false);
+      }}
+      onPointerCancel={() => setPttActive(false)}
+      className="select-none"
+    >
+      {pttActive ? gt`Release to send` : gt`Hold to talk`}
+    </Button>
   );
 }

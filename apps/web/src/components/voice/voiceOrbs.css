@@ -54,6 +54,13 @@
   --voice-orb-text-light: #bf235d;
 }
 
+/* A call that does not hear the user turns grey in every colour and state; its red mic-off mark stays. */
+[data-voice-orb][data-orb-mic-off] {
+  --voice-orb-soft: color-mix(in srgb, var(--muted-foreground) 38%, var(--background));
+  --voice-orb-deep: color-mix(in srgb, var(--muted-foreground) 70%, var(--background));
+  --voice-orb-ink: var(--foreground);
+}
+
 /* Mini shape and colour swatches in the orb pickers. */
 [data-orb-swatch="fill"] {
   fill: var(--voice-orb-soft);

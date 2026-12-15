@@ -337,7 +337,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
     expect(settings().spokenAcknowledgments).toBe(false);
   });
 
-  it("shows each Thread Voice session as its own coloured orb with a hover card that pins from its header", async () => {
+  it("shows each Thread Voice session as its own coloured orb; the … button opens full cards that pin", async () => {
     using _voiceStore = useCleanVoiceStore();
     useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
     useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
@@ -373,20 +373,23 @@ describe("Voice Mode UI indicators & mute controls", () => {
     expect(orbState(keyB)).toBe("muted");
     expect(orbState(keyA)).toBe("muted");
 
-    // Hover raises the card; leaving drops it after a short grace.
+    // Hover raises the small card; leaving drops it after a short grace.
     const orbA = page.getByRole("button", { name: /^Hub voice:/ });
     const orbB = page.getByRole("button", { name: /^Library voice:/ });
     const card = page.getByRole("region", { name: "Voice card" });
     await orbA.hover();
     await expect.element(card).toMatchTextContent(/Hub/);
-    await expect.element(card).toMatchTextContent(/Watching/);
+    await expect.element(card).toHaveAttribute("data-voice-card-size", "mini");
     await commands.resetPointer();
     await expect.element(card).not.toBeInTheDocument();
 
-    // Hovering Hub and pinning from the card header keeps Hub's card open; hovering Library
-    // previews it for a moment, then Hub's card returns.
+    // The … button opens the full card. With it open, hovering Hub shows Hub's full card, and
+    // pinning it keeps it; hovering Library previews it for a moment, then Hub's card returns.
+    await page.getByRole("button", { name: "Open voice controls" }).click();
+    await expect.element(card).toHaveAttribute("data-voice-card-size", "full");
     await orbA.hover();
     await expect.element(card).toMatchTextContent(/Hub/);
+    await expect.element(card).toMatchTextContent(/Watching/);
     await card.getByRole("button", { name: "Pin card open" }).click();
     await expect.element(orbA).toHaveAttribute("data-orb-pinned", "true");
     await orbB.hover();
@@ -418,9 +421,13 @@ describe("Voice Mode UI indicators & mute controls", () => {
     await userEvent.keyboard("{Escape}");
     await expect.element(orbShape).not.toBeInTheDocument();
 
-    // Focus mic moves the mic to Hub; speaker mute and push-to-talk live in the card.
-    await card.getByRole("button", { name: "Focus mic" }).click();
+    // Unmuting Hub gives it the mic (no separate Focus mic); speaker mute and push-to-talk live in the card.
+    expect(card.getByRole("button", { name: "Focus mic" }).query()).toBeNull();
+    await card.getByRole("button", { name: "Unmute microphone", exact: true }).click();
     expect(useVoiceModeStore.getState().micTargetKey).toBe(keyA);
+    await expect
+      .element(card.getByRole("button", { name: "Mute microphone (Alt+M)" }))
+      .toBeInTheDocument();
     await card.getByRole("button", { name: /Mute voice audio/i }).click();
     expect(useVoiceModeStore.getState().speakerMuted).toBe(true);
     await card.getByRole("button", { name: /Unmute voice audio/i }).click();
@@ -477,8 +484,8 @@ describe("Voice Mode UI indicators & mute controls", () => {
     ).toContain("0.18");
     expect(document.querySelector("[data-voice-whisper]")).toBeNull();
 
-    // Leave all ends voice mode and the cluster goes away.
-    await card.getByRole("button", { name: "End voice mode" }).click();
+    // Hang up all ends voice mode and the cluster goes away.
+    await card.getByRole("button", { name: "Hang up all calls" }).click();
     expect(useVoiceModeStore.getState().sessionOrder).toEqual([]);
     expect(document.querySelector("[data-voice-orbs]")).toBeNull();
   });
@@ -589,6 +596,61 @@ describe("Voice Mode UI indicators & mute controls", () => {
     return button.getAttribute("aria-pressed") === "true";
   };
 
+  /** True when the orb's fill is grey: no channel stands out, whatever the orb's colour. */
+  const orbGrey = (key: string) => {
+    const disc = document.querySelector(`[data-voice-orb-button="${key}"] [data-orb-part="disc"]`)!;
+    const channels = (getComputedStyle(disc).fill.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+    const scale = Math.max(...channels) > 1 ? 255 : 1;
+    return (Math.max(...channels) - Math.min(...channels)) / scale < 0.06;
+  };
+
+  it("hovering an orb shows a small card: the call's name, Mute or Unmute, and Hang up", async () => {
+    await page.viewport(1280, 800);
+    using _voiceStore = useCleanVoiceStore();
+    const garden = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Garden" });
+    const library = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
+    // Mute before render so headless browser does not prompt for a real mic.
+    useVoiceModeStore.getState().setMicMuted(true);
+    await using _screen = await render(<GlobalVoiceDock />);
+
+    const card = page.getByRole("region", { name: "Voice card" });
+    const cardButtons = () =>
+      [...card.element().querySelectorAll("button")].map(
+        (button) => button.getAttribute("aria-label") ?? button.textContent,
+      );
+    await page.getByRole("button", { name: /^Garden voice:/ }).hover();
+    await expect.element(card).toHaveAttribute("data-voice-card-size", "mini");
+    // Garden does not hold the mic, so its button carries no Alt+M hint.
+    expect(cardButtons()).toEqual(["Garden", "Unmute microphone", "Hang up Garden"]);
+
+    // Pressing inside the small card acts, and it stays small.
+    await card.getByRole("button", { name: "Unmute microphone" }).click();
+    await expect.element(card).toHaveAttribute("data-voice-card-size", "mini");
+    expect(cardButtons()).toEqual(["Garden", "Mute microphone (Alt+M)", "Hang up Garden"]);
+    expect(useVoiceModeStore.getState().micTargetKey).toBe(garden);
+    expect(orbMuted(library)).toBe(true);
+
+    // The … button still reaches everything else.
+    await commands.resetPointer();
+    await page.getByRole("button", { name: "Open voice controls" }).click();
+    await expect.element(card).toHaveAttribute("data-voice-card-size", "full");
+    await expect
+      .element(card.getByRole("button", { name: /Mute voice audio/ }))
+      .toBeInTheDocument();
+    await expect.element(card.getByRole("button", { name: "Voice mode settings" })).toBeVisible();
+    await expect.element(card.getByRole("button", { name: "Hang up Garden" })).toBeVisible();
+    await expect.element(card.getByRole("button", { name: "Hang up all calls" })).toBeVisible();
+    await page.getByRole("button", { name: "Hide voice controls" }).click();
+
+    // Hang up in Library's small card ends Library only.
+    await page.getByRole("button", { name: /^Library voice:/ }).hover();
+    await expect.element(card).toMatchTextContent(/Library/);
+    await card.getByRole("button", { name: "Hang up Library" }).click();
+    await expect.element(card).not.toBeInTheDocument();
+    expect(useVoiceModeStore.getState().sessionOrder).toEqual([garden]);
+    expect(orbMuted(garden)).toBe(false);
+  });
+
   const secondCallCases = startOrders.flatMap((order) => [
     { ...order, firstMuted: false, firstState: "live" },
     { ...order, firstMuted: true, firstState: "muted" },
@@ -687,16 +749,20 @@ describe("Voice Mode UI indicators & mute controls", () => {
       expect(orbMuted(first)).toBe(true);
       expect(orbMuted(second)).toBe(true);
 
-      // Click the older call: it alone hears.
+      await vi.waitFor(() => expect([orbGrey(first), orbGrey(second)]).toEqual([true, true]));
+
+      // Click the older call: it alone hears, and only it gets its colour back.
       await firstOrb.click();
       await expect.element(firstOrb).toHaveAttribute("aria-pressed", "false");
       await expect.element(secondOrb).toHaveAttribute("aria-pressed", "true");
       expect(useVoiceModeStore.getState().micTargetKey).toBe(first);
+      await vi.waitFor(() => expect([orbGrey(first), orbGrey(second)]).toEqual([false, true]));
 
-      // Click it again: it mutes; the newest call stays muted.
+      // Click it again: it mutes and turns grey; the newest call stays muted.
       await firstOrb.click();
       await expect.element(firstOrb).toHaveAttribute("aria-pressed", "true");
       await expect.element(secondOrb).toHaveAttribute("aria-pressed", "true");
+      await vi.waitFor(() => expect([orbGrey(first), orbGrey(second)]).toEqual([true, true]));
 
       // Click the newest call: it alone hears.
       await secondOrb.click();
