@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { minuteTick, toServerClock } from "@t3tools/client-runtime/clock";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-requests";
 import {
   AuthOrchestrationOperateScope,
+  type EnvironmentId,
   type RuntimeRequestId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -68,6 +70,15 @@ import {
 
 const EMPTY_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
 
+// The shared minute tick, so the tray and Needs you age a helper's question by the same "now".
+const nowMinuteAtom = Atom.make((get) => {
+  get.addFinalizer(minuteTick.subscribe(() => get.setSelf(minuteTick.getSnapshot())));
+  return minuteTick.getSnapshot();
+});
+
+const serverNowAt = (minute: string) => (environmentId: EnvironmentId) =>
+  toServerClock(environmentId, Date.parse(`${minute}Z`));
+
 // One atom per Everything thread, like childThreadApprovalsAtom: it reads only waiting threads'
 // details, and drops a thread's detail subscription when that thread stops waiting.
 // The quiet shell list still updates when `source.pendingRuntimeRequest` changes.
@@ -78,6 +89,7 @@ const requestCardsAtom = Atom.family((key: string) =>
       get(environmentThreadShells.quietThreadShellsAtom),
       everything,
       get(environmentThreadShells.childThreadInputsAtom(everything)),
+      serverNowAt(get(nowMinuteAtom)),
     );
     return everythingRequestCards(
       threads,
@@ -101,6 +113,7 @@ const needsCardsAtom = Atom.family((key: string) =>
       get(environmentThreadShells.quietThreadShellsAtom),
       readEverything(key),
       [],
+      serverNowAt(get(nowMinuteAtom)),
     );
     return everythingRequestCards(
       threads,
