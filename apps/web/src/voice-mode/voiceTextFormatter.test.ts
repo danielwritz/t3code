@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   capWhisperText,
   formatMarkdownForSpeech,
+  SPOKEN_WORD_BUDGET,
   StreamingSentenceExtractor,
   takeCompleteSpokenSentences,
   trimUnfinishedMarkdownTail,
@@ -202,5 +203,105 @@ describe("StreamingSentenceExtractor", () => {
     const unbroken = capWhisperText("word ".repeat(60));
     expect(unbroken.length).toBeLessThanOrEqual(141);
     expect(unbroken.endsWith("word.")).toBe(true);
+  });
+});
+
+const GARDEN_REPORT = [
+  "The school garden is ready for the spring fair.",
+  "",
+  "| Crop | Last year | This year |",
+  "|---|---|---|",
+  "| **Peas** | 48 baskets | 65 baskets |",
+  "| **Carrots** | 42 baskets | 57 baskets |",
+  "",
+  "Garden news:",
+  "",
+  "- **Seedlings** are ready to move into the beds by the fence.",
+  "- The volunteer team put new signs near the path so visitors can find each crop.",
+  "- **Watering** will start early each morning before the gates open and the first visitors arrive.",
+  "",
+  "Next week the volunteers will paint the **garden gate** and put the spare tools back in the shed. The school will print a trail map. Then the garden club will check the west path.",
+  "",
+  "**The fair opens on Saturday at noon.**",
+].join("\n");
+
+function streamInSteps(extractor: StreamingSentenceExtractor, full: string, step = 7): string[] {
+  const spoken: string[] = [];
+  for (let end = step; end < full.length; end += step) {
+    spoken.push(...extractor.push(full.slice(0, end)));
+  }
+  spoken.push(...extractor.push(full));
+  spoken.push(...extractor.flush(full));
+  return spoken;
+}
+
+describe("spoken version of a long reply", () => {
+  it("skips table cells and the middle of a long report and ends on the answer", () => {
+    const spoken = streamInSteps(
+      new StreamingSentenceExtractor({ skipCodeBlocks: true }),
+      GARDEN_REPORT,
+    );
+    expect(spoken).toEqual([
+      "The school garden is ready for the spring fair.",
+      "Garden news: Seedlings are ready to move into the beds by the fence.",
+      "The volunteer team put new signs near the path so visitors can find each crop.",
+      "Watering will start early each morning before the gates open and the first visitors arrive.",
+      "Next week the volunteers will paint the garden gate and put the spare tools back in the shed.",
+      "The rest is on screen.",
+      "The fair opens on Saturday at noon.",
+    ]);
+    const joined = spoken.join(" ");
+    for (const markup of ["|", "**", "48 baskets", "Peas", "Carrots", "west path"]) {
+      expect(joined).not.toContain(markup);
+    }
+  });
+
+  it("reads a short reply whole, and a long one whole when the budget is off", () => {
+    const short = "Done. The build passed and the fix is live.";
+    expect(streamInSteps(new StreamingSentenceExtractor(), short)).toEqual([
+      "Done.",
+      "The build passed and the fix is live.",
+    ]);
+    const unbudgeted = streamInSteps(
+      new StreamingSentenceExtractor({ spokenWordBudget: null }),
+      GARDEN_REPORT,
+    );
+    expect(unbudgeted).not.toContain("The rest is on screen.");
+    expect(unbudgeted.join(" ")).toContain("Then the garden club will check the west path.");
+  });
+
+  it("does not announce a skip when only the closing lines were left to read", () => {
+    const words = (count: number) => Array.from({ length: count }, () => "word").join(" ");
+    const reply = `${words(SPOKEN_WORD_BUDGET - 2)} end.\n\nThe answer is yes.`;
+    expect(streamInSteps(new StreamingSentenceExtractor(), reply)).toEqual([
+      `${words(SPOKEN_WORD_BUDGET - 2)} end.`,
+      "The answer is yes.",
+    ]);
+  });
+
+  it("reads only the last two sentences of a long final paragraph", () => {
+    const filler = Array.from(
+      { length: 8 },
+      (_, i) => `Point ${i + 1} covers one more small detail here.`,
+    );
+    const reply = `${filler.join(" ")}\n\nFirst close. Second close. The answer is to ship it.`;
+    const spoken = new StreamingSentenceExtractor().flush(reply);
+    expect(spoken.slice(-3)).toEqual([
+      "The rest is on screen.",
+      "Second close.",
+      "The answer is to ship it.",
+    ]);
+  });
+
+  it("speaks symbols as words or drops them", () => {
+    expect(formatMarkdownForSpeech("✅ Tests pass → ready to merge ⚠️")).toBe(
+      "Tests pass to ready to merge",
+    );
+    expect(formatMarkdownForSpeech("It takes ~45 seconds & costs ≈ 2 cents.")).toBe(
+      "It takes about 45 seconds and costs about 2 cents.",
+    );
+    expect(formatMarkdownForSpeech("- [x] Ship it\n- [ ] Tell Sam\n1) Rest")).toBe(
+      "Ship it. Tell Sam. Rest",
+    );
   });
 });

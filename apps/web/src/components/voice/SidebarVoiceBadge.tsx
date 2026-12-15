@@ -28,8 +28,8 @@ export const SidebarVoiceBadge = memo(function SidebarVoiceBadge(props: {
     : muted
       ? gt`Voice muted · click to unmute this thread`
       : isMicTarget
-        ? gt`Voice call active (mic here) · click to mute`
-        : gt`Voice watching in background · click to mute`;
+        ? gt`On a call, mic here · click to mute`
+        : gt`On a call in the background · click to mute`;
 
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();

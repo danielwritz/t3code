@@ -468,6 +468,7 @@ function VoiceThreadWatcher({
         extractor = new StreamingSentenceExtractor({
           skipCodeBlocks: true,
           mentionSkippedCode: false,
+          spokenWordBudget: null,
         });
         extractorsRef.current.set(item.id, extractor);
       }
