@@ -72,8 +72,7 @@ export interface VoiceDispatchContext {
   readonly threadRunning: boolean;
   readonly providers: ReadonlyArray<ServerProvider> | undefined;
   readonly inputMode: VoiceInputMode;
-  readonly replyStyle?: VoiceReplyStyle;
-  readonly conciseVoiceHint: boolean;
+  readonly replyStyle: VoiceReplyStyle;
   readonly cloudSpeechProvider?: CloudSpeechProvider;
   readonly cloudSpeechModel?: string;
   /** Optional real-time WebSocket stream already fed with this utterance's audio. */
@@ -328,8 +327,7 @@ export async function dispatchVoiceUtterance(
   const drivers: VoiceDispatchDrivers = context.drivers
     ? { ...DEFAULT_DISPATCH_DRIVERS, ...context.drivers }
     : DEFAULT_DISPATCH_DRIVERS;
-  const replyStyle: VoiceReplyStyle =
-    context.replyStyle ?? (context.conciseVoiceHint ? "brief" : "off");
+  const replyStyle = context.replyStyle;
   const dispatchMode = context.threadRunning ? "steer" : "queue";
   const runtimeMode = context.runtimeMode ?? DEFAULT_RUNTIME_MODE;
 

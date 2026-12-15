@@ -219,17 +219,19 @@ describe("useVoiceModeStore", () => {
     const store = () => useVoiceModeStore.getState();
     store().updateSettings({ replyStyle: "normal" });
     expect(store().settings.replyStyle).toBe("normal");
-    expect(store().settings.conciseVoiceHint).toBe(true);
     store().updateSettings({ replyStyle: "off" });
     expect(store().settings.replyStyle).toBe("off");
-    expect(store().settings.conciseVoiceHint).toBe(false);
+    // The retired `conciseVoiceHint` key is never written again.
+    expect(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}")).not.toHaveProperty(
+      "conciseVoiceHint",
+    );
 
     // Legacy saved settings without `replyStyle` honor `conciseVoiceHint: false` -> "off".
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ conciseVoiceHint: false }));
     vi.resetModules();
     const offLoaded = await import("./voiceModeStore");
     expect(offLoaded.useVoiceModeStore.getState().settings.replyStyle).toBe("off");
-    expect(offLoaded.useVoiceModeStore.getState().settings.conciseVoiceHint).toBe(false);
+    expect(offLoaded.useVoiceModeStore.getState().settings).not.toHaveProperty("conciseVoiceHint");
 
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ conciseVoiceHint: true }));
     vi.resetModules();

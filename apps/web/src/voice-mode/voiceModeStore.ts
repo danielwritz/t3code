@@ -60,7 +60,6 @@ export interface VoiceModeSettings {
   /** Play a short spoken "got it" before Voice Mode starts a tool or task. */
   readonly spokenAcknowledgments: boolean;
   readonly replyStyle: VoiceReplyStyle;
-  readonly conciseVoiceHint: boolean;
   readonly speakerChimes: boolean;
   readonly whisperThinking: boolean;
   readonly perThreadVoice: Readonly<Record<string, VoiceThreadVoiceAssignment>>;
@@ -204,7 +203,6 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   proactiveAnnouncements: true,
   spokenAcknowledgments: true,
   replyStyle: "brief",
-  conciseVoiceHint: true,
   speakerChimes: true,
   whisperThinking: true,
   perThreadVoice: {},
@@ -257,7 +255,8 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
   const replyStyle: VoiceReplyStyle =
     obj.replyStyle === "brief" || obj.replyStyle === "normal" || obj.replyStyle === "off"
       ? obj.replyStyle
-      : obj.conciseVoiceHint === false
+      : // Settings saved before reply styles had only `conciseVoiceHint`; false meant no hint.
+        obj.conciseVoiceHint === false
         ? "off"
         : DEFAULT_VOICE_MODE_SETTINGS.replyStyle;
 
@@ -304,7 +303,6 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
         ? obj.spokenAcknowledgments
         : DEFAULT_VOICE_MODE_SETTINGS.spokenAcknowledgments,
     replyStyle,
-    conciseVoiceHint: replyStyle !== "off",
     speakerChimes:
       typeof obj.speakerChimes === "boolean"
         ? obj.speakerChimes
@@ -599,13 +597,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
 
   updateSettings: (patch) => {
     set((state) => {
-      const merged: Record<string, unknown> = { ...state.settings, ...patch };
-      if (patch.replyStyle !== undefined) {
-        merged.conciseVoiceHint = patch.replyStyle !== "off";
-      } else if (patch.conciseVoiceHint !== undefined) {
-        merged.replyStyle = patch.conciseVoiceHint ? "brief" : "off";
-      }
-      const nextSettings = sanitizeSettings(merged);
+      const nextSettings = sanitizeSettings({ ...state.settings, ...patch });
       saveSettings(nextSettings);
       return { settings: nextSettings };
     });
