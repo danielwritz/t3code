@@ -3,12 +3,13 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
+import { currentScreenThreadNote, withScreenThreadNote } from "../screenThread/screenThreadState";
 import { voiceTextHintForStyle, withoutVoiceCallNotes } from "./voiceMessageFormat";
 import { useVoiceModeStore } from "./voiceModeStore";
 
 /**
- * Gives typed text exactly one live-call note when the thread is on a call whose replies are read
- * aloud (a muted call is not), and none otherwise. Any note already on the text (a recalled or
+ * Gives typed text exactly one live-call note, and one note on which thread is on screen, when
+ * the thread is on a call whose replies are read aloud (a muted call is not), and none otherwise. Any note already on the text (a recalled or
  * edited message) is dropped first, so the note always follows the call as it is now. Slash
  * commands stay as typed.
  */
@@ -23,5 +24,9 @@ export function withLiveCallNote(
   const { sessions, settings } = useVoiceModeStore.getState();
   const session = sessions[threadKey];
   const note = session && !session.muted ? voiceTextHintForStyle(settings.replyStyle) : null;
-  return note ? `${typed}\n\n${note}` : typed;
+  if (!note) return typed;
+  return withScreenThreadNote(
+    `${typed}\n\n${note}`,
+    currentScreenThreadNote({ environmentId, threadId }),
+  );
 }

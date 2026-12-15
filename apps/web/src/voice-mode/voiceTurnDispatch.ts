@@ -38,6 +38,7 @@ import {
   invalidateCachedSpeechStatus,
   type LiveSpeechStreamHandle,
 } from "./voiceLiveTranscriber";
+import { currentScreenThreadNote, withScreenThreadNote } from "../screenThread/screenThreadState";
 import { directAudioPromptForStyle, voiceTextHintForStyle } from "./voiceMessageFormat";
 import type { CapturedVoiceUtterance } from "./voiceMicCapture";
 import type { VoiceInputMode, VoiceReplyStyle } from "./voiceModeStore";
@@ -360,7 +361,10 @@ export async function dispatchVoiceUtterance(
       utterance,
       context,
     });
-    const text = directAudioPromptForStyle(replyStyle);
+    const text = withScreenThreadNote(
+      directAudioPromptForStyle(replyStyle),
+      currentScreenThreadNote(context.threadRef),
+    );
     try {
       await drivers.startTurn(
         {
@@ -426,7 +430,10 @@ export async function dispatchVoiceUtterance(
 
   context.onStatus?.(transcribed.text);
   const textHint = voiceTextHintForStyle(replyStyle);
-  const outgoingText = textHint ? `${transcribed.text}\n\n${textHint}` : transcribed.text;
+  const outgoingText = withScreenThreadNote(
+    textHint ? `${transcribed.text}\n\n${textHint}` : transcribed.text,
+    currentScreenThreadNote(context.threadRef),
+  );
 
   await drivers.startTurn(
     {
