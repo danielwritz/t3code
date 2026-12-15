@@ -111,6 +111,25 @@ describe("classifyStopUtterance", () => {
     ["OK stop. Tell me about the docs.", "stop-speech", "none"],
     ["The docs build will stop soon.", "none", "none"],
     ["Stop the docs job if it failed.", "none", "none"],
+    ["Stop reading the docs.", "stop-speech", "none"],
+    ["Stop telling me about the docs.", "stop-speech", "none"],
+    ["Stop repeating the docs.", "stop-speech", "none"],
+    ["Stop, read me the docs instead.", "stop-speech", "none"],
+    ["Stop explaining the docs job.", "stop-speech", "none"],
+    ["Stop summarizing docs.", "stop-speech", "none"],
+    ["OK we can stop talking about the docs now.", "none", "none"],
+    ["OK stop, the docs are fine.", "stop-speech", "none"],
+    ["stop youre wrong about the docs", "stop-speech", "none"],
+    ["Stop, the job is fine.", "stop-speech", "none"],
+    ["Could you stop talking", "stop-speech", "stop-speech"],
+    ["Okay you can stop now, I got it.", "stop-speech", "none"],
+    ["Remind me to stop the docs job", "none", "none"],
+    ["I'll stop the docs job later", "none", "none"],
+    ["I'm going to stop the docs job", "none", "none"],
+    ["I told him to stop the docs job", "none", "none"],
+    ["Stop the docs job? No.", "none", "none"],
+    ["Stop the docs job. Never mind.", "none", "none"],
+    ["Cancel the docs job when it finishes", "none", "none"],
   ] as const)("never cancels a job on %j", (utterance, speaking, quiet) => {
     const oneRunning = { jobs: [docs], subjectRequestId: "req-docs" };
     expect(classifyStopUtterance(utterance, { ...oneRunning, speaking: true }).kind).toBe(speaking);
@@ -122,6 +141,13 @@ describe("classifyStopUtterance", () => {
     ["End the docs job.", "req-docs"],
     ["OK, stop that job.", "req-forecast"],
     ["Stop docs. Sorry, forecast.", "req-forecast"],
+    ["Stop docs, I mean forecast", "req-forecast"],
+    ["okay stop the forecast job no wait the docs job", "req-docs"],
+    ["Cancel docs please", "req-docs"],
+    ["Yes, cancel the docs job.", "req-docs"],
+    ["Stop working on the docs.", "req-docs"],
+    ["Stop the docs job, and tell me about the forecast.", "req-docs"],
+    ["Kill the docs job because it is stuck.", "req-docs"],
   ])("still cancels on %j, even mid-reply", (utterance, requestId) => {
     expect(
       classifyStopUtterance(utterance, {
@@ -132,8 +158,20 @@ describe("classifyStopUtterance", () => {
     ).toEqual({ kind: "cancel-job", requestId });
   });
 
-  it("asks when a late correction leaves two jobs", () => {
-    expect(classifyStopUtterance("Stop docs. Actually, forecast.", twoRunning).kind).toBe(
+  it.each(["Stop docs. Actually, forecast.", "Stop docs and cancel the forecast."])(
+    "asks when %j leaves two jobs",
+    (utterance) => {
+      expect(classifyStopUtterance(utterance, twoRunning).kind).toBe("clarify-cancel");
+    },
+  );
+
+  it("prefers the full name, even one with a joining word in it", () => {
+    const jobs = [job("req-one", "Maps and forecast one"), job("req-two", "Maps and forecast two")];
+    expect(classifyStopUtterance("Stop maps and forecast two.", { ...twoRunning, jobs })).toEqual({
+      kind: "cancel-job",
+      requestId: "req-two",
+    });
+    expect(classifyStopUtterance("Stop the maps job.", { ...twoRunning, jobs }).kind).toBe(
       "clarify-cancel",
     );
   });
@@ -180,6 +218,9 @@ describe("classifyCallControl", () => {
     ["I'll move this call here later", null],
     ["I think we should make that a goal", null],
     ["Make that a goal? No.", null],
+    ["I was going to move this call here", null],
+    ["Remind me to move this call here tomorrow", null],
+    ["We could move this call here", null],
   ] as const)("%j -> %s", (utterance, expected) => {
     expect(classifyCallControl(utterance)).toBe(expected);
   });

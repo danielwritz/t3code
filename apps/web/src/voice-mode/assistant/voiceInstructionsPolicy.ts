@@ -75,7 +75,7 @@ function soundWords(text: string): ReadonlyArray<string> {
 
 /** A self-correction ("forecast one, sorry, forecast two") replaces what came before it. */
 function lastCorrection(text: string): string {
-  const parts = text.split(/\b(?:sorry|i mean|no wait|rather)\b/);
+  const parts = text.split(/\b(?:sorry i meant?|sorry|i meant?|no wait|rather)\b/);
   return parts[parts.length - 1]?.trim() || text;
 }
 
@@ -100,41 +100,73 @@ export type VoiceStopIntent =
   | { readonly kind: "clarify-cancel"; readonly candidates: ReadonlyArray<string> };
 
 const STOP_SPEECH =
-  /^(?:(?:ok|okay|hey|please) )*(?:stop|stop talking|stop speaking|be quiet|quiet|shush|shh+|enough|that's enough|pause|stop it|you can stop|let me finish|let me talk)(?: please)?$/;
+  /^(?:(?:ok|okay|hey|please|just|(?:can|could|would|will) you) )*(?:stop|stop talking|stop speaking|be quiet|quiet|shush|shh+|enough|that's enough|pause|stop it|you can stop|let me finish|let me talk)(?: (?:now|please))*$/;
 const DISCARD =
   /^(?:(?:oh|actually|ok|okay) )*(?:never mind|nevermind|forget it|scratch that|forget that)$/;
 const CUT_OFF = /\byou (?:just )?cut me off\b/;
 const BARGE_IN = /^(?:(?:um|uh|no) )*(?:wait|hold on|hang on)\b/;
 const SPEECH_ONLY =
-  /^(?:(?:ok|okay|hey|please) )*(?:stop talking|stop speaking|be quiet|quiet|shush)\b/;
-// "End" cancels only as the first word: "end the build", never "when will it end".
-const CANCEL_PHRASE =
-  /^(?:(?:ok|okay|and|now|please) )*end\b(.*)$|\b(?:stop|cancel|kill|abort|halt)\b(.*)$/;
-const STOP_FIRST = /^(?:(?:ok|okay|hey|please|no|um|uh) )*(?:stop|halt)\b/;
-// What follows "stop" starts a new thought, not a target: "stop, I get it", "stop, tell me about...".
-const NEW_THOUGHT =
-  /^(?:i|i'm|i've|i'll|i'd|it's|that's|you|you're|we|tell|show|give|let|what|how|why|and|but|so|then|now)\b/;
+  /^(?:(?:ok|okay|hey|please|just|(?:can|could|would|will) you) )*(?:stop talking|stop speaking|be quiet|quiet|shush)\b/;
+// The cancel word opens the sentence. "The build will stop" and "remind me to stop it" are no order.
+const CANCEL_ORDER =
+  /^(?:(?:ok|okay|yes|yeah|alright|and|so|then|also|now|please|hey|no|um|uh|actually|just|wait|hold on|hang on|you can|(?:can|could|would|will) you|i (?:want|need)(?: you)? to|let's|go ahead and) )*(stop|halt|cancel|kill|abort|end)\b(.*)$/;
+const TAKEN_BACK =
+  /\b(?:never mind|nevermind|forget it|forget that|scratch that)\b|\b(?:no|nope|nah|wait|hold on|hang on)$/;
+const BEFORE_NAME =
+  /^(?:(?:stop|cancel|the|that|this|my|our|work|working|running|building|doing|on) )+/;
+// All that may follow a job in an order. Any other word means the sentence is about something else.
+const AFTER_JOB =
+  /^(?:jobs?|task|worker|run|build|goal|work|thread|one)?(?: ?\b(?:please|completely|now|right now|immediately|too|as well|for me|for now|then|thanks|thank you))*(?: ?\b(?:because|before|and (?:then )?(?:tell|show|read|give|start|open)) .*)?$/;
 const NEGATED = /\b(?:don't|dont|do not|not|keep|leave)\b|\bnever\b(?! mind)/;
 const JOB_TARGET =
-  /^(?:(?:that|this|the|my|our|last|current|whole|running) )*(?:job|task|worker|run|build|goal|work)\b|^(?:that|this) one\b/;
+  /^(?:(?:(?:that|this|the|my|our|last|current|whole|running) )*(?:job|task|worker|run|build|goal|work)|(?:that|this) one)\b ?(.*)$/;
 const DEICTIC_TARGET = /^(?:that|this|the last)\b/;
 
-/** The words a cancel word points at, or null without one. A later correction stays part of it. */
-function cancelTarget(utterance: string): string | null {
+/** The last cancel order heard, or null. A later correction stays part of what it points at. */
+function cancelOrder(utterance: string): { readonly verb: string; readonly target: string } | null {
   const sentences = utterance.split(/(?<=[.?!|])\s+/).map(normalize);
-  const at = sentences.findLastIndex((sentence) => CANCEL_PHRASE.test(sentence));
-  const match = sentences[at]?.match(CANCEL_PHRASE);
+  const at = sentences.findLastIndex((sentence) => CANCEL_ORDER.test(sentence));
+  const match = sentences[at]?.match(CANCEL_ORDER);
   if (!match) return null;
-  const own = (match[1] ?? match[2] ?? "").trim();
+  const own = (match[2] ?? "").trim();
   const later = sentences.slice(at + 1).join(" ");
+  if (TAKEN_BACK.test(`${own} ${later}`.trim())) return null;
   const target = CORRECTION.test(later) ? `${own} ${later}`.trim() : own;
-  return NEW_THOUGHT.test(target) ? "" : target;
+  return { verb: match[1] ?? "", target: lastCorrection(target) };
 }
 
 /**
- * "Stop talking" only silences speech, and a question cancels nothing. Cancelling needs one clear
- * job right after the cancel word: a named one, or the current subject for "that job". An unclear
- * job gets one question, never a guessed cancel.
+ * Jobs an order names. The name comes first and nothing but a closing word follows it, so
+ * "stop reading the forecast" names no job. "Docs and forecast" names both.
+ */
+function jobsOrdered(
+  target: string,
+  jobs: ReadonlyArray<VoiceJobView>,
+): ReadonlyArray<VoiceJobView> {
+  const words = target.replace(BEFORE_NAME, "").split(" ");
+  const matches = jobs.flatMap((job) => {
+    const label = soundWords(normalize(job.label).replace(BEFORE_NAME, ""));
+    const end = words.findIndex((word) => !label.includes(SOUNDS_ALIKE[word] ?? word));
+    const name = soundWords(words.slice(0, end < 0 ? words.length : end).join(" "));
+    const rest = end < 0 ? "" : words.slice(end).join(" ");
+    if (name.length === 0 || !AFTER_JOB.test(rest)) return [];
+    const full = label.every((word) => name.includes(word));
+    return full || name.some((word) => word.length >= 4) ? [{ job, full }] : [];
+  });
+  if (matches.length > 0) {
+    const full = matches.filter((match) => match.full);
+    return (full.length > 0 ? full : matches).map((match) => match.job);
+  }
+  const parts = target.split(/ (?:and|or|actually) /);
+  if (parts.length === 1) return [];
+  const named = parts.map((part) => jobsOrdered(part, jobs));
+  return named.some((part) => part.length === 0) ? [] : [...new Set(named.flat())];
+}
+
+/**
+ * "Stop talking" only silences speech, and a question cancels nothing. Cancelling needs a
+ * sentence that is only an order: the cancel word, then one clear job (named, or the current
+ * subject for "that job"). An unclear job gets one question, never a guessed cancel.
  */
 export function classifyStopUtterance(
   utterance: string,
@@ -159,20 +191,22 @@ export function classifyStopUtterance(
     return { kind: "stop-speech" };
   }
   if (SPEECH_ONLY.test(text) || CUT_OFF.test(text)) return { kind: "stop-speech" };
-  const target = cancelTarget(utterance);
-  if (state.speaking && BARGE_IN.test(text) && target === null) return { kind: "stop-speech" };
-  if (target === null || NEGATED.test(text)) return { kind: "none" };
+  const order = cancelOrder(utterance);
+  if (state.speaking && BARGE_IN.test(text) && order === null) return { kind: "stop-speech" };
+  if (order === null || NEGATED.test(text)) return { kind: "none" };
   if (classifyUtteranceMood(utterance) !== "command") return { kind: "none" };
-  const named = jobsNamedIn(target, active);
+  const named = jobsOrdered(order.target, active);
   if (named.length === 1 && named[0]) return { kind: "cancel-job", requestId: named[0].requestId };
   if (named.length > 1) {
     return { kind: "clarify-cancel", candidates: named.map((job) => job.requestId) };
   }
-  if (!JOB_TARGET.test(target)) {
-    return { kind: state.speaking && STOP_FIRST.test(text) ? "stop-speech" : "none" };
+  const afterJob = order.target.match(JOB_TARGET)?.[1];
+  if (afterJob === undefined || !AFTER_JOB.test(afterJob)) {
+    const silences = state.speaking && /^(?:stop|halt)$/.test(order.verb);
+    return { kind: silences ? "stop-speech" : "none" };
   }
   const subject = active.find((job) => job.requestId === state.subjectRequestId);
-  if (subject && DEICTIC_TARGET.test(target))
+  if (subject && DEICTIC_TARGET.test(order.target))
     return { kind: "cancel-job", requestId: subject.requestId };
   if (active.length === 1 && active[0]) {
     return { kind: "cancel-job", requestId: active[0].requestId };
@@ -193,7 +227,7 @@ const NEGATED_CONTROL = /\b(?:don't|dont|do not|never|not|cannot|can't|won't|no 
 const CANCELLED = /\b(?:never mind|nevermind|forget it|forget that|scratch that|cancel that)\b/;
 // Talking about an action, or taking it back, is not asking for it.
 const NOT_A_REQUEST =
-  /^(?:(?:ok|okay|so|and|please) )*(?:(?:tell me|show me|explain) (?:how|why|when|what|whether)|i'll|i will|i'm going to|i might|i may|i think|i should|maybe|we'll|we should)\b|\blater$|\b(?:no|nope|nah)$/;
+  /^(?:(?:ok|okay|so|and|please) )*(?:(?:tell me|show me|explain) (?:how|why|when|what|whether)|i'll|i will|i'm going to|i was going to|i told|remind me|we could|i might|i may|i think|i should|maybe|we'll|we should)\b|\blater$|\b(?:no|nope|nah)$/;
 const CORRECTION = /\b(?:actually|i mean|i meant|instead|rather|no wait|wait no|sorry)\b/;
 const CAPABILITY =
   /\b(?:yet|feature|supported|possible|able to|is there a way|do we have|does it|can we|can i|is that)\b/;
