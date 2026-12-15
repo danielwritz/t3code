@@ -78,10 +78,20 @@ function openElsewhere(shell: Shell, everything: ScopedThreadRef | null) {
   );
 }
 
-function ownerOf(shell: Shell, shells: ReadonlyArray<Shell>): RequestOwner | null {
+const sameThread = (a: ScopedThreadRef, b: ScopedThreadRef | null) =>
+  b !== null && a.environmentId === b.environmentId && a.threadId === b.threadId;
+
+function listedAncestorOf(shell: Shell, shells: ReadonlyArray<Shell>) {
   const self = { environmentId: shell.environmentId, threadId: shell.id };
-  const ref = resolveListedAncestorThreadRef(self, shells);
-  if (ref.environmentId === self.environmentId && ref.threadId === self.threadId) return null;
+  return resolveListedAncestorThreadRef(self, shells);
+}
+
+function ownerOf(
+  shell: Shell,
+  shells: ReadonlyArray<Shell>,
+  ref = listedAncestorOf(shell, shells),
+): RequestOwner | null {
+  if (ref.environmentId === shell.environmentId && ref.threadId === shell.id) return null;
   const owner = shells.find(
     (other) => other.environmentId === ref.environmentId && other.id === ref.threadId,
   );
@@ -89,8 +99,19 @@ function ownerOf(shell: Shell, shells: ReadonlyArray<Shell>): RequestOwner | nul
 }
 
 /**
+ * A helper Everything started, at any depth or through a linked environment. Forks share their
+ * source's root, so the root decides only when the chain up to a listed thread is broken.
+ */
+function helpsEverything(shell: Shell, top: ScopedThreadRef, everything: ScopedThreadRef | null) {
+  const lost = top.environmentId === shell.environmentId && top.threadId === shell.id;
+  const root = { environmentId: shell.environmentId, threadId: shell.source.lineage.rootThreadId };
+  return sameThread(lost ? root : top, everything);
+}
+
+/**
  * Threads other than Everything that wait on a request with a card. A subagent's question that
- * its own coordinator is about to answer is left to it; an unknown parent is not grounds to hide.
+ * its own coordinator is about to answer is left to it, except under Everything, which never
+ * answers for the user; an unknown parent is not grounds to hide.
  */
 export function everythingRequestThreads(
   shells: ReadonlyArray<Shell>,
@@ -102,10 +123,12 @@ export function everythingRequestThreads(
   return shells.flatMap((shell) => {
     if (!hasCard(shell) || !openElsewhere(shell, everything)) return [];
     const { lineage } = shell.source;
+    const top = listedAncestorOf(shell, shells);
     if (
       lineage.relationshipToParent === "subagent" &&
       lineage.sideChat !== true &&
-      lineage.parentThreadId !== null
+      lineage.parentThreadId !== null &&
+      !helpsEverything(shell, top, everything)
     ) {
       sources ??= new Map(
         shells.map((other) => [key(other.environmentId, other.id), other.source]),
@@ -117,7 +140,7 @@ export function everythingRequestThreads(
       {
         ref: { environmentId: shell.environmentId, threadId: shell.id },
         title: shell.title,
-        owner: ownerOf(shell, shells),
+        owner: ownerOf(shell, shells, top),
         child: childKeys.has(key(shell.environmentId, shell.id)),
       },
     ];

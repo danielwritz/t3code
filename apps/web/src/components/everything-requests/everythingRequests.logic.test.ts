@@ -121,6 +121,63 @@ describe("everythingRequestThreads", () => {
       ["orphan", null],
     ]);
   });
+
+  it("shows every question from Everything's helpers while the leads above them are busy", () => {
+    const busy = { status: "running", latestRunRequestedAt: at(20) } as const;
+    const helper = (
+      id: string,
+      parent: string,
+      root: string,
+      asks: boolean,
+      environmentId = env,
+    ) => {
+      const lineage = {
+        rootThreadId: ThreadId.make(root),
+        parentThreadId: ThreadId.make(parent),
+        relationshipToParent: "subagent" as const,
+      };
+      const thread = shell(id, asks ? "user_input" : null, { source: busy });
+      return { ...thread, environmentId, lineage, source: { ...thread.source, lineage } };
+    };
+    const boat = EnvironmentId.make("boat");
+    const linked = shell("linked", null, { source: busy });
+    const fork = shell("fork", null, { source: busy });
+    const forkLineage = {
+      rootThreadId: ThreadId.make("everything"),
+      parentThreadId: ThreadId.make("everything"),
+      relationshipToParent: "fork" as const,
+    };
+    const threads = everythingRequestThreads(
+      [
+        shell("everything", null, { source: busy }),
+        shell("lead", null, { source: busy }),
+        { ...fork, lineage: forkLineage, source: { ...fork.source, lineage: forkLineage } },
+        {
+          ...linked,
+          environmentId: boat,
+          delegatedFrom: { environmentId: env, threadId: everything.threadId, title: "Everything" },
+        },
+        helper("direct", "everything", "everything", true),
+        helper("middle", "everything", "everything", false),
+        helper("two-down", "middle", "everything", true),
+        helper("on-boat", "linked", "linked", true, boat),
+        // Its parent is listed but the chain above it is lost: only the recorded root is left.
+        helper("lost-middle", "vanished", "everything", false),
+        helper("lost-chain", "lost-middle", "everything", true),
+        helper("other-lead", "lead", "lead", true),
+        // A fork keeps Everything's root, yet it is its own lead.
+        helper("fork-helper", "fork", "everything", true),
+      ],
+      everything,
+      [],
+    );
+    expect(threads.map((thread) => [thread.ref.threadId, thread.owner?.title ?? null])).toEqual([
+      ["direct", "Thread everything"],
+      ["two-down", "Thread everything"],
+      ["on-boat", "Thread everything"],
+      ["lost-chain", null],
+    ]);
+  });
 });
 
 describe("everythingRequestCards", () => {
