@@ -6,9 +6,11 @@ import type {
 } from "@t3tools/client-runtime/state/thread-requests";
 import {
   resolveListedAncestorThreadRef,
+  subagentRequest,
   subagentRequestReachesUser,
 } from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 
 type Shell = Pick<
   EnvironmentThreadShell,
@@ -109,9 +111,27 @@ function helpsEverything(shell: Shell, top: ScopedThreadRef, everything: ScopedT
 }
 
 /**
- * Threads other than Everything that wait on a request with a card. A subagent's question that
- * its own coordinator is about to answer is left to it, except under Everything, which never
- * answers for the user; an unknown parent is not grounds to hide.
+ * A helper's question its coordinator had its turn at: a run was asked for after the question,
+ * or a stop came after it, and the run that was live when it was asked has ended. Each part only
+ * turns true, so a card that showed stays while the coordinator's runs start and stop.
+ */
+function coordinatorHadItsTurn(child: Shell["source"], parent: Shell["source"]) {
+  const askedAt = child.pendingRuntimeRequest?.createdAt;
+  if (askedAt === undefined || subagentRequest(child) !== "user_input") return false;
+  const asked = DateTime.toEpochMillis(askedAt);
+  const since = (at: DateTime.Utc | null | undefined) =>
+    at != null && DateTime.toEpochMillis(at) >= asked;
+  const stopped =
+    (parent.status === "interrupted" || parent.status === "cancelled") &&
+    since(parent.latestRunCompletedAt);
+  const sameRun = parent.activityRunStartedAt != null && !since(parent.activityRunStartedAt);
+  return (since(parent.latestRunRequestedAt) || stopped) && !sameRun;
+}
+
+/**
+ * Threads other than Everything that wait on a request with a card. A subagent's question is
+ * left to its coordinator only until the coordinator had its turn, and never under Everything,
+ * which does not answer for the user; an unknown parent is not grounds to hide.
  */
 export function everythingRequestThreads(
   shells: ReadonlyArray<Shell>,
@@ -134,7 +154,13 @@ export function everythingRequestThreads(
         shells.map((other) => [key(other.environmentId, other.id), other.source]),
       );
       const parent = sources.get(key(shell.environmentId, lineage.parentThreadId));
-      if (parent !== undefined && !subagentRequestReachesUser(shell.source, parent)) return [];
+      if (
+        parent !== undefined &&
+        !subagentRequestReachesUser(shell.source, parent) &&
+        !coordinatorHadItsTurn(shell.source, parent)
+      ) {
+        return [];
+      }
     }
     return [
       {

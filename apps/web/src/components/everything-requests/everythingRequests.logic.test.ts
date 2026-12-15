@@ -98,7 +98,10 @@ describe("everythingRequestThreads", () => {
       [
         // Its last run was requested after the question and ended without an answer.
         shell("idle", null, { source: { latestRunRequestedAt: at(20) } }),
-        shell("busy", null, { source: { status: "running", latestRunRequestedAt: at(20) } }),
+        // At work since before the question, with the wake for it queued behind that run.
+        shell("busy", null, {
+          source: { status: "running", activityRunStartedAt: at(5), latestRunRequestedAt: at(20) },
+        }),
         // No run since the question: the server is about to wake it.
         shell("waking", null, { source: { latestRunRequestedAt: at(5) } }),
         asks("needs-user", "idle"),
@@ -123,7 +126,11 @@ describe("everythingRequestThreads", () => {
   });
 
   it("shows every question from Everything's helpers while the leads above them are busy", () => {
-    const busy = { status: "running", latestRunRequestedAt: at(20) } as const;
+    const busy = {
+      status: "running",
+      activityRunStartedAt: at(5),
+      latestRunRequestedAt: at(20),
+    } as const;
     const helper = (
       id: string,
       parent: string,
@@ -177,6 +184,61 @@ describe("everythingRequestThreads", () => {
       ["on-boat", "Thread everything"],
       ["lost-chain", null],
     ]);
+  });
+});
+
+describe("a helper's question once its lead had its turn", () => {
+  const lead = (source: Partial<OrchestrationV2ThreadShell>) => shell("lead", null, { source });
+  const helper = (asking = true) =>
+    shell("helper", asking ? "user_input" : null, {
+      parent: "lead",
+      source: { status: "running" },
+    });
+  const shown = (leadSource: Partial<OrchestrationV2ThreadShell>, asking = true) =>
+    everythingRequestThreads([lead(leadSource), helper(asking)], everything, []).map((thread) => [
+      thread.ref.threadId,
+      thread.owner?.title ?? null,
+    ]);
+  const asked = [["helper", "Thread lead"]];
+  const run = (startedAt: number, requestedAt: number) =>
+    ({
+      status: "running",
+      activityRunStatus: "running",
+      activityRunStartedAt: at(startedAt),
+      latestRunRequestedAt: at(requestedAt),
+    }) as const;
+  const ended = (requestedAt: number, completedAt: number) =>
+    ({
+      status: "completed",
+      activityRunStatus: null,
+      activityRunStartedAt: null,
+      latestRunRequestedAt: at(requestedAt),
+      latestRunCompletedAt: at(completedAt),
+    }) as const;
+
+  it("holds a question asked during a live run until that run ends, then keeps it", () => {
+    // Asked at 10 while the lead's run from 5 goes on; the server queued its wake at 11.
+    expect(shown({ ...run(5, 11), status: "queued" })).toEqual([]);
+    // That run ended and the wake run started: the lead had its turn.
+    expect(shown(run(30, 11))).toEqual(asked);
+    expect(shown(ended(11, 40))).toEqual(asked);
+  });
+
+  it("keeps the card while the lead's runs start and stop three times", () => {
+    const states = [
+      run(30, 11),
+      ended(11, 40),
+      { ...ended(50, 40), status: "queued" as const },
+      run(55, 50),
+      ended(50, 60),
+      run(65, 64),
+      ended(64, 70),
+    ];
+    for (const state of states) expect(shown(state)).toEqual(asked);
+  });
+
+  it("clears the card once the question is answered", () => {
+    expect(shown(run(55, 50), false)).toEqual([]);
   });
 });
 
