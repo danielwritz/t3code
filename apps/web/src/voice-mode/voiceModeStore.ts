@@ -125,6 +125,11 @@ export interface VoiceModeState {
   setMicTarget: (threadKey: string | null) => void;
   toggleMicMuted: () => void;
   setMicMuted: (muted: boolean) => void;
+  /**
+   * One call's own mic switch. The mic reaches one call at a time: a call that hears you goes
+   * quiet; any other call takes the mic and hears you, and the rest stop hearing you.
+   */
+  toggleThreadMic: (threadKey: string) => void;
   toggleSpeakerMuted: () => void;
   setSpeakerMuted: (muted: boolean) => void;
   setPttActive: (active: boolean) => void;
@@ -373,6 +378,21 @@ function createInitialRuntimeState() {
   };
 }
 
+function micMutedPatch(muted: boolean) {
+  return {
+    micMuted: muted,
+    ...(muted
+      ? {
+          micLevel: 0,
+          micError: null,
+          pttActive: false,
+          liveTranscript: "",
+          liveTranscriptTentative: "",
+        }
+      : {}),
+  };
+}
+
 export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
   settings: loadSettings(),
   ...createInitialRuntimeState(),
@@ -420,6 +440,8 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
         sessionOrder: nextOrder,
         micTargetKey: nextMicTarget,
         dockCollapsed: false,
+        // Starting a call is a wish to talk to it: the new call hears you, the others do not.
+        ...(focusMic && !existing ? micMutedPatch(false) : {}),
       };
     });
     return key;
@@ -435,6 +457,9 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
         state.micTargetKey === threadKey
           ? (nextOrder[nextOrder.length - 1] ?? null)
           : state.micTargetKey;
+      // Hanging up the call that hears you never hands a live mic to another call: the mic moves
+      // there muted, and that call hears you only after a click.
+      const handsMicOn = state.micTargetKey === threadKey && nextMicTarget !== null;
 
       if (nextMicTarget && nextSessions[nextMicTarget]?.phase === "watching") {
         nextSessions[nextMicTarget] = {
@@ -447,6 +472,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
         sessions: nextSessions,
         sessionOrder: nextOrder,
         micTargetKey: nextMicTarget,
+        ...(handsMicOn ? micMutedPatch(true) : {}),
         ...(nextOrder.length === 0
           ? {
               micPhase: "idle" as const,
@@ -500,33 +526,22 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
   },
 
   toggleMicMuted: () => {
-    set((state) => ({
-      micMuted: !state.micMuted,
-      ...(!state.micMuted
-        ? {
-            micLevel: 0,
-            micError: null,
-            pttActive: false,
-            liveTranscript: "",
-            liveTranscriptTentative: "",
-          }
-        : {}),
-    }));
+    set((state) => micMutedPatch(!state.micMuted));
   },
 
   setMicMuted: (muted) => {
-    set(() => ({
-      micMuted: muted,
-      ...(muted
-        ? {
-            micLevel: 0,
-            micError: null,
-            pttActive: false,
-            liveTranscript: "",
-            liveTranscriptTentative: "",
-          }
-        : {}),
-    }));
+    set(() => micMutedPatch(muted));
+  },
+
+  toggleThreadMic: (threadKey) => {
+    const state = get();
+    if (!(threadKey in state.sessions)) return;
+    if (state.micTargetKey === threadKey) {
+      state.setMicMuted(!state.micMuted);
+      return;
+    }
+    state.setMicTarget(threadKey);
+    get().setMicMuted(false);
   },
 
   toggleSpeakerMuted: () => {

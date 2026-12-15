@@ -668,7 +668,8 @@ export function threadOrbView(input: {
   readonly hasError: boolean;
 }): { readonly state: VoiceOrbState; readonly badge: VoiceOrbBadge } {
   const muted = input.threadMuted || input.speakerMuted;
-  const micOff = input.micTarget && input.micMuted;
+  // Only the mic target hears the user; every other call is muted for them.
+  const micOff = !input.micTarget || input.micMuted;
   const badge: VoiceOrbBadge =
     input.hasError || input.phase === "error"
       ? "error"

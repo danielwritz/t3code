@@ -220,10 +220,13 @@ describe("VoiceModeRuntime regressions", () => {
     expect(dispatchEvents).toContain("abort:3");
 
     // Switching mic target mid-sentence still delivers to the thread targeted at speech start.
-    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
-    useVoiceModeStore
-      .getState()
-      .joinThread({ threadRef: refB, title: "Thread B", focusMic: false });
+    // Rejoining restarts the mic; speech comes from that new capture.
+    await act(async () => {
+      useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+      useVoiceModeStore
+        .getState()
+        .joinThread({ threadRef: refB, title: "Thread B", focusMic: false });
+    });
     await act(async () => {
       harness.getMicConfig()!.onSpeechStart(false);
       useVoiceModeStore.getState().setMicTarget(scopedThreadKey(refB));
@@ -250,8 +253,8 @@ describe("VoiceModeRuntime regressions", () => {
       }),
     );
 
-    useVoiceModeStore.getState().setMicMuted(true);
     useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    useVoiceModeStore.getState().setMicMuted(true);
     await using screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
 
     expect(harness.enqueueSpy).not.toHaveBeenCalled();
@@ -548,9 +551,10 @@ describe("VoiceModeRuntime regressions", () => {
     await act(async () => {
       useVoiceModeStore.getState().leaveThread(keyA);
     });
-    // Live stream for Thread A is cancelled immediately, and micTarget shifts to Thread B.
+    // Live stream for Thread A is cancelled immediately, and micTarget shifts to Thread B, muted.
     expect(cancelSpy).toHaveBeenCalledTimes(1);
     expect(useVoiceModeStore.getState().micTargetKey).toBe(scopedThreadKey(refB));
+    expect(useVoiceModeStore.getState().micMuted).toBe(true);
 
     // When the abandoned utterance ends (after silence hang-time or extra speech), it MUST NOT go to Thread B.
     await act(async () => {
@@ -559,9 +563,13 @@ describe("VoiceModeRuntime regressions", () => {
       await Promise.resolve();
     });
     expect(dispatchedTargets).toEqual([]);
-    expect(useVoiceModeStore.getState().micPhase).toBe("listening");
+    expect(useVoiceModeStore.getState().micPhase).toBe("idle");
 
-    // A brand-new utterance spoken afterward DOES go to Thread B cleanly.
+    // After a click unmutes Thread B, a brand-new utterance goes to Thread B cleanly.
+    await act(async () => {
+      useVoiceModeStore.getState().toggleThreadMic(scopedThreadKey(refB));
+    });
+    expect(useVoiceModeStore.getState().micMuted).toBe(false);
     await act(async () => {
       harness.getMicConfig()!.onSpeechStart(false, [new Float32Array([3])]);
       harness.getMicConfig()!.onUtterance(makeUtterance(11));
