@@ -77,4 +77,44 @@ describe("voiceMessageFormat", () => {
     expect(formatVoiceClipDuration(0.2)).toBe("0:01");
     expect(formatVoiceClipDuration(75.4)).toBe("1:15");
   });
+
+  it("tells the agent the call holds for every turn, agent messages too, until a plain user message", () => {
+    for (const note of [
+      BRIEF_VOICE_TEXT_HINT,
+      CONCISE_VOICE_TEXT_HINT,
+      DIRECT_AUDIO_BRIEF_PROMPT,
+      DIRECT_AUDIO_CONCISE_PROMPT,
+    ]) {
+      expect(note).toContain("This thread is on a live voice call");
+      expect(note).toContain("including replies to agent messages and reports from other threads");
+      expect(note).toContain("until a user message arrives without this note");
+      expect(note).toContain("2–5 word acknowledgement");
+      expect(note.split(/\s+/).length).toBeLessThanOrEqual(90);
+    }
+    expect(BRIEF_VOICE_TEXT_HINT).toContain("no tables, bullet lists, bold, code, file paths");
+  });
+
+  it("still cleans turns sent with the notes older builds used", () => {
+    const oldBrief =
+      '[Voice call: the user is listening aloud. If the request needs tools or multi-step work, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running tools. Then give the direct answer in 1–3 short spoken sentences (under ~45 words), with no bullet lists, tables, file paths, or recaps unless asked.]';
+    expect(stripVoiceConciseHint(`Deploy the fix\n\n${oldBrief}`)).toEqual({
+      stripped: true,
+      text: "Deploy the fix",
+    });
+    expect(
+      stripVoiceConciseHint(
+        "Deploy\n\n[Voice call: keep your reply concise, clear, and natural to hear spoken aloud.]",
+      ),
+    ).toEqual({ stripped: true, text: "Deploy" });
+    expect(
+      isDirectAudioBoilerplateText(
+        "Listen to the attached voice clip and reply concisely in clear spoken prose (avoid raw markdown tables or long code dumps unless asked).",
+      ),
+    ).toBe(true);
+    expect(
+      isDirectAudioBoilerplateText(
+        'Listen to the attached voice clip. The user is on a live voice call listening aloud. If the request needs tools or multi-step work, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running tools. Then give the direct answer in 1–3 short spoken sentences (under ~45 words), with no bullet lists, tables, file paths, or recaps unless asked.',
+      ),
+    ).toBe(true);
+  });
 });

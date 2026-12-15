@@ -89,11 +89,44 @@ export interface SpeechFormatOptions {
   readonly mentionSkippedTables?: boolean;
 }
 
+export interface StreamingSentenceExtractorOptions extends SpeechFormatOptions {
+  /**
+   * Words read aloud before a long reply stops reading its middle; `null` reads everything.
+   * Defaults to `SPOKEN_WORD_BUDGET`.
+   */
+  readonly spokenWordBudget?: number | null;
+}
+
 /** Converts completed markdown into clean, natural spoken prose. */
 export function formatMarkdownForSpeech(
   markdown: string,
   options: SpeechFormatOptions = {},
 ): string {
+  return speechParagraphs(markdown, options).join(" ");
+}
+
+/**
+ * Pictographs and symbols a voice reads as their names ("check mark button"). Arrows between
+ * words become "to" first, so "A → B" still reads naturally.
+ */
+const SPOKEN_ARROW_PATTERN = /\s*(?:→|⟶|⇒|➜|➡️?|-->|->)\s*/gu;
+const UNSPOKEN_SYMBOL_PATTERN =
+  /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u2713\u2717\u2190-\u21FF\u2B05-\u2B07\u2B95]\uFE0F?|\uFE0F|\u200D/gu;
+
+/** Speech-unfriendly characters a reply often carries, made into words or dropped. */
+function speakSymbols(line: string): string {
+  return line
+    .replace(/(^|[\s(])~(?=\d)/g, "$1about ")
+    .replace(/\s*≈\s*/g, " about ")
+    .replace(/\s&\s/g, " and ")
+    .replace(SPOKEN_ARROW_PATTERN, (match, offset: number, whole: string) =>
+      offset === 0 || offset + match.length >= whole.length ? " " : " to ",
+    )
+    .replace(UNSPOKEN_SYMBOL_PATTERN, " ");
+}
+
+/** The spoken paragraphs of a reply, in order; joined with spaces they are the spoken text. */
+function speechParagraphs(markdown: string, options: SpeechFormatOptions = {}): string[] {
   const skipCodeBlocks = options.skipCodeBlocks ?? true;
   const mentionSkippedCode = options.mentionSkippedCode ?? false;
   const mentionSkippedTables = options.mentionSkippedTables ?? mentionSkippedCode;
@@ -127,7 +160,8 @@ export function formatMarkdownForSpeech(
     line = line.replace(/^#{1,6}\s+/, "");
     line = line.replace(/^>\s*/, "");
     line = line.replace(/^[-*+]\s+/, "");
-    line = line.replace(/^\d+\.\s+/, "");
+    line = line.replace(/^\d+[.)]\s+/, "");
+    line = line.replace(/^\[[ xX]\]\s+/, "");
     line = line.replace(/\*\*([^*]+)\*\*/g, "$1");
     line = line.replace(/__([^_]+)__/g, "$1");
     line = line.replace(/\*([^*\n]+)\*/g, "$1");
@@ -136,6 +170,7 @@ export function formatMarkdownForSpeech(
     line = line.replace(/\*\*|__|~~/g, "");
     line = line.replace(/\|/g, " ");
     line = line.replace(/<\/?[a-z][^>]*>/gi, " ");
+    line = speakSymbols(line);
     line = line.replace(/\s+/g, " ").trim();
     return line;
   });
@@ -159,7 +194,7 @@ export function formatMarkdownForSpeech(
   }
   if (current.length > 0) paragraphs.push(current.join(" "));
 
-  let result = paragraphs
+  const spoken = paragraphs
     .map((paragraph, index) => {
       const cleaned = paragraph
         .replace(/\s+([,.;:!?])/g, "$1")
@@ -172,18 +207,17 @@ export function formatMarkdownForSpeech(
       }
       return cleaned;
     })
-    .filter(Boolean)
-    .join(" ");
+    .filter(Boolean);
 
-  if (!result) {
+  if (spoken.length === 0) {
     const sayTable = skippedAnyTable && mentionSkippedTables;
     const sayCode = skippedAnyCode && mentionSkippedCode;
-    if (sayTable && sayCode) result = m(msg("I put the details on screen."));
-    else if (sayTable) result = m(msg("I put a table on screen."));
-    else if (sayCode) result = m(msg("I put the code in chat."));
+    if (sayTable && sayCode) return [m(msg("I put the details on screen."))];
+    if (sayTable) return [m(msg("I put a table on screen."))];
+    if (sayCode) return [m(msg("I put the code in chat."))];
   }
 
-  return result;
+  return spoken;
 }
 
 function isRealSentenceBoundary(text: string, punctuationIndex: number): boolean {
@@ -320,16 +354,60 @@ export function capWhisperText(sentence: string): string {
 }
 
 /**
+ * Words a reply may speak before its middle is skipped. Narration streams sentence by sentence,
+ * so a long reply cannot open with its last line; past this budget it says the rest is on screen
+ * and then reads the last line or two, where the direct answer usually sits.
+ */
+export const SPOKEN_WORD_BUDGET = 60;
+/** Sentences of a long reply's last paragraph read after the skipped middle. */
+const SPOKEN_TAIL_SENTENCES = 2;
+
+function countWords(text: string): number {
+  return text.split(/\s+/).filter(Boolean).length;
+}
+
+interface SpokenPiece {
+  readonly text: string;
+  /** Where the piece starts in the text it was split from. */
+  readonly start: number;
+}
+
+/** Splits spoken text into sentences, keeping where each starts; the remainder comes last. */
+function splitSpokenPieces(text: string, minChars?: number): SpokenPiece[] {
+  const { sentences, remainder } = takeCompleteSpokenSentences(
+    text,
+    minChars === undefined ? undefined : { minChars },
+  );
+  const pieces: SpokenPiece[] = [];
+  let cursor = 0;
+  for (const sentence of remainder ? [...sentences, remainder] : sentences) {
+    const start = text.indexOf(sentence, cursor);
+    const at = start === -1 ? cursor : start;
+    pieces.push({ text: sentence, start: at });
+    cursor = at + sentence.length;
+  }
+  return pieces;
+}
+
+/**
  * Incremental streaming extractor: call `push(fullMarkdown)` on every streamed text delta, then
  * call `flush(fullMarkdown)` when the assistant message completes.
  */
 export class StreamingSentenceExtractor {
   private emittedLength = 0;
   private lastRawMarkdown = "";
+  private spokenWords = 0;
+  /** Where the first sentence held back by the word budget starts in the spoken text. */
+  private firstSkippedAt: number | null = null;
+  /** Where the last spoken sentence ends in the spoken text. */
+  private spokenEnd = 0;
   private readonly options: SpeechFormatOptions;
+  private readonly wordBudget: number | null;
 
-  constructor(options: SpeechFormatOptions = {}) {
-    this.options = options;
+  constructor(options: StreamingSentenceExtractorOptions = {}) {
+    const { spokenWordBudget, ...formatOptions } = options;
+    this.options = formatOptions;
+    this.wordBudget = spokenWordBudget === undefined ? SPOKEN_WORD_BUDGET : spokenWordBudget;
   }
 
   push(fullMarkdown: string): ReadonlyArray<string> {
@@ -343,34 +421,77 @@ export class StreamingSentenceExtractor {
     if (spoken.length <= this.emittedLength) return [];
     const unseen = spoken.slice(this.emittedLength).trimStart();
     if (!unseen) return [];
-    const leadingSkipped = spoken.length - this.emittedLength - unseen.length;
+    const unseenStart = spoken.length - unseen.length;
     const { sentences, remainder } = takeCompleteSpokenSentences(unseen);
     if (sentences.length === 0) return [];
     const consumed = unseen.length - remainder.length;
-    this.emittedLength += leadingSkipped + consumed;
-    return sentences;
+    const pieces = splitSpokenPieces(unseen.slice(0, consumed)).map((piece) => ({
+      text: piece.text,
+      start: unseenStart + piece.start,
+    }));
+    this.emittedLength = unseenStart + consumed;
+    return this.admit(pieces);
   }
 
   flush(finalMarkdown?: string): ReadonlyArray<string> {
     const raw = finalMarkdown ?? this.lastRawMarkdown;
     const firstWords = this.emittedLength === 0;
-    const spoken = formatMarkdownForSpeech(raw, {
+    const paragraphs = speechParagraphs(raw, {
       ...this.options,
       mentionSkippedCode: (this.options.mentionSkippedCode ?? true) && firstWords,
       mentionSkippedTables:
         (this.options.mentionSkippedTables ?? this.options.mentionSkippedCode ?? true) &&
         firstWords,
     });
-    if (spoken.length <= this.emittedLength) return [];
-    const unseen = spoken.slice(this.emittedLength).trim();
-    this.emittedLength = spoken.length;
-    if (!unseen) return [];
-    const { sentences, remainder } = takeCompleteSpokenSentences(unseen, { minChars: 1 });
-    return remainder ? [...sentences, remainder] : sentences;
+    const spoken = paragraphs.join(" ");
+    const pieces: SpokenPiece[] = [];
+    if (spoken.length > this.emittedLength) {
+      const unseen = spoken.slice(this.emittedLength).trimStart();
+      const unseenStart = spoken.length - unseen.length;
+      for (const piece of splitSpokenPieces(unseen.trimEnd(), 1)) {
+        pieces.push({ text: piece.text, start: unseenStart + piece.start });
+      }
+    }
+    this.emittedLength = Math.max(this.emittedLength, spoken.length);
+    const said = this.admit(pieces);
+    if (this.firstSkippedAt === null) return said;
+
+    // Something was held back: read the end of the last paragraph, where the answer sits.
+    const lastParagraph = paragraphs[paragraphs.length - 1] ?? "";
+    const lastParagraphStart = spoken.length - lastParagraph.length;
+    const tailPieces = splitSpokenPieces(lastParagraph, 1).slice(-SPOKEN_TAIL_SENTENCES);
+    const tailStart = lastParagraphStart + (tailPieces[0]?.start ?? lastParagraph.length);
+    const readFrom = Math.max(tailStart, this.spokenEnd);
+    const tail = splitSpokenPieces(spoken.slice(readFrom).trim(), 1).map((piece) => piece.text);
+    const skippedOnlyTheTail = this.firstSkippedAt >= tailStart;
+    this.firstSkippedAt = null;
+    if (skippedOnlyTheTail) return [...said, ...tail];
+    return [...said, m(msg("The rest is on screen.")), ...tail];
   }
 
   reset(): void {
     this.emittedLength = 0;
     this.lastRawMarkdown = "";
+    this.spokenWords = 0;
+    this.firstSkippedAt = null;
+    this.spokenEnd = 0;
+  }
+
+  /** Lets sentences through until the word budget is spent, and notes where skipping began. */
+  private admit(pieces: ReadonlyArray<SpokenPiece>): string[] {
+    const said: string[] = [];
+    for (const piece of pieces) {
+      if (
+        this.firstSkippedAt === null &&
+        (this.wordBudget === null || this.spokenWords < this.wordBudget)
+      ) {
+        said.push(piece.text);
+        this.spokenWords += countWords(piece.text);
+        this.spokenEnd = piece.start + piece.text.length;
+      } else if (this.firstSkippedAt === null) {
+        this.firstSkippedAt = piece.start;
+      }
+    }
+    return said;
   }
 }
