@@ -83,9 +83,9 @@ export function voiceClipDurationSeconds(file: {
   return (file.sizeBytes - WAV_HEADER_BYTES) / WAV_BYTES_PER_SECOND;
 }
 
-/** `0:02`-style clock for a clip length in seconds (floored to match `AudioPreview`). */
+/** `0:02`-style clock for a clip length in seconds (rounded to match `AudioPreview`). */
 export function formatVoiceClipDuration(seconds: number): string {
-  const whole = Math.max(1, Math.floor(seconds));
+  const whole = Math.max(1, Math.round(seconds));
   const minutes = Math.floor(whole / 60);
   const rest = whole % 60;
   return `${minutes}:${rest.toString().padStart(2, "0")}`;

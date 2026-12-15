@@ -73,7 +73,7 @@ describe("voiceMessageFormat", () => {
       }),
     ).toBeNull();
     expect(formatVoiceClipDuration(2)).toBe("0:02");
-    expect(formatVoiceClipDuration(1.6)).toBe("0:01");
+    expect(formatVoiceClipDuration(1.6)).toBe("0:02");
     expect(formatVoiceClipDuration(0.2)).toBe("0:01");
     expect(formatVoiceClipDuration(75.4)).toBe("1:15");
   });
