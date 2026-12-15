@@ -101,6 +101,43 @@ describe("classifyStopUtterance", () => {
     ).toEqual({ kind: "cancel-job", requestId: "req-forecast" });
   });
 
+  it.each([
+    ["Did it stop?", "none", "none"],
+    ["When will it end?", "none", "none"],
+    ["Should I stop it?", "none", "none"],
+    ["should i stop the docs job", "none", "none"],
+    ["OK stop, I get it.", "stop-speech", "none"],
+    ["Stop, I got it.", "stop-speech", "none"],
+    ["OK stop. Tell me about the docs.", "stop-speech", "none"],
+    ["The docs build will stop soon.", "none", "none"],
+    ["Stop the docs job if it failed.", "none", "none"],
+  ] as const)("never cancels a job on %j", (utterance, speaking, quiet) => {
+    const oneRunning = { jobs: [docs], subjectRequestId: "req-docs" };
+    expect(classifyStopUtterance(utterance, { ...oneRunning, speaking: true }).kind).toBe(speaking);
+    expect(classifyStopUtterance(utterance, { ...oneRunning, speaking: false }).kind).toBe(quiet);
+  });
+
+  it.each([
+    ["Can you stop the docs job?", "req-docs"],
+    ["End the docs job.", "req-docs"],
+    ["OK, stop that job.", "req-forecast"],
+    ["Stop docs. Sorry, forecast.", "req-forecast"],
+  ])("still cancels on %j, even mid-reply", (utterance, requestId) => {
+    expect(
+      classifyStopUtterance(utterance, {
+        ...twoRunning,
+        speaking: true,
+        subjectRequestId: "req-forecast",
+      }),
+    ).toEqual({ kind: "cancel-job", requestId });
+  });
+
+  it("asks when a late correction leaves two jobs", () => {
+    expect(classifyStopUtterance("Stop docs. Actually, forecast.", twoRunning).kind).toBe(
+      "clarify-cancel",
+    );
+  });
+
   it("discards only an uncommitted draft on never mind", () => {
     expect(
       classifyStopUtterance("Actually, never mind.", { ...twoRunning, hasUncommittedDraft: true }),
@@ -139,6 +176,10 @@ describe("classifyCallControl", () => {
     ["Open the first approval card", "next-approval"],
     ["Show me the next pending request", "next-approval"],
     ["Bring the garden chat onto my screen", "navigate"],
+    ["Tell me how to move this call here", null],
+    ["I'll move this call here later", null],
+    ["I think we should make that a goal", null],
+    ["Make that a goal? No.", null],
   ] as const)("%j -> %s", (utterance, expected) => {
     expect(classifyCallControl(utterance)).toBe(expected);
   });
