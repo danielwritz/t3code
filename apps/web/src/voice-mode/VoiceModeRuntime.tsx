@@ -1074,6 +1074,9 @@ export function VoiceModeRuntime(
     const micTone = createVoiceToneTracker((tone) =>
       useVoiceModeStore.getState().setMicState({ micTone: tone }),
     );
+    // A stopped capture never starts or sends speech: once the mic stops (mute, or the call that
+    // heard you hangs up), late words cannot reach whichever call holds the mic next.
+    let live = true;
     const capture = driversRef.current.createMicCapture({
       getCaptureMode: () => useVoiceModeStore.getState().settings.captureMode,
       isPttPressed: () => useVoiceModeStore.getState().pttActive,
@@ -1086,6 +1089,7 @@ export function VoiceModeRuntime(
       },
       onTone: (reading) => micTone.push(reading),
       onSpeechStart: (bargeIn, initialChunks) => {
+        if (!live) return;
         const store = useVoiceModeStore.getState();
         const targetKey = store.micTargetKey;
         utteranceTargetKeyRef.current = targetKey;
@@ -1183,6 +1187,7 @@ export function VoiceModeRuntime(
         });
       },
       onUtterance: (utterance) => {
+        if (!live) return;
         const store = useVoiceModeStore.getState();
         const targetKey = utteranceTargetKeyRef.current ?? store.micTargetKey;
         utteranceTargetKeyRef.current = null;
@@ -1235,6 +1240,7 @@ export function VoiceModeRuntime(
 
     return () => {
       capture.stop();
+      live = false;
       if (micRef.current === capture) micRef.current = null;
     };
   }, [

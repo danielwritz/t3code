@@ -457,6 +457,9 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
         state.micTargetKey === threadKey
           ? (nextOrder[nextOrder.length - 1] ?? null)
           : state.micTargetKey;
+      // Hanging up the call that hears you never hands a live mic to another call: the mic moves
+      // there muted, and that call hears you only after a click.
+      const handsMicOn = state.micTargetKey === threadKey && nextMicTarget !== null;
 
       if (nextMicTarget && nextSessions[nextMicTarget]?.phase === "watching") {
         nextSessions[nextMicTarget] = {
@@ -469,6 +472,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
         sessions: nextSessions,
         sessionOrder: nextOrder,
         micTargetKey: nextMicTarget,
+        ...(handsMicOn ? micMutedPatch(true) : {}),
         ...(nextOrder.length === 0
           ? {
               micPhase: "idle" as const,

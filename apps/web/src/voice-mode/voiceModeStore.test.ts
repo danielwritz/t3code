@@ -111,6 +111,43 @@ describe("useVoiceModeStore", () => {
     },
   );
 
+  const hangUpCases = startOrders.flatMap((order) => [
+    { ...order, mutedFirst: false, before: "a live" },
+    { ...order, mutedFirst: true, before: "a muted" },
+  ]);
+  it.each(hangUpCases)(
+    "hanging up the call that hears you leaves $before open call muted ($name)",
+    (order) => {
+      const first = useVoiceModeStore.getState().joinThread({ threadRef: order.first, title: "1" });
+      if (order.mutedFirst) useVoiceModeStore.getState().toggleThreadMic(first);
+      const second = useVoiceModeStore
+        .getState()
+        .joinThread({ threadRef: order.second, title: "2" });
+      expect(hears(second)).toBe(true);
+
+      useVoiceModeStore.getState().leaveThread(second);
+      expect(useVoiceModeStore.getState().micTargetKey).toBe(first);
+      expect(useVoiceModeStore.getState().micMuted).toBe(true);
+      expect(hears(first)).toBe(false);
+
+      // One click on the remaining call and it hears again.
+      useVoiceModeStore.getState().toggleThreadMic(first);
+      expect(hears(first)).toBe(true);
+    },
+  );
+
+  it.each(startOrders)(
+    "hanging up a call without the mic leaves the call that hears you live ($name)",
+    (order) => {
+      const first = useVoiceModeStore.getState().joinThread({ threadRef: order.first, title: "1" });
+      const second = useVoiceModeStore
+        .getState()
+        .joinThread({ threadRef: order.second, title: "2" });
+      useVoiceModeStore.getState().leaveThread(first);
+      expect(hears(second)).toBe(true);
+    },
+  );
+
   it("handles global mic mute, global speaker mute, and per-thread mute independently", () => {
     const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
     const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Game" });
