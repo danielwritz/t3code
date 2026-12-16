@@ -14,6 +14,7 @@ import {
   AgentFeedbackTrace,
 } from "./agentFeedback.ts";
 import {
+  AuthSessionId,
   GitRefName,
   CheckpointId,
   CheckpointRef,
@@ -4399,6 +4400,11 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   searchThreadStream: "orchestration.searchThreadStream",
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getThreadFamily: "orchestration.getThreadFamily",
+  launchVoiceGoal: "orchestration.launchVoiceGoal",
+  readVoiceGoal: "orchestration.readVoiceGoal",
+  pendingVoiceGoals: "orchestration.pendingVoiceGoals",
+  ackVoiceGoal: "orchestration.ackVoiceGoal",
+  getVoiceThreadStatus: "orchestration.getVoiceThreadStatus",
   getThreadTitles: "orchestration.getThreadTitles",
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
@@ -4612,6 +4618,67 @@ export const OrchestrationV2ThreadFamily = withCompactShellWire(
   }),
 );
 export type OrchestrationV2ThreadFamily = typeof OrchestrationV2ThreadFamily.Type;
+
+const voiceReadIdentity = {
+  requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  origin: Schema.Struct({
+    callId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    environmentId: EnvironmentId,
+    anchorThreadId: ThreadId,
+    groupId: Schema.NullOr(ThreadGroup.fields.id),
+    scope: Schema.Literals(["everything", "local"]),
+  }),
+};
+
+export const OrchestrationV2GetVoiceThreadStatusInput = Schema.Struct({
+  ...voiceReadIdentity,
+  expectedSessionId: AuthSessionId,
+  action: Schema.Struct({ kind: Schema.Literal("status"), threadId: ThreadId }),
+});
+export type OrchestrationV2GetVoiceThreadStatusInput =
+  typeof OrchestrationV2GetVoiceThreadStatusInput.Type;
+
+export const VoiceGoalOwner = Schema.Struct({
+  expectedSessionId: AuthSessionId,
+  origin: voiceReadIdentity.origin,
+});
+export type VoiceGoalOwner = typeof VoiceGoalOwner.Type;
+
+export const VoiceGoalRead = Schema.Struct({
+  ...VoiceGoalOwner.fields,
+  requestId: voiceReadIdentity.requestId,
+});
+export type VoiceGoalRead = typeof VoiceGoalRead.Type;
+
+export const VoiceGoalLaunch = Schema.Struct({
+  ...VoiceGoalRead.fields,
+  // Null may resume an existing intent but cannot create one.
+  objective: Schema.NullOr(NonBlankString.check(Schema.isMaxLength(8_000))),
+});
+export type VoiceGoalLaunch = typeof VoiceGoalLaunch.Type;
+
+export const VoiceGoalAck = Schema.Struct({
+  ...VoiceGoalRead.fields,
+  deliveryId: TrimmedNonEmptyString,
+});
+export type VoiceGoalAck = typeof VoiceGoalAck.Type;
+
+export const VoiceGoalReceipt = Schema.Struct({
+  ...voiceReadIdentity,
+  state: Schema.Literals(["accepted", "running", "waiting", "failed", "cancelled", "complete"]),
+  threadId: ThreadId,
+  runId: Schema.NullOr(RunId),
+  link: Schema.NullOr(Schema.String),
+  nativeStatus: Schema.NullOr(Schema.Literals(["active", "complete"])),
+  deliveryId: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type VoiceGoalReceipt = typeof VoiceGoalReceipt.Type;
+
+const voiceThreadStatus = Schema.Struct({
+  ...voiceReadIdentity,
+  threadId: ThreadId,
+  status: OrchestrationV2ShellThreadStatus,
+});
 
 export const OrchestrationV2GetThreadTitlesInput = Schema.Struct({
   threadIds: Schema.Array(ThreadId),
@@ -5238,6 +5305,26 @@ export const OrchestrationV2RpcSchemas = {
   getThreadFamily: {
     input: OrchestrationV2GetThreadFamilyInput,
     output: OrchestrationV2ThreadFamily,
+  },
+  launchVoiceGoal: {
+    input: VoiceGoalLaunch,
+    output: Schema.NullOr(VoiceGoalReceipt),
+  },
+  readVoiceGoal: {
+    input: VoiceGoalRead,
+    output: Schema.NullOr(VoiceGoalReceipt),
+  },
+  pendingVoiceGoals: {
+    input: VoiceGoalOwner,
+    output: Schema.Array(TrimmedNonEmptyString),
+  },
+  ackVoiceGoal: {
+    input: VoiceGoalAck,
+    output: Schema.Boolean,
+  },
+  getVoiceThreadStatus: {
+    input: OrchestrationV2GetVoiceThreadStatusInput,
+    output: Schema.NullOr(voiceThreadStatus),
   },
   getThreadTitles: {
     input: OrchestrationV2GetThreadTitlesInput,

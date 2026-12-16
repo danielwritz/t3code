@@ -152,6 +152,9 @@ import {
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
+import * as CallThreadStatus from "./orchestration-v2/CallThreadStatus.ts";
+import * as CommandReceiptStore from "./orchestration-v2/CommandReceiptStore.ts";
+import * as VoiceGoalReceipts from "./orchestration-v2/VoiceGoalReceipts.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
@@ -3303,6 +3306,7 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
 );
 
 const layerWsRpc = (
+  voiceGoalState: VoiceGoalReceipts.StateStore,
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
@@ -3396,6 +3400,10 @@ const layerWsRpc = (
         const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
         const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
         const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
+        const getVoiceThreadStatus = yield* CallThreadStatus.make(currentSession);
+        const voiceGoals = yield* VoiceGoalReceipts.make(currentSession, voiceGoalState).pipe(
+          Effect.provide(CommandReceiptStore.layer),
+        );
         const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
         const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
         const review = yield* ReviewService.ReviewService;
@@ -3693,6 +3701,11 @@ const layerWsRpc = (
                   }),
               ),
             ),
+          [ORCHESTRATION_V2_WS_METHODS.getVoiceThreadStatus]: getVoiceThreadStatus,
+          [ORCHESTRATION_V2_WS_METHODS.launchVoiceGoal]: voiceGoals.launch,
+          [ORCHESTRATION_V2_WS_METHODS.readVoiceGoal]: voiceGoals.read,
+          [ORCHESTRATION_V2_WS_METHODS.pendingVoiceGoals]: voiceGoals.pending,
+          [ORCHESTRATION_V2_WS_METHODS.ackVoiceGoal]: voiceGoals.acknowledge,
           [ORCHESTRATION_V2_WS_METHODS.getThreadTitles]: (input) =>
             threadManagement.getThreadTitles(input.threadIds).pipe(
               Effect.mapError(
@@ -5122,6 +5135,8 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sql = yield* SqlClient.SqlClient;
+    const { dbPath } = yield* ServerConfig.ServerConfig;
+    const voiceGoalState = yield* VoiceGoalReceipts.makeState(dbPath);
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
         Effect.provide(
@@ -5130,6 +5145,7 @@ export const layer = Layer.unwrap(
             Layer.unwrap(
               Effect.map(serverBrowser.profileReporter, (reportProfiles) =>
                 layerWsRpc(
+                  voiceGoalState,
                   connection.session,
                   connection.clientAnalyticsProps,
                   serverBrowser,
