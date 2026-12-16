@@ -319,6 +319,55 @@ export function classifyCallControl(utterance: string): VoiceCallControl | null 
   return matchCallControl(text);
 }
 
+export type VoiceCallMoveTarget =
+  | { readonly kind: "everything" }
+  | { readonly kind: "screen" }
+  | { readonly kind: "named"; readonly name: string };
+
+const SCREEN_TARGET =
+  /^(?:here|this|this one|current|current one|(?:thread|one) on (?:my )?screen)$/;
+
+// The whole sentence is the command. "Go back to everything we said about the lamps" and "resume
+// everything" are requests for the thread, and it must still get them.
+const BACK_TO_EVERYTHING =
+  /^(?:(?:ok|okay|so|and|now|please|hey|let's|lets|can|could|you|i|want|to|take|bring|move|transfer|put|switch|get|go|come|me|us|this|the|my|call) )*(?:back|return) to everything(?: (?:thread|chat|call|now|please|then|thanks))*$/;
+
+/**
+ * Where a spoken "move this call to …" or "back to Everything" sends the call, after the same
+ * guards as `classifyCallControl`. Null when it is not one, or names no target.
+ */
+export function callMoveTarget(utterance: string): VoiceCallMoveTarget | null {
+  const control = classifyCallControl(utterance);
+  if (control !== "transfer-call" && control !== "resume-everything") return null;
+  const normalized = normalize(utterance);
+  const text = CORRECTION.test(normalized)
+    ? (normalized.split(CORRECTION).pop()?.trim() ?? "")
+    : normalized;
+  if (control === "resume-everything") {
+    return BACK_TO_EVERYTHING.test(text) ? { kind: "everything" } : null;
+  }
+  const match = TRANSFER_CALL.exec(text);
+  if (!match) return null;
+  const target = text
+    .slice(match.index + match[0].length)
+    .trim()
+    .replace(/^with a (?:new )?call\b/, "")
+    .trim()
+    .replace(/^(?:over|across)\b/, "")
+    .trim()
+    .replace(/^(?:to|into|onto|for)\b/, "")
+    .trim()
+    .replace(/^the\b/, "")
+    .trim()
+    .replace(/\b(?:please|now|right now)$/, "")
+    .trim()
+    .replace(/\b(?:thread|chat)$/, "")
+    .trim();
+  if (target.length === 0) return null;
+  if (target === "everything") return { kind: "everything" };
+  return SCREEN_TARGET.test(target) ? { kind: "screen" } : { kind: "named", name: target };
+}
+
 export interface VoiceControlPort {
   readonly apply: (control: VoiceCallControl) => void;
 }

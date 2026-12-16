@@ -32,7 +32,7 @@ import {
   VoiceMicCapture,
   type CapturedVoiceUtterance,
 } from "./voiceMicCapture";
-import { useVoiceModeStore, type VoiceThreadSession } from "./voiceModeStore";
+import { useVoiceModeStore, voiceDeliveryRef, type VoiceThreadSession } from "./voiceModeStore";
 import type { VoiceNarrationQueue } from "./voiceNarrationQueue";
 import { playSoftVoiceChime, voiceNarrationQueue } from "./voiceNarrationQueue";
 import { capWhisperText, StreamingSentenceExtractor } from "./voiceTextFormatter";
@@ -43,6 +43,7 @@ import {
   createVoiceEndpointCoordinator,
   type VoiceUtteranceRef,
 } from "./assistant/voiceEndpointing";
+import { moveVoiceCallBySpeech } from "./voiceCallIntents";
 import { createVoiceToneTracker } from "./voiceTone";
 import { dispatchVoiceUtterance } from "./voiceTurnDispatch";
 
@@ -65,6 +66,8 @@ export interface VoiceRuntimeDrivers {
   readonly createLiveSpeechStream: typeof createLiveSpeechStream;
   readonly prewarmSpeech: typeof prewarmVoiceSpeech;
   readonly dispatchUtterance: typeof dispatchVoiceUtterance;
+  /** A spoken "move this call to …" or "back to Everything" on the call `fromKey`. */
+  readonly moveCallBySpeech: (fromKey: string, words: string) => boolean;
   readonly narrationQueue: Pick<
     VoiceNarrationQueue,
     | "setEnvironmentCapabilities"
@@ -93,6 +96,7 @@ const DEFAULT_RUNTIME_DRIVERS: VoiceRuntimeDrivers = {
   createLiveSpeechStream,
   prewarmSpeech: prewarmVoiceSpeech,
   dispatchUtterance: dispatchVoiceUtterance,
+  moveCallBySpeech: moveVoiceCallBySpeech,
   narrationQueue: voiceNarrationQueue,
   playChime: playSoftVoiceChime,
   probeLocalKokoro: probeLocalKokoroTts,
@@ -630,14 +634,15 @@ function createVoiceUtteranceQueue(initial: {
       while (refs.pendingUtterances.current.length > 0) {
         const next = refs.pendingUtterances.current.shift()!;
         const store = useVoiceModeStore.getState();
-        const targetSession = store.sessions[next.targetKey];
-        if (!targetSession) {
+        const threadKey = next.targetKey;
+        const threadRef = voiceDeliveryRef(store, threadKey);
+        if (!threadRef) {
           next.liveStream?.cancel();
           continue;
         }
 
         const abort = new AbortController();
-        refs.activeDispatch.current = { threadKey: targetSession.threadKey, abort };
+        refs.activeDispatch.current = { threadKey, abort };
 
         const hasLivePreview = Boolean(
           store.liveTranscript.trim() || store.liveTranscriptTentative.trim(),
@@ -648,17 +653,17 @@ function createVoiceUtteranceQueue(initial: {
           micError: null,
           ...(!hasLivePreview && !next.liveStream ? { liveTranscript: m(msg("Sending…")) } : {}),
         });
-        store.patchSession(targetSession.threadKey, { phase: "sending", lastError: null });
+        store.patchSession(threadKey, { phase: "sending", lastError: null });
 
         try {
           const drivers = refs.drivers.current;
-          const shell = drivers.getShell(targetSession.threadRef) ?? refs.targetShell.current;
+          const shell = drivers.getShell(threadRef) ?? refs.targetShell.current;
           const providers = drivers.readProviders
-            ? drivers.readProviders(targetSession.threadRef.environmentId)
-            : refs.providers.current.get(targetSession.threadRef.environmentId);
+            ? drivers.readProviders(threadRef.environmentId)
+            : refs.providers.current.get(threadRef.environmentId);
           const dest = refs.speechDest.current;
           const result = await drivers.dispatchUtterance(next.utterance, {
-            threadRef: targetSession.threadRef,
+            threadRef,
             modelSelection: shell?.modelSelection,
             runtimeMode: shell?.runtimeMode,
             threadRunning: threadRuntimeIsActive(shell?.runtime),
@@ -669,11 +674,11 @@ function createVoiceUtteranceQueue(initial: {
             ...(dest.cloudProvider ? { cloudSpeechProvider: dest.cloudProvider } : {}),
             ...(dest.cloudModel ? { cloudSpeechModel: dest.cloudModel } : {}),
             ...(next.liveStream ? { liveStream: next.liveStream } : {}),
-            ...(store.settings.fastConversation &&
-            refs.fastConversation.current?.has(targetSession.threadKey)
+            moveCall: (words) => drivers.moveCallBySpeech(threadKey, words),
+            ...(store.settings.fastConversation && refs.fastConversation.current?.has(threadKey)
               ? {
                   converse: (transcript: string) =>
-                    refs.fastConversation.current?.converse(targetSession.threadKey, transcript) ??
+                    refs.fastConversation.current?.converse(threadKey, transcript) ??
                     Promise.resolve("handoff" as const),
                 }
               : {}),
@@ -697,11 +702,11 @@ function createVoiceUtteranceQueue(initial: {
           const capturingNow =
             refs.utteranceTargetKey.current !== null || refs.held.current !== null;
           const capturingSameThread =
-            refs.utteranceTargetKey.current === targetSession.threadKey ||
-            refs.held.current?.targetKey === targetSession.threadKey;
+            refs.utteranceTargetKey.current === threadKey ||
+            refs.held.current?.targetKey === threadKey;
           const postMicPhase = latestStore.micMuted ? "idle" : "listening";
           if (result) {
-            latestStore.patchSession(targetSession.threadKey, {
+            latestStore.patchSession(threadKey, {
               ...(capturingSameThread ? {} : { phase: "thinking" }),
               inputRouteLabel: result.routeLabel,
               lastError: null,
@@ -716,9 +721,8 @@ function createVoiceUtteranceQueue(initial: {
             }
           } else {
             if (!capturingSameThread) {
-              latestStore.patchSession(targetSession.threadKey, {
-                phase:
-                  latestStore.micTargetKey === targetSession.threadKey ? "listening" : "watching",
+              latestStore.patchSession(threadKey, {
+                phase: latestStore.micTargetKey === threadKey ? "listening" : "watching",
               });
             }
             if (!capturingNow) {
@@ -737,10 +741,8 @@ function createVoiceUtteranceQueue(initial: {
           const latestStore = useVoiceModeStore.getState();
           const capturingNow =
             refs.utteranceTargetKey.current !== null || refs.held.current !== null;
-          latestStore.patchSession(targetSession.threadKey, {
-            ...(refs.utteranceTargetKey.current === targetSession.threadKey
-              ? {}
-              : { phase: "error" }),
+          latestStore.patchSession(threadKey, {
+            ...(refs.utteranceTargetKey.current === threadKey ? {} : { phase: "error" }),
             lastError: message,
           });
           latestStore.setMicState({
@@ -831,7 +833,7 @@ function createVoiceUtteranceQueue(initial: {
       liveStream?.cancel();
       liveStream = null;
     }
-    if (!(held.targetKey in useVoiceModeStore.getState().sessions)) {
+    if (!voiceDeliveryRef(useVoiceModeStore.getState(), held.targetKey)) {
       liveStream?.cancel();
       return;
     }
@@ -937,6 +939,7 @@ export function VoiceModeRuntime(
 
   const sessionOrder = useVoiceModeStore((s) => s.sessionOrder);
   const sessions = useVoiceModeStore((s) => s.sessions);
+  const transferredFrom = useVoiceModeStore((s) => s.transferredFrom);
   const micTargetKey = useVoiceModeStore((s) => s.micTargetKey);
   const micMuted = useVoiceModeStore((s) => s.micMuted);
   const speakerMuted = useVoiceModeStore((s) => s.speakerMuted);
@@ -1014,24 +1017,27 @@ export function VoiceModeRuntime(
   const shouldCaptureMic =
     activeCount > 0 && !micMuted && micTargetKey !== null && props.paused !== true;
 
-  // Cancel queued or in-flight dispatches ONLY for threads the user explicitly left.
+  // Cancel queued or in-flight dispatches ONLY for threads the user explicitly left. A thread a
+  // call moved away from still gets what was spoken to it, until the moved call ends.
   // Muting the mic stops capture only and never aborts a finished utterance.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts pending voice uploads only when the user leaves that thread's call
   useEffect(() => {
+    const deliverable = (key: string) =>
+      voiceDeliveryRef({ sessions, transferredFrom }, key) !== null;
     const held = heldStitchRef.current;
-    if (held && !(held.targetKey in sessions)) {
+    if (held && !deliverable(held.targetKey)) {
       queue.dropHeld();
     }
     const kept: typeof pendingUtterancesRef.current = [];
     for (const entry of pendingUtterancesRef.current) {
-      if (entry.targetKey in sessions) {
+      if (deliverable(entry.targetKey)) {
         kept.push(entry);
       } else {
         entry.liveStream?.cancel();
       }
     }
     pendingUtterancesRef.current = kept;
-    if (utteranceTargetKeyRef.current && !(utteranceTargetKeyRef.current in sessions)) {
+    if (utteranceTargetKeyRef.current && !deliverable(utteranceTargetKeyRef.current)) {
       streamTokenRef.current += 1;
       activeLiveStreamRef.current?.cancel();
       activeLiveStreamRef.current = null;
@@ -1043,7 +1049,7 @@ export function VoiceModeRuntime(
       });
     }
     const active = activeDispatchRef.current;
-    if (active && !(active.threadKey in sessions)) {
+    if (active && !deliverable(active.threadKey)) {
       active.abort.abort();
       activeDispatchRef.current = null;
     }
@@ -1055,6 +1061,7 @@ export function VoiceModeRuntime(
     queue,
     sessions,
     streamTokenRef,
+    transferredFrom,
     utteranceTargetKeyRef,
   ]);
 
@@ -1310,7 +1317,7 @@ export function VoiceModeRuntime(
         utteranceTargetKeyRef.current = null;
         const liveStream = activeLiveStreamRef.current;
         activeLiveStreamRef.current = null;
-        if (!targetKey || !(targetKey in store.sessions)) {
+        if (!targetKey || !voiceDeliveryRef(store, targetKey)) {
           resumingHeldRef.current = false;
           liveStream?.cancel();
           store.setMicState({

@@ -20,6 +20,7 @@ import { SidebarVoiceBadge } from "./SidebarVoiceBadge";
 import { ThreadVoiceCallButton } from "./ThreadVoiceCallButton";
 import { VoiceOrbAppearanceSettings } from "./VoiceOrbAppearanceSettings";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
+import { ThreadVoiceCard } from "./VoiceOrbPopover";
 import { VoiceSettingsPopover } from "./VoiceSettingsPopover";
 import { VoiceUserMessageContent } from "./VoiceUserMessageContent";
 import { ORB_CANVAS, readBarHalfHeights, readWavePeak } from "./voiceOrbModel";
@@ -649,6 +650,50 @@ describe("Voice Mode UI indicators & mute controls", () => {
     await expect.element(card).not.toBeInTheDocument();
     expect(useVoiceModeStore.getState().sessionOrder).toEqual([garden]);
     expect(orbMuted(garden)).toBe(false);
+  });
+
+  it("moves a call from its card to the thread on screen and back to Everything, mute kept", async () => {
+    using _voiceStore = useCleanVoiceStore();
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Everything" });
+    // Muted, so the headless browser never asks for a mic or plays the spoken line.
+    useVoiceModeStore.getState().setMicMuted(true);
+    useVoiceModeStore.getState().setSpeakerMuted(true);
+    const moved: string[] = [];
+    const card = (threadKey: string) => (
+      <ThreadVoiceCard
+        threadKey={threadKey}
+        pinned
+        onTogglePin={() => {}}
+        onClose={() => {}}
+        moveHere={threadKey === keyA ? { threadRef: refB, title: "Garden" } : null}
+        backToEverything={threadKey === keyB ? { threadRef: refA, title: "Everything" } : null}
+        onMoved={(key) => moved.push(key)}
+      />
+    );
+    await using screen = await render(card(keyA));
+    const state = () => useVoiceModeStore.getState();
+
+    expect(page.getByRole("button", { name: "Back to Everything" }).query()).toBeNull();
+    await page.getByRole("button", { name: "Move call here" }).click();
+    expect(moved).toEqual([keyB]);
+    expect(state().sessionOrder).toEqual([keyB]);
+    expect(state().micTargetKey).toBe(keyB);
+    expect(state().micMuted).toBe(true);
+    expect(state().speakerMuted).toBe(true);
+    expect(state().sessions[keyB]?.lastCaption).toBe("You’re now talking to Garden.");
+
+    await screen.rerender(card(keyB));
+    expect(page.getByRole("button", { name: "Move call here" }).query()).toBeNull();
+    await page.getByRole("button", { name: "Back to Everything" }).click();
+    expect(moved).toEqual([keyB, keyA]);
+    expect(state().sessionOrder).toEqual([keyA]);
+    expect(state().micMuted).toBe(true);
+    expect(state().sessions[keyA]?.lastCaption).toBe("You’re now talking to Everything.");
+
+    await screen.rerender(card(keyA));
+    await page.getByRole("button", { name: "Hang up Everything" }).click();
+    expect(state().sessionOrder).toEqual([]);
+    expect(state().transferredFrom).toEqual({});
   });
 
   const secondCallCases = startOrders.flatMap((order) => [

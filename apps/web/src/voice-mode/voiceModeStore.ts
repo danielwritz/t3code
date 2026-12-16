@@ -100,10 +100,23 @@ export interface VoiceFastUsage {
   readonly costUsd: number | null;
 }
 
+export interface VoiceTransferredCall {
+  /** The old thread, still owed delivery of speech captured before the transfer. */
+  readonly threadRef: ScopedThreadRef;
+  /** The call it moved to; ending that call cancels the leftovers. */
+  readonly toKey: string;
+}
+
+export type VoiceCallTransferResult =
+  | { readonly ok: true; readonly threadKey: string }
+  | { readonly ok: false; readonly reason: "no-call" | "same-thread" | "target-open" };
+
 export interface VoiceModeState {
   readonly settings: VoiceModeSettings;
   readonly sessions: Readonly<Record<string, VoiceThreadSession>>;
   readonly sessionOrder: ReadonlyArray<string>;
+  /** Calls moved to another thread, keyed by the old thread's key. */
+  readonly transferredFrom: Readonly<Record<string, VoiceTransferredCall>>;
   readonly micTargetKey: string | null;
   readonly micMuted: boolean;
   readonly speakerMuted: boolean;
@@ -135,6 +148,11 @@ export interface VoiceModeState {
     readonly focusMic?: boolean;
   }) => string;
   leaveThread: (threadKey: string) => void;
+  /** Moves one call to another thread: same orb slot, mute and mic ownership. */
+  transferCall: (
+    fromKey: string,
+    to: { readonly threadRef: ScopedThreadRef; readonly title: string },
+  ) => VoiceCallTransferResult;
   toggleThread: (input: { readonly threadRef: ScopedThreadRef; readonly title: string }) => boolean;
   leaveAll: () => void;
   setMicTarget: (threadKey: string | null) => void;
@@ -374,10 +392,30 @@ function saveSettings(settings: VoiceModeSettings): void {
   }
 }
 
+/** Where a clip captured for `key` goes: its open call, or the thread its call moved away from. */
+export function voiceDeliveryRef(
+  state: Pick<VoiceModeState, "sessions" | "transferredFrom">,
+  key: string,
+): ScopedThreadRef | null {
+  return state.sessions[key]?.threadRef ?? state.transferredFrom[key]?.threadRef ?? null;
+}
+
+function withoutTransfersInvolving(
+  transferredFrom: Readonly<Record<string, VoiceTransferredCall>>,
+  key: string,
+): Readonly<Record<string, VoiceTransferredCall>> {
+  const next: Record<string, VoiceTransferredCall> = {};
+  for (const [fromKey, entry] of Object.entries(transferredFrom)) {
+    if (fromKey !== key && entry.toKey !== key) next[fromKey] = entry;
+  }
+  return next;
+}
+
 function createInitialRuntimeState() {
   return {
     sessions: {} as Readonly<Record<string, VoiceThreadSession>>,
     sessionOrder: [] as ReadonlyArray<string>,
+    transferredFrom: {} as Readonly<Record<string, VoiceTransferredCall>>,
     micTargetKey: null as string | null,
     micMuted: false,
     speakerMuted: false,
@@ -442,6 +480,8 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
       const nextOrder = state.sessionOrder.includes(key)
         ? state.sessionOrder
         : [...state.sessionOrder, key];
+      const nextTransferredFrom = { ...state.transferredFrom };
+      delete nextTransferredFrom[key];
 
       const nextSessions: Record<string, VoiceThreadSession> = {
         ...state.sessions,
@@ -461,6 +501,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
       return {
         sessions: nextSessions,
         sessionOrder: nextOrder,
+        transferredFrom: nextTransferredFrom,
         micTargetKey: nextMicTarget,
         dockCollapsed: false,
         // Starting a call is a wish to talk to it: the new call hears you, the others do not.
@@ -494,6 +535,8 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
       return {
         sessions: nextSessions,
         sessionOrder: nextOrder,
+        transferredFrom:
+          nextOrder.length === 0 ? {} : withoutTransfersInvolving(state.transferredFrom, threadKey),
         micTargetKey: nextMicTarget,
         ...(handsMicOn ? micMutedPatch(true) : {}),
         ...(nextOrder.length === 0
@@ -514,6 +557,44 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
           : {}),
       };
     });
+  },
+
+  transferCall: (fromKey, { threadRef, title }) => {
+    const state = get();
+    const from = state.sessions[fromKey];
+    if (!from) return { ok: false, reason: "no-call" };
+    const toKey = scopedThreadKey(threadRef);
+    if (toKey === fromKey) return { ok: false, reason: "same-thread" };
+    if (toKey in state.sessions) return { ok: false, reason: "target-open" };
+
+    const micMoves = state.micTargetKey === fromKey;
+    const nextSessions: Record<string, VoiceThreadSession> = { ...state.sessions };
+    delete nextSessions[fromKey];
+    nextSessions[toKey] = {
+      threadKey: toKey,
+      threadRef,
+      title,
+      muted: from.muted,
+      phase: micMoves ? "listening" : "watching",
+      joinedAt: Date.now(),
+      lastCaption: null,
+      lastError: null,
+      inputRouteLabel: null,
+      directAudioSupported: false,
+    };
+    const nextTransferredFrom: Record<string, VoiceTransferredCall> = {};
+    for (const [key, entry] of Object.entries(state.transferredFrom)) {
+      if (key === toKey) continue;
+      nextTransferredFrom[key] = entry.toKey === fromKey ? { ...entry, toKey } : entry;
+    }
+    nextTransferredFrom[fromKey] = { threadRef: from.threadRef, toKey };
+    set({
+      sessions: nextSessions,
+      sessionOrder: state.sessionOrder.map((id) => (id === fromKey ? toKey : id)),
+      transferredFrom: nextTransferredFrom,
+      micTargetKey: micMoves ? toKey : state.micTargetKey,
+    });
+    return { ok: true, threadKey: toKey };
   },
 
   toggleThread: ({ threadRef, title }) => {

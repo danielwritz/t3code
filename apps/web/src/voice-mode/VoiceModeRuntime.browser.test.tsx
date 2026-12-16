@@ -3,6 +3,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, fakeTimers, render } from "../../test/render";
+import { moveVoiceCallBySpeech } from "./voiceCallIntents";
 import { DIRECT_AUDIO_BRIEF_PROMPT } from "./voiceMessageFormat";
 import type { VoiceMicCaptureConfig } from "./voiceMicCapture";
 import { VoiceModeRuntime, type VoiceRuntimeDrivers } from "./VoiceModeRuntime";
@@ -1001,6 +1002,122 @@ describe("Voice clip stitching", () => {
     await advance(5_000);
     expect(harness.dispatched).toEqual([]);
     expect(useVoiceModeStore.getState().stitchPending).toBe(false);
+  });
+
+  it("still sends speech spoken to a thread whose call moved away, and cancels it when the moved call ends", async () => {
+    using harness = stitchHarness({ graceMs: 0 });
+    const sent: Array<{ readonly firstSample: number; readonly thread: string }> = [];
+    const signals: AbortSignal[] = [];
+    const releases: Array<() => void> = [];
+    harness.dispatchSpy.mockImplementation(
+      (
+        utterance: { readonly pcm16k: Float32Array },
+        context: {
+          readonly threadRef: { readonly threadId: string };
+          readonly signal: AbortSignal;
+        },
+      ) => {
+        sent.push({
+          firstSample: Math.round(utterance.pcm16k[0] ?? 0),
+          thread: context.threadRef.threadId,
+        });
+        signals.push(context.signal);
+        return new Promise((resolve) =>
+          releases.push(() =>
+            resolve({ route: "local-stt", transcript: "sent", routeLabel: "Local STT" }),
+          ),
+        );
+      },
+    );
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using _screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+
+    await act(async () => {
+      for (const id of [1, 2]) {
+        harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+        harness.mic().onUtterance(makeUtterance(id));
+      }
+    });
+    await act(async () => {
+      useVoiceModeStore.getState().transferCall(keyA, { threadRef: refB, title: "Thread B" });
+    });
+    expect(useVoiceModeStore.getState().sessionOrder).toEqual([scopedThreadKey(refB)]);
+    expect(signals[0]!.aborted).toBe(false);
+
+    await act(async () => {
+      releases[0]!();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sent).toEqual([
+      { firstSample: 1, thread: "thread-a" },
+      { firstSample: 2, thread: "thread-a" },
+    ]);
+
+    await act(async () => {
+      useVoiceModeStore.getState().leaveThread(scopedThreadKey(refB));
+    });
+    expect(useVoiceModeStore.getState().sessionOrder).toEqual([]);
+    expect(signals[1]!.aborted).toBe(true);
+    expect(sent.map((entry) => entry.thread)).not.toContain("thread-b");
+  });
+
+  it("moves the call when the user says so, and sends those words to no thread", async () => {
+    using harness = stitchHarness({ graceMs: 0 });
+    const heard = ["Move this call to Garden.", "Plant the tulips."];
+    const sent: string[] = [];
+    const announce = vi.fn();
+    harness.dispatchSpy.mockImplementation((utterance, context) =>
+      dispatchVoiceUtterance(utterance, {
+        ...context,
+        drivers: {
+          startTurn: async (input) => {
+            sent.push(`${input.input.threadId}: ${input.input.message.text}`);
+          },
+        },
+      }),
+    );
+    const drivers: Partial<VoiceRuntimeDrivers> = {
+      ...harness.drivers,
+      createLiveSpeechStream: () => {
+        const text = heard.shift() ?? "";
+        return {
+          feed: () => {},
+          finish: async () => ({ text, routeLabel: "Live Local STT" }),
+          cancel: () => {},
+          closed: Promise.resolve(),
+        } as never;
+      },
+      moveCallBySpeech: (fromKey, words) =>
+        moveVoiceCallBySpeech(fromKey, words, {
+          threads: () => [{ threadRef: refB, title: "Garden" }],
+          everything: () => null,
+          screenThread: () => null,
+          announce,
+        }),
+    };
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Notes" });
+    await using _screen = await render(<VoiceModeRuntime drivers={drivers} />);
+
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.mic().onUtterance(makeUtterance(1));
+    });
+    await vi.waitFor(() =>
+      expect(useVoiceModeStore.getState().sessionOrder).toEqual([scopedThreadKey(refB)]),
+    );
+    expect(announce).toHaveBeenCalledExactlyOnceWith(
+      scopedThreadKey(refB),
+      "You’re now talking to Garden.",
+    );
+
+    await act(async () => {
+      harness.mic().onSpeechStart(false, [new Float32Array(1_600)]);
+      harness.mic().onUtterance(makeUtterance(2));
+    });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatch(/^thread-b: Plant the tulips\./);
+    expect(sent.join("\n")).not.toMatch(/Move this call/);
   });
 
   it("sends at once in push-to-talk or with Stitch pauses off", async () => {

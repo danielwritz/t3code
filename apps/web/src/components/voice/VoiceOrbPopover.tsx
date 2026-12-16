@@ -3,6 +3,8 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
+  ArrowRightLeftIcon,
+  CornerUpLeftIcon,
   MicIcon,
   MicOffIcon,
   PhoneOffIcon,
@@ -17,6 +19,7 @@ import type { ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { moveVoiceCall, type VoiceCallTarget } from "../../voice-mode/voiceCallIntents";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { voiceNarrationQueue } from "../../voice-mode/voiceNarrationQueue";
 import { Badge } from "../ui/badge";
@@ -125,6 +128,11 @@ export function ThreadVoiceCard(props: {
   readonly pinned: boolean;
   readonly onTogglePin: () => void;
   readonly onClose: () => void;
+  /** The thread on screen, when it has no call: this call can move there. */
+  readonly moveHere: VoiceCallTarget | null;
+  /** The Everything thread, when it has no call. */
+  readonly backToEverything: VoiceCallTarget | null;
+  readonly onMoved: (threadKey: string) => void;
 }) {
   const gt = useGT();
   const session = useVoiceModeStore((s) => s.sessions[props.threadKey]);
@@ -145,6 +153,11 @@ export function ThreadVoiceCard(props: {
   const leaveAll = useVoiceModeStore((s) => s.leaveAll);
   if (!session) return null;
 
+  const { moveHere, backToEverything } = props;
+  const moveTo = (target: VoiceCallTarget) => {
+    const movedKey = moveVoiceCall(props.threadKey, target);
+    if (movedKey) props.onMoved(movedKey);
+  };
   const whispering = speakingHere && speakingKind === "whisper";
   const liveWords = isMicTarget && Boolean(liveTranscript.trim() || liveTranscriptTentative.trim());
   const capturing = isMicTarget && (micPhase === "speech-detected" || pttActive);
@@ -272,6 +285,32 @@ export function ThreadVoiceCard(props: {
           >
             <SquareIcon aria-hidden className="size-3 fill-current" />
           </SharedTooltipTrigger>
+        ) : null}
+
+        {moveHere ? (
+          <Button
+            type="button"
+            size="xs-pill"
+            variant="outline"
+            data-voice-move-here
+            onClick={() => moveTo(moveHere)}
+          >
+            <ArrowRightLeftIcon aria-hidden className="size-3.5" />
+            {gt`Move call here`}
+          </Button>
+        ) : null}
+
+        {backToEverything ? (
+          <Button
+            type="button"
+            size="xs-pill"
+            variant="outline"
+            data-voice-back-to-everything
+            onClick={() => moveTo(backToEverything)}
+          >
+            <CornerUpLeftIcon aria-hidden className="size-3.5" />
+            {gt`Back to Everything`}
+          </Button>
         ) : null}
 
         <span className="ml-auto flex min-w-0 items-center gap-0.5">
