@@ -369,13 +369,17 @@ export function callMoveTarget(utterance: string): VoiceCallMoveTarget | null {
 }
 
 const OPEN_THREAD =
-  /^(?:(?:ok|okay|so|and|now|hey|please|can you|could you|would you|will you|let's|lets|i want to|i'd like to|i wanna) )*(?:take me (?:over |back )?to|go (?:over |back )?to|show me|open(?: up)?|bring up|pull up|jump to)\b/;
+  /^(?:(?:ok|okay|so|and|now|hey|please|can you|could you|would you|will you|let's|lets|i want to|i'd like to|i wanna) )*(take me (?:over |back )?to|go (?:over |back )?to|show me|open(?: up)?|bring up|pull up|jump to)\b/;
 
 /**
  * The thread name in a spoken "take me to / open / show me <name>", which changes the screen only.
  * The whole sentence must be the request: a sentence that only mentions a thread opens nothing.
+ * `partOfTitle`: the name may be part of a longer title. "Show me the porch light" asks about a
+ * thing, not a thread, unless the user says "thread", or "take me to" or "go to".
  */
-export function openThreadTarget(utterance: string): { readonly name: string } | null {
+export function openThreadTarget(
+  utterance: string,
+): { readonly name: string; readonly partOfTitle: boolean } | null {
   if (isHoldOrUnfinished(utterance)) return null;
   const normalized = normalize(utterance);
   const text = CORRECTION.test(normalized)
@@ -394,8 +398,9 @@ export function openThreadTarget(utterance: string): { readonly name: string } |
   if (control !== null && control !== "navigate") return null;
   const match = OPEN_THREAD.exec(text);
   if (!match) return null;
-  const name = text
-    .slice(match[0].length)
+  const rest = text.slice(match[0].length);
+  const partOfTitle = /^(?:take|go)\b/.test(match[1] ?? "") || /\b(?:thread|chat)\b/.test(rest);
+  const name = rest
     .trim()
     .replace(/^(?:the|my|our)\b/, "")
     .trim()
@@ -403,7 +408,7 @@ export function openThreadTarget(utterance: string): { readonly name: string } |
     .trim()
     .replace(/\b(?:thread|chat)$/, "")
     .trim();
-  return name.length > 0 ? { name } : null;
+  return name.length > 0 ? { name, partOfTitle } : null;
 }
 
 export interface VoiceControlPort {

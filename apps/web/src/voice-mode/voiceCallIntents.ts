@@ -206,11 +206,15 @@ function editDistance(a: string, b: string): number {
  * 1 for the exact title, a little less for a name that sounds like it or like a run of its words.
  * A one-word name must be the whole title, as for moving a call: "go to sleep" opens nothing.
  */
-function nameLikeness(name: ReadonlyArray<string>, title: ReadonlyArray<string>): number {
+function nameLikeness(
+  name: ReadonlyArray<string>,
+  title: ReadonlyArray<string>,
+  partOfTitle: boolean,
+): number {
   if (name.length === 0 || title.length < name.length) return 0;
   const wanted = name.join(" ");
   if (title.join(" ") === wanted) return 1;
-  if (name.length === 1) return 0;
+  if (name.length === 1 || (!partOfTitle && title.length > name.length)) return 0;
   let best = 0;
   for (let start = 0; start + name.length <= title.length; start++) {
     const spoken = soundAlike(wanted);
@@ -226,10 +230,14 @@ type NameMatch =
   | { readonly kind: "two"; readonly threads: readonly [VoiceCallTarget, VoiceCallTarget] }
   | { readonly kind: "none" };
 
-function matchThreadName(name: string, threads: ReadonlyArray<VoiceCallTarget>): NameMatch {
+function matchThreadName(
+  name: string,
+  threads: ReadonlyArray<VoiceCallTarget>,
+  partOfTitle: boolean,
+): NameMatch {
   const words = nameWords(name);
   const ranked = threads
-    .map((thread) => ({ thread, score: nameLikeness(words, nameWords(thread.title)) }))
+    .map((thread) => ({ thread, score: nameLikeness(words, nameWords(thread.title), partOfTitle) }))
     .filter((entry) => entry.score >= NAME_MATCH)
     .toSorted((a, b) => b.score - a.score);
   const [first, second] = ranked;
@@ -269,7 +277,7 @@ function chosenThread(
   const text = titleWords(words).trim();
   if (/^(?:(?:the|i meant|i mean) )*first(?: one)?$/.test(text)) return threads[0];
   if (/^(?:(?:the|i meant|i mean) )*(?:second|other|last)(?: one)?$/.test(text)) return threads[1];
-  const named = matchThreadName(openThreadTarget(words)?.name ?? text, threads);
+  const named = matchThreadName(openThreadTarget(words)?.name ?? text, threads, true);
   return named.kind === "one" ? named.thread : null;
 }
 
@@ -312,7 +320,7 @@ export function openVoiceThreadBySpeech(
   if (!target) return false;
   const everything = target.name === "everything" ? deps.everything() : null;
   if (everything) return openOnScreen(callKey, everything, deps);
-  const match = matchThreadName(target.name, deps.threads());
+  const match = matchThreadName(target.name, deps.threads(), target.partOfTitle);
   if (match.kind === "one") return openOnScreen(callKey, match.thread, deps);
   if (match.kind === "two") {
     const [first, second] = match.threads;
@@ -323,7 +331,7 @@ export function openVoiceThreadBySpeech(
     );
     return true;
   }
-  const archived = matchThreadName(target.name, deps.archived());
+  const archived = matchThreadName(target.name, deps.archived(), target.partOfTitle);
   if (archived.kind === "one") {
     deps.announce(
       callKey,

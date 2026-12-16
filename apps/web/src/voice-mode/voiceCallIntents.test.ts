@@ -138,6 +138,7 @@ describe("openVoiceThreadBySpeech", () => {
   const hallPlural = thread("thread-hall-lamps-2", "Hall lamps");
   const hallLamp = thread("thread-hall-lamp", "Hall lamp");
   const shelf = thread("thread-shelf", "Library shelf");
+  const porch = thread("thread-porch", "Make the porch light warm white");
   const station = {
     threadRef: scopeThreadRef("env-remote" as EnvironmentId, "thread-station" as ThreadId),
     title: "Weather station",
@@ -150,7 +151,17 @@ describe("openVoiceThreadBySpeech", () => {
     const opened: string[] = [];
     let clock = Date.parse("2026-12-16T18:25:00.000Z");
     const deps: SpokenOpenDeps = {
-      threads: () => [notes, hub, garden, gardenLamps, kitchenLamps, hallPlural, hallLamp, station],
+      threads: () => [
+        notes,
+        hub,
+        garden,
+        gardenLamps,
+        kitchenLamps,
+        hallPlural,
+        hallLamp,
+        porch,
+        station,
+      ],
       archived: () => [shelf],
       everything: () => hub,
       screenThread: () => options.shown ?? notes,
@@ -178,7 +189,8 @@ describe("openVoiceThreadBySpeech", () => {
 
   it.each([
     { words: "Open Garden lamps", to: "thread-garden-lamps" },
-    { words: "Can you show me kitchen lamps?", to: "thread-kitchen-lamps" },
+    { words: "Can you show me the kitchen lamps thread?", to: "thread-kitchen-lamps" },
+    { words: "Take me to kitchen lamps", to: "thread-kitchen-lamps" },
     { words: "Okay, go to the garden thread please", to: "thread-garden" },
     { words: "Take me to the weather station", to: "thread-station" },
     { words: "Take me to Everything", to: "thread-hub" },
@@ -249,6 +261,9 @@ describe("openVoiceThreadBySpeech", () => {
 
   it.each([
     "Take me to the tulip bulbs",
+    "Show me the porch light",
+    "Can you show me kitchen lamps?",
+    "Show me the lamps on a timer",
     "The garden lamps thread is done.",
     "I'll open garden lamps later",
     "Don't open garden lamps",

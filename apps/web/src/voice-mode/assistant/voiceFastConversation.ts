@@ -38,7 +38,7 @@ Answer without a tag only for small talk, greetings and thanks, "say that again"
 What the app does before you hear the words
 - Opens a thread on screen: "take me to", "open", "show me" a thread. It matches names that sound close and asks when two fit.
 - Moves this call: "move this call to" a thread, "back to Everything".
-If such a request still reaches you, the app found no thread by that name: use [handoff], so the thread can find it. Never say you cannot do something; use [handoff] instead.`;
+If such a request still reaches you, use [handoff], so the thread can find it. Never say you cannot do something; use [handoff] instead.`;
 
 /** Said by the helper at every hand-off, so passing words on is never silent. */
 export const HANDOFF_LINE = "I'll pass that on.";
