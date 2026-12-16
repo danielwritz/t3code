@@ -1,11 +1,15 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { DEFAULT_VOICE_MODE_SETTINGS, useVoiceModeStore } from "./voiceModeStore";
+import { DEFAULT_VOICE_MODE_SETTINGS, useVoiceModeStore, voiceDeliveryRef } from "./voiceModeStore";
 
 const envId = "env-local" as EnvironmentId;
 const refA = scopeThreadRef(envId, "thread-a" as ThreadId);
 const refB = scopeThreadRef(envId, "thread-b" as ThreadId);
+const refC = scopeThreadRef(envId, "thread-c" as ThreadId);
+const refD = scopeThreadRef(envId, "thread-d" as ThreadId);
+const keyC = scopedThreadKey(refC);
+const keyD = scopedThreadKey(refD);
 const STORAGE_KEY = "t3code:voice-mode-settings:v1";
 
 /** Unit tests run without a DOM: a small in-memory localStorage stands in for the browser's. */
@@ -147,6 +151,105 @@ describe("useVoiceModeStore", () => {
       expect(hears(second)).toBe(true);
     },
   );
+
+  it("moves one call to another thread: same slot, mute and mic, other calls untouched", () => {
+    const store = () => useVoiceModeStore.getState();
+    const keyA = store().joinThread({ threadRef: refA, title: "Hub" });
+    const keyB = store().joinThread({ threadRef: refB, title: "Game" });
+    store().setThreadMuted(keyA, true);
+    store().setThreadVoice(keyA, { voiceId: "voice-a" });
+    store().toggleSpeakerMuted();
+    store().setMicMuted(true);
+    store().patchSession(keyA, {
+      fastUsage: {
+        model: "fast",
+        turns: 2,
+        coldTurns: 0,
+        inputTokens: 10,
+        outputTokens: 5,
+        costUsd: null,
+      },
+    });
+    const settingsBefore = store().settings;
+    const otherCall = store().sessions[keyB];
+
+    // A watches while B holds the mic: the moved call keeps watching and B keeps the mic.
+    expect(store().transferCall(keyA, { threadRef: refC, title: "Docs" })).toEqual({
+      ok: true,
+      threadKey: keyC,
+    });
+    expect(store().sessionOrder).toEqual([keyC, keyB]);
+    expect(store().sessions[keyA]).toBeUndefined();
+    expect(store().sessions[keyC]).toMatchObject({ title: "Docs", muted: true, phase: "watching" });
+    // The fast conversation's usage belongs to the old thread's call, not the moved one.
+    expect(store().sessions[keyC]?.fastUsage).toBeUndefined();
+    expect(store().sessions[keyB]).toBe(otherCall);
+    expect(store().micTargetKey).toBe(keyB);
+    expect(store().settings).toBe(settingsBefore);
+    expect(store().speakerMuted).toBe(true);
+    expect(store().micMuted).toBe(true);
+    expect(store().transferredFrom).toEqual({ [keyA]: { threadRef: refA, toKey: keyC } });
+    expect(voiceDeliveryRef(store(), keyA)).toEqual(refA);
+
+    // The mic moves with the call that held it, and a chained move re-points the leftovers.
+    store().transferCall(keyB, { threadRef: refD, title: "Notes" });
+    expect(store().micTargetKey).toBe(keyD);
+    expect(store().micMuted).toBe(true);
+    expect(store().sessions[keyD]?.phase).toBe("listening");
+    store().transferCall(keyC, { threadRef: refA, title: "Hub" });
+    expect(store().sessionOrder).toEqual([keyA, keyD]);
+    expect(store().transferredFrom).toEqual({
+      [keyB]: { threadRef: refB, toKey: keyD },
+      [keyC]: { threadRef: refC, toKey: keyA },
+    });
+
+    expect(store().transferCall("missing", { threadRef: refC, title: "Docs" })).toEqual({
+      ok: false,
+      reason: "no-call",
+    });
+    expect(store().transferCall(keyA, { threadRef: refA, title: "Hub" })).toEqual({
+      ok: false,
+      reason: "same-thread",
+    });
+    expect(store().transferCall(keyA, { threadRef: refD, title: "Notes" })).toEqual({
+      ok: false,
+      reason: "target-open",
+    });
+    expect(store().sessionOrder).toEqual([keyA, keyD]);
+  });
+
+  it("ends a moved call everywhere on hang up, and forgets its leftovers then or on rejoin", () => {
+    const store = () => useVoiceModeStore.getState();
+    const keyA = store().joinThread({ threadRef: refA, title: "Hub" });
+    const keyB = store().joinThread({ threadRef: refB, title: "Game" });
+    store().transferCall(keyA, { threadRef: refC, title: "Docs" });
+    store().transferCall(keyB, { threadRef: refD, title: "Notes" });
+
+    store().joinThread({ threadRef: refA, title: "Hub" });
+    expect(Object.keys(store().transferredFrom)).toEqual([keyB]);
+    store().leaveThread(keyD);
+    expect(store().transferredFrom).toEqual({});
+    expect(voiceDeliveryRef(store(), keyB)).toBeNull();
+
+    store().transferCall(keyC, { threadRef: refB, title: "Game" });
+    expect(Object.keys(store().transferredFrom)).toEqual([keyC]);
+    store().leaveThread(keyA);
+    store().leaveThread(keyB);
+    expect(store().sessionOrder).toEqual([]);
+    expect(store().transferredFrom).toEqual({});
+
+    store().joinThread({ threadRef: refA, title: "Hub" });
+    store().transferCall(keyA, { threadRef: refB, title: "Game" });
+    store().leaveThread(keyB);
+    expect(store().sessions).toEqual({});
+    expect(store().micTargetKey).toBeNull();
+    expect(voiceDeliveryRef(store(), keyA)).toBeNull();
+
+    store().joinThread({ threadRef: refA, title: "Hub" });
+    store().transferCall(keyA, { threadRef: refB, title: "Game" });
+    store().leaveAll();
+    expect(store().transferredFrom).toEqual({});
+  });
 
   it("handles global mic mute, global speaker mute, and per-thread mute independently", () => {
     const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });

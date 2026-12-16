@@ -1,7 +1,7 @@
 // Fork-only: the floating Voice Orbs, mounted at the root `_chat` layout: one draggable orb per call, just above the
 // composer (voiceOrbPlacement.ts), with a one-line caption. Clicking an orb mutes or unmutes that call; a muted orb
 // turns grey. Hover raises a small card (Mute, Hang up); the … button pins the full card.
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useGT } from "gt-react";
 import { EllipsisIcon, GripVerticalIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import {
@@ -13,6 +13,7 @@ import {
 } from "react";
 
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
+import { everythingDraftTarget, useEverythingThread } from "~/components/chat/duetEverything";
 import { cn } from "~/lib/utils";
 import { useThreadShell } from "../../state/entities";
 import {
@@ -116,6 +117,13 @@ function VoiceOrbCluster() {
   const shownThreadRef = shownTarget?.kind === "server" ? shownTarget.threadRef : null;
   const shownShell = useThreadShell(shownThreadRef);
   const shownThreadKey = shownThreadRef ? scopedThreadKey(shownThreadRef) : null;
+  const [savedEverything] = useEverythingThread();
+  const everythingTarget = savedEverything ? everythingDraftTarget(savedEverything) : null;
+  const everythingRef =
+    everythingTarget && !everythingTarget.draftId
+      ? scopeThreadRef(everythingTarget.environmentId, everythingTarget.threadId)
+      : null;
+  const everythingShell = useThreadShell(everythingRef);
 
   const sessionOrder = useVoiceModeStore((s) => s.sessionOrder);
   const micTargetKey = useVoiceModeStore((s) => s.micTargetKey);
@@ -179,6 +187,22 @@ function VoiceOrbCluster() {
   const miniCard = pinnedKey === null;
   const canAddShownThread =
     shownThreadRef !== null && shownThreadKey !== null && !sessionOrder.includes(shownThreadKey);
+
+  // A call moves only to a known, live thread with no call of its own.
+  const moveHere =
+    canAddShownThread && shownThreadRef && shownShell && shownShell.archivedAt === null
+      ? { threadRef: shownThreadRef, title: shownShell.title }
+      : null;
+  const everythingKey = everythingRef ? scopedThreadKey(everythingRef) : null;
+  const backToEverything =
+    everythingRef &&
+    everythingKey &&
+    everythingShell &&
+    everythingShell.archivedAt === null &&
+    !sessionOrder.includes(everythingKey) &&
+    everythingKey !== shownThreadKey
+      ? { threadRef: everythingRef, title: everythingShell.title }
+      : null;
 
   const defaultCardKey =
     micTargetKey !== null && sessionOrder.includes(micTargetKey) ? micTargetKey : sessionOrder[0]!;
@@ -312,6 +336,9 @@ function VoiceOrbCluster() {
               pinned={pinnedKey === shownKey}
               onTogglePin={() => (pinnedKey === shownKey ? unpin(shownKey) : pin(shownKey))}
               onClose={() => close(shownKey)}
+              moveHere={moveHere}
+              backToEverything={backToEverything}
+              onMoved={(movedKey) => setThreadPin(movedKey)}
             />
           )}
         </VoiceOrbPopover>
