@@ -68,6 +68,8 @@ export interface VoiceModeSettings {
   readonly threadOrbPalette: "auto" | VoiceOrbPalette;
   /** Shape every Thread Voice orb wears; "auto" gives each its own. */
   readonly threadOrbShape: "auto" | VoiceOrbShape;
+  /** Beta: a fast model answers each call in conversation; work still goes to the thread. */
+  readonly fastConversation: boolean;
   /** One thread's own colour or shape, over the thread default. */
   readonly perThreadOrb: Readonly<Record<string, VoiceOrbAppearanceOverride>>;
 }
@@ -83,6 +85,19 @@ export interface VoiceThreadSession {
   readonly lastError: string | null;
   readonly inputRouteLabel: string | null;
   readonly directAudioSupported: boolean;
+  /** What this call's fast conversation model used so far. Absent until its first reply. */
+  readonly fastUsage?: VoiceFastUsage;
+}
+
+export interface VoiceFastUsage {
+  readonly model: string;
+  readonly turns: number;
+  /** Turns that had to start the call's model first: the slower fallback. */
+  readonly coldTurns: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  /** API-price figure the provider reported; null when any turn reported none. */
+  readonly costUsd: number | null;
 }
 
 export interface VoiceModeState {
@@ -150,7 +165,13 @@ export interface VoiceModeState {
     patch: Partial<
       Pick<
         VoiceThreadSession,
-        "title" | "phase" | "lastCaption" | "lastError" | "inputRouteLabel" | "directAudioSupported"
+        | "title"
+        | "phase"
+        | "lastCaption"
+        | "lastError"
+        | "inputRouteLabel"
+        | "directAudioSupported"
+        | "fastUsage"
       >
     >,
   ) => void;
@@ -216,6 +237,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   threadOrbPalette: "auto",
   threadOrbShape: "auto",
   perThreadOrb: {},
+  fastConversation: false,
 };
 
 function clampSpeed(value: unknown): number {
@@ -318,6 +340,7 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
       typeof obj.whisperThinking === "boolean"
         ? obj.whisperThinking
         : DEFAULT_VOICE_MODE_SETTINGS.whisperThinking,
+    fastConversation: obj.fastConversation === true,
     perThreadVoice,
     threadOrbPalette:
       obj.threadOrbPalette === "auto" || isVoiceOrbPalette(obj.threadOrbPalette)
@@ -637,7 +660,8 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
         updated.lastCaption === current.lastCaption &&
         updated.lastError === current.lastError &&
         updated.inputRouteLabel === current.inputRouteLabel &&
-        updated.directAudioSupported === current.directAudioSupported
+        updated.directAudioSupported === current.directAudioSupported &&
+        updated.fastUsage === current.fastUsage
       ) {
         return state;
       }

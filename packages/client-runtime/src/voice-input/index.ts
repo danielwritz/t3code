@@ -31,6 +31,8 @@ export {
   installEnvironmentSpeechModel,
   linkEnvironmentSpeechModels,
   postProcessEnvironmentTranscript,
+  converseEnvironmentVoice,
+  setEnvironmentVoiceSession,
   removeEnvironmentSpeechModel,
   selectEnvironmentSpeechModel,
   prewarmEnvironmentSpeech,

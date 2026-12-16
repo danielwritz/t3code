@@ -1,0 +1,225 @@
+import { it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+  TextGenerationError,
+} from "@t3tools/contracts";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Scope from "effect/Scope";
+import * as TestClock from "effect/testing/TestClock";
+import { describe, expect } from "vite-plus/test";
+
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import {
+  layer as voiceConversationLayer,
+  parseVoiceReply,
+  VOICE_SESSION_MAX_TURNS,
+  VoiceConversation,
+  voiceConversationModelSelection,
+} from "./voiceConversation.ts";
+
+const claude = (availability: "available" | "unavailable"): ServerProvider => ({
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  driver: ProviderDriverKind.make("claudeAgent"),
+  enabled: true,
+  installed: true,
+  version: null,
+  status: availability === "available" ? "ready" : "error",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-07-27T00:00:00.000Z",
+  availability,
+  models: [],
+  slashCommands: [],
+  skills: [],
+});
+
+describe("voiceConversationModelSelection", () => {
+  it("answers on Claude Haiku unless cleanup already runs on Claude", () => {
+    // The default text model is Codex; a call still answers on Claude when it is signed in.
+    expect(voiceConversationModelSelection(DEFAULT_SERVER_SETTINGS, [claude("available")])).toEqual(
+      { instanceId: "claudeAgent", model: "claude-haiku-5-5" },
+    );
+    expect(voiceConversationModelSelection(DEFAULT_SERVER_SETTINGS, [claude("unavailable")])).toBe(
+      DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
+    );
+    const pinned = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-sonnet-5-5",
+    };
+    expect(
+      voiceConversationModelSelection(
+        { ...DEFAULT_SERVER_SETTINGS, speechPostProcessingModelSelection: pinned },
+        [claude("available")],
+      ),
+    ).toBe(pinned);
+  });
+});
+
+describe("parseVoiceReply", () => {
+  it("acts only on an exact leading tag and never speaks a tag", () => {
+    expect(parseVoiceReply("Tokyo is the capital.")).toEqual({
+      speech: "Tokyo is the capital.",
+      action: "none",
+      hold: false,
+    });
+    expect(parseVoiceReply("[handoff] I'll look into the build.")).toEqual({
+      speech: "",
+      action: "handoff",
+      hold: false,
+    });
+    expect(parseVoiceReply(" [STATUS] Checking the forecast job.")).toEqual({
+      speech: "Checking the forecast job.",
+      action: "status",
+      hold: false,
+    });
+    expect(parseVoiceReply("[hold]")).toEqual({ speech: "", action: "none", hold: true });
+    expect(parseVoiceReply("[silent]").speech).toBe("");
+    // Misspelled, unclosed or stray tags are dropped, and none of them hands off.
+    expect(parseVoiceReply("[hand-off] The docs build passed.")).toEqual({
+      speech: "The docs build passed.",
+      action: "none",
+      hold: false,
+    });
+    expect(parseVoiceReply("[handoff The docs build passed.").action).toBe("none");
+    expect(parseVoiceReply("[handof The docs build passed.").speech).toBe("The docs build passed.");
+    expect(parseVoiceReply("It rained. [status] Then it cleared.")).toEqual({
+      speech: "It rained. Then it cleared.",
+      action: "none",
+      hold: false,
+    });
+  });
+});
+
+interface FakeSessions {
+  readonly events: Array<string>;
+  failNext: boolean;
+}
+
+/** Each opened session answers with its own number, so a crossed reply would show. */
+function fakeTextGeneration(fake: FakeSessions) {
+  let opened = 0;
+  return TextGeneration.TextGeneration.of({
+    ...TextGenerationOperations.fromRunner("Test", (request) =>
+      Effect.fail(new TextGenerationError({ operation: request.operation, detail: "unused" })),
+    ),
+    openVoiceSession: ({ instructions, scope }) =>
+      Effect.gen(function* () {
+        const id = ++opened;
+        fake.events.push(`open ${id} ${instructions}`);
+        yield* Scope.addFinalizer(
+          scope,
+          Effect.sync(() => fake.events.push(`close ${id}`)),
+        );
+        return {
+          reply: (message: string) =>
+            Effect.suspend(() => {
+              if (fake.failNext) {
+                fake.failNext = false;
+                return Effect.fail(
+                  new TextGenerationError({ operation: "openVoiceSession", detail: "died" }),
+                );
+              }
+              const words = /<utterance>\n(.*)\n<\/utterance>/.exec(message)?.[1] ?? "";
+              return Effect.succeed({ text: `session ${id}: ${words}`, usage: undefined });
+            }),
+        };
+      }),
+  });
+}
+
+function withVoiceConversation<A, E>(
+  fake: FakeSessions,
+  body: (service: VoiceConversation["Service"]) => Effect.Effect<A, E>,
+) {
+  return Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    const context = yield* Layer.buildWithScope(
+      voiceConversationLayer.pipe(
+        Layer.provide(Layer.succeed(TextGeneration.TextGeneration, fakeTextGeneration(fake))),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(ProviderRegistry.layerEmpty),
+      ),
+      scope,
+    );
+    return yield* body(Context.get(context, VoiceConversation)).pipe(
+      Effect.ensuring(Scope.close(scope, Exit.void)),
+    );
+  });
+}
+
+const turn = (sessionId: string, utterance: string) => ({
+  sessionId,
+  instructions: `call ${sessionId}`,
+  context: "<call-state></call-state>",
+  utterance,
+});
+
+describe("VoiceConversation", () => {
+  it.effect("keeps each call on its own session and closes it with the call", () =>
+    Effect.gen(function* () {
+      const fake: FakeSessions = { events: [], failNext: false };
+      yield* withVoiceConversation(fake, (voice) =>
+        Effect.gen(function* () {
+          yield* voice.session({ sessionId: "a", instructions: "call a" });
+          const a = yield* voice.converse(turn("a", "what is on the reading list"));
+          const b = yield* voice.converse(turn("b", "will it rain"));
+          const a2 = yield* voice.converse(turn("a", "and the atlas"));
+          expect([a.speech, a.warm, b.speech, b.warm, a2.speech, a2.warm]).toEqual([
+            "session 1: what is on the reading list",
+            true,
+            "session 2: will it rain",
+            false,
+            "session 1: and the atlas",
+            true,
+          ]);
+          yield* voice.session({ sessionId: "a", instructions: null });
+          expect(fake.events).toEqual(["open 1 call a", "open 2 call b", "close 1"]);
+        }),
+      );
+      // Stopping the server closes every session still open.
+      expect(fake.events.at(-1)).toBe("close 2");
+    }),
+  );
+
+  it.effect("closes a session nobody uses and replaces a long one before its next turn", () =>
+    Effect.gen(function* () {
+      const fake: FakeSessions = { events: [], failNext: false };
+      yield* withVoiceConversation(fake, (voice) =>
+        Effect.gen(function* () {
+          for (let index = 0; index < VOICE_SESSION_MAX_TURNS; index++) {
+            yield* voice.converse(turn("a", `question ${index}`));
+          }
+          yield* Effect.yieldNow;
+          // The history limit swapped in a fresh session in the background.
+          expect(fake.events).toEqual(["open 1 call a", "close 1", "open 2 call a"]);
+          expect((yield* voice.converse(turn("a", "next"))).warm).toBe(true);
+          yield* TestClock.adjust("4 minutes");
+          expect(fake.events.at(-1)).toBe("close 2");
+        }),
+      );
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("starts a dead session once more and says the reply was slower", () =>
+    Effect.gen(function* () {
+      const fake: FakeSessions = { events: [], failNext: false };
+      yield* withVoiceConversation(fake, (voice) =>
+        Effect.gen(function* () {
+          yield* voice.converse(turn("a", "first"));
+          fake.failNext = true;
+          const reply = yield* voice.converse(turn("a", "second"));
+          expect(reply).toMatchObject({ speech: "session 2: second", warm: false });
+          expect(fake.events).toEqual(["open 1 call a", "close 1", "open 2 call a"]);
+        }),
+      );
+    }),
+  );
+});

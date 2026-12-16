@@ -23,6 +23,8 @@ import type {
   SpeechModelUnloadTimeout,
   SpeechTranscriptionOptions,
   SpeechPostProcessingOptions,
+  EnvironmentVoiceConverseRequest,
+  EnvironmentVoiceConverseSessionRequest,
 } from "@t3tools/contracts";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
@@ -36,6 +38,8 @@ import { executeAuthenticatedEnvironmentHttpRequest } from "../state/environment
 import { VoiceTranscriptionError } from "./transcription.ts";
 
 const INFERENCE_OR_DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
+/** A spoken reply this late is no longer a conversation; the call falls back instead. */
+const VOICE_TURN_TIMEOUT_MS = 20_000;
 const isCloudSpeechError = Schema.is(CloudSpeechError);
 const isSpeechSynthesisError = Schema.is(SpeechSynthesisError);
 const isOpenRouterSignInError = Schema.is(OpenRouterSignInError);
@@ -358,6 +362,35 @@ export const postProcessEnvironmentTranscript = (
     timeoutMs: INFERENCE_OR_DOWNLOAD_TIMEOUT_MS,
     run: ({ client, headers }) =>
       client.postProcess({ headers, payload: { transcript, draft, options } }),
+  });
+
+/** One turn of a voice call's fast conversation model on `prepared`. */
+export const converseEnvironmentVoice = (
+  prepared: PreparedConnection,
+  payload: EnvironmentVoiceConverseRequest,
+  canSend: () => boolean,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.converse(),
+    canSend,
+    timeoutMs: VOICE_TURN_TIMEOUT_MS,
+    run: ({ client, headers }) => client.converse({ headers, payload }),
+  });
+
+export const setEnvironmentVoiceSession = (
+  prepared: PreparedConnection,
+  payload: EnvironmentVoiceConverseSessionRequest,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.converseSession(),
+    timeoutMs: VOICE_TURN_TIMEOUT_MS,
+    run: ({ client, headers }) => client.converseSession({ headers, payload }),
   });
 
 export const updateEnvironmentSpeechAcceleration = (

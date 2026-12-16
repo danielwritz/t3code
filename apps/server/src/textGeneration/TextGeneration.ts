@@ -47,7 +47,8 @@ type TextGenerationOp =
   | "generateBranchName"
   | "generateThreadTitle"
   | "generateReviewGuide"
-  | "generateTranscriptionPostProcessing";
+  | "generateTranscriptionPostProcessing"
+  | "openVoiceSession";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -215,6 +216,18 @@ export const make = Effect.gen(function* () {
         null,
         (service, modelSelection) =>
           service.generateTranscriptionPostProcessing({ ...input, modelSelection }),
+      );
+    }),
+    openVoiceSession: Effect.fn("TextGeneration.openVoiceSession")(function (input) {
+      return generate("openVoiceSession", input.modelSelection, null, (service, modelSelection) =>
+        service.openVoiceSession
+          ? service.openVoiceSession({ ...input, modelSelection })
+          : Effect.fail(
+              new TextGenerationError({
+                operation: "openVoiceSession",
+                detail: "This model cannot answer in a voice call.",
+              }),
+            ),
       );
     }),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {

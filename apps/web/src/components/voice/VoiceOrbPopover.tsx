@@ -212,6 +212,18 @@ export function ThreadVoiceCard(props: {
               : gt`Watching. Replies are read aloud.`}
           </p>
         )}
+        {session.fastUsage ? (
+          <p data-voice-fast-usage className="mt-1 text-muted-foreground tabular-nums">
+            {session.fastUsage.costUsd === null
+              ? gt`Fast replies: ${{ turns: session.fastUsage.turns }} · ${{ tokens: formatTokens(session.fastUsage.inputTokens + session.fastUsage.outputTokens) }} tokens`
+              : gt`Fast replies: ${{ turns: session.fastUsage.turns }} · ${{ tokens: formatTokens(session.fastUsage.inputTokens + session.fastUsage.outputTokens) }} tokens · about ${{ cost: formatUsd(session.fastUsage.costUsd) }} at API prices`}
+          </p>
+        ) : null}
+        {session.fastUsage && session.fastUsage.coldTurns > 0 ? (
+          <p data-voice-fast-cold className="text-muted-foreground tabular-nums">
+            {gt`Slower replies while the model started: ${{ count: session.fastUsage.coldTurns }}`}
+          </p>
+        ) : null}
       </div>
 
       <div className="flex flex-wrap items-center gap-1 border-t border-border px-3 py-2">
@@ -441,3 +453,8 @@ function PushToTalkButton(props: { readonly threadKey: string; readonly size: "s
     </Button>
   );
 }
+
+const formatTokens = (count: number) =>
+  count >= 1_000 ? `${(count / 1_000).toFixed(1)}k` : String(count);
+
+const formatUsd = (usd: number) => (usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`);

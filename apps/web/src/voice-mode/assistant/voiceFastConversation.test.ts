@@ -1,0 +1,181 @@
+import type { EnvironmentVoiceConverseResult } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import { createFastConversation } from "./voiceFastConversation";
+
+const usage = {
+  model: "claude-haiku-5-5",
+  inputTokens: 10,
+  outputTokens: 5,
+  cacheReadTokens: 2_000,
+  cacheCreationTokens: 0,
+  costUsd: 0.001,
+  durationMs: 900,
+};
+
+function setup(replies: Record<string, EnvironmentVoiceConverseResult | Error>) {
+  const spoken: Array<readonly [string, string]> = [];
+  const contexts: Array<readonly [string, string]> = [];
+  const lookups: string[] = [];
+  const totals: Array<readonly [string, number, number, number | null]> = [];
+  const sessions: Array<readonly [string, string | null]> = [];
+  const asked: string[] = [];
+  const instructions: string[] = [];
+  let ids = 0;
+  let clock = 0;
+  const fast = createFastConversation({
+    converse: (_environmentId, payload) => {
+      contexts.push([payload.utterance, payload.context]);
+      asked.push(payload.sessionId);
+      instructions.push(payload.instructions);
+      const reply = replies[payload.utterance];
+      if (!reply) return Promise.reject(new Error("no reply"));
+      return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply);
+    },
+    setSession: (_environmentId, payload) => {
+      sessions.push([payload.sessionId, payload.instructions === null ? null : "open"]);
+      if (payload.instructions !== null) instructions.push(payload.instructions);
+      return Promise.resolve();
+    },
+    bindStatus: () => async (request) => {
+      lookups.push(`${request.origin.callId}:${request.action.threadId}`);
+      return {
+        requestId: request.requestId,
+        origin: request.origin,
+        threadId: request.action.threadId,
+        status: "running",
+      };
+    },
+    speaker: {
+      speak: (callId, text) => {
+        spoken.push([callId, text]);
+        return Promise.resolve();
+      },
+      stop: () => {},
+    },
+    newId: () => `id-${++ids}`,
+    now: () => ++clock,
+    wallClock: () => Date.parse("2026-12-15T21:14:00.000Z"),
+    timeZone: "America/New_York",
+    onUsage: (callId, total) => totals.push([callId, total.turns, total.coldTurns, total.costUsd]),
+  });
+  const call = (callId: string) => ({
+    callId,
+    environmentId: "env-1",
+    threadId: `thread-${callId}`,
+    title: callId === "forecast" ? "Forecast job" : "Library catalog",
+    muted: false,
+  });
+  fast.sync({ calls: [call("forecast"), call("catalog")], micCallId: "forecast" });
+  return { fast, spoken, contexts, lookups, totals, call, sessions, asked, instructions };
+}
+
+const answer = (
+  speech: string,
+  action: EnvironmentVoiceConverseResult["action"] = "none",
+  warm = true,
+) => ({
+  speech,
+  action,
+  hold: false,
+  usage,
+  warm,
+});
+
+describe("fast conversation", () => {
+  it("answers in the call, hands work to the thread and falls back when the model fails", async () => {
+    const { fast, spoken, totals } = setup({
+      "will it rain": answer("Rain after 9 PM.", "none", false),
+      "start a docs build": answer("", "handoff"),
+      "what is on the reading list": new Error("model down"),
+    });
+
+    expect(await fast.converse("forecast", "will it rain")).toBe("answered");
+    expect(await fast.converse("forecast", "start a docs build")).toBe("handoff");
+    expect(await fast.converse("forecast", "what is on the reading list")).toBe("failed");
+    expect(await fast.converse("closed-call", "will it rain")).toBe("handoff");
+
+    expect(spoken).toEqual([["forecast", "Rain after 9 PM."]]);
+    expect(totals).toEqual([
+      ["forecast", 1, 1, 0.001],
+      ["forecast", 2, 1, 0.002],
+    ]);
+  });
+
+  it("keeps each call's memory apart and reads status only for the call's own thread", async () => {
+    const { fast, contexts, lookups, spoken, call } = setup({
+      "how is it going": answer("Checking.", "status"),
+      "which shelf holds the atlas": answer("Shelf four."),
+    });
+
+    await fast.converse("forecast", "how is it going");
+    fast.sync({ calls: [call("forecast"), call("catalog")], micCallId: "catalog" });
+    await fast.converse("catalog", "which shelf holds the atlas");
+    await Promise.resolve();
+
+    expect(lookups).toEqual(["forecast:thread-forecast"]);
+    expect(contexts.at(-1)?.[1]).not.toMatch(/how is it going/);
+    expect(spoken.filter(([callId]) => callId === "catalog")).toEqual([["catalog", "Shelf four."]]);
+
+    fast.sync({ calls: [call("catalog")], micCallId: "catalog" });
+    expect(fast.memory("forecast")).toBeNull();
+    expect(fast.memory("catalog")?.transcript.map(({ text }) => text)).toEqual([
+      "which shelf holds the atlas",
+      "Shelf four.",
+    ]);
+  });
+
+  it("gives each call its own model session and ends it with the call", async () => {
+    const { fast, sessions, asked, call } = setup({
+      "will it rain": answer("Rain after 9 PM."),
+      "which shelf holds the atlas": answer("Shelf four."),
+    });
+    const [forecast, catalog] = sessions.map(([sessionId]) => sessionId);
+    expect(sessions).toEqual([
+      [forecast, "open"],
+      [catalog, "open"],
+    ]);
+    expect(forecast).not.toBe(catalog);
+    expect(fast.has("forecast")).toBe(true);
+    expect(fast.has("closed-call")).toBe(false);
+
+    await fast.converse("forecast", "will it rain");
+    await fast.converse("catalog", "which shelf holds the atlas");
+    expect(asked).toEqual([forecast, catalog]);
+
+    fast.sync({ calls: [call("catalog")], micCallId: "catalog" });
+    expect(fast.has("forecast")).toBe(false);
+    fast.sync({ calls: [call("forecast"), call("catalog")], micCallId: "forecast" });
+    const reopened = sessions.at(-1)?.[0];
+    expect(sessions.slice(2)).toEqual([
+      [forecast, null],
+      [reopened, "open"],
+    ]);
+    expect(reopened).not.toBe(forecast);
+
+    fast.dispose();
+    expect(sessions.slice(4)).toEqual([
+      [catalog, null],
+      [reopened, null],
+    ]);
+  });
+
+  it("keeps a call's instructions, and so its warm session, when the thread is renamed", async () => {
+    const { fast, sessions, asked, instructions, call } = setup({
+      "will it rain": answer("Rain after 9 PM."),
+    });
+    const forecastSession = sessions[0]?.[0];
+    const opened = instructions[0];
+    expect(opened).toMatch(/Forecast job/);
+
+    fast.sync({
+      calls: [{ ...call("forecast"), title: "Weekend forecast" }, call("catalog")],
+      micCallId: "forecast",
+    });
+    await fast.converse("forecast", "will it rain");
+
+    expect(sessions).toHaveLength(2);
+    expect(asked).toEqual([forecastSession]);
+    expect(instructions.at(-1)).toBe(opened);
+  });
+});

@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentProviders } from "../state/environments";
-import { useThreadShell } from "../state/entities";
+import { useServerConfigs, useThreadShell } from "../state/entities";
 import { readPreparedConnection } from "../state/session";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
@@ -36,6 +36,13 @@ import { useVoiceModeStore, type VoiceThreadSession } from "./voiceModeStore";
 import type { VoiceNarrationQueue } from "./voiceNarrationQueue";
 import { playSoftVoiceChime, voiceNarrationQueue } from "./voiceNarrationQueue";
 import { capWhisperText, StreamingSentenceExtractor } from "./voiceTextFormatter";
+import type { FastConversation } from "./assistant/voiceFastConversation";
+import { createAppFastConversation } from "./assistant/voiceFastConversationHost";
+import { fastConversationCalls } from "./assistant/voiceFastSupport";
+import {
+  createVoiceEndpointCoordinator,
+  type VoiceUtteranceRef,
+} from "./assistant/voiceEndpointing";
 import { createVoiceToneTracker } from "./voiceTone";
 import { dispatchVoiceUtterance } from "./voiceTurnDispatch";
 
@@ -73,6 +80,10 @@ export interface VoiceRuntimeDrivers {
   readonly probeLocalKokoro: typeof probeLocalKokoroTts;
   /** Hands-free stitch hold in ms (defaults to `STITCH_GRACE_MS`); 0 sends every clip at once. */
   readonly stitchGraceMs?: number;
+  /** Opt-in per-call conversation model (Settings: fast conversation). */
+  readonly createFastConversation: (
+    queue: VoiceRuntimeDrivers["narrationQueue"],
+  ) => Pick<FastConversation, "sync" | "converse" | "dispose" | "has">;
 }
 
 const DEFAULT_RUNTIME_DRIVERS: VoiceRuntimeDrivers = {
@@ -85,6 +96,7 @@ const DEFAULT_RUNTIME_DRIVERS: VoiceRuntimeDrivers = {
   narrationQueue: voiceNarrationQueue,
   playChime: playSoftVoiceChime,
   probeLocalKokoro: probeLocalKokoroTts,
+  createFastConversation: createAppFastConversation,
 };
 
 /** Kokoro takes a few seconds to load on the GPU; one more look after this long. */
@@ -571,6 +583,10 @@ interface VoiceRuntimeRefs {
   readonly held: { current: HeldVoiceStitch | null };
   /** True while the user speaks again on top of a held clip, feeding the same live stream. */
   readonly resumingHeld: { current: boolean };
+  /** Present only while the fast conversation setting is on. */
+  readonly fastConversation: {
+    current: Pick<FastConversation, "sync" | "converse" | "dispose" | "has"> | null;
+  };
 }
 
 function idleMicPhase(refs: VoiceRuntimeRefs): "processing" | "idle" | "listening" {
@@ -605,6 +621,7 @@ function createVoiceUtteranceQueue(initial: {
     draining: { current: false },
     held: { current: null },
     resumingHeld: { current: false },
+    fastConversation: { current: null },
   };
   const drain = async () => {
     if (refs.draining.current) return;
@@ -652,6 +669,14 @@ function createVoiceUtteranceQueue(initial: {
             ...(dest.cloudProvider ? { cloudSpeechProvider: dest.cloudProvider } : {}),
             ...(dest.cloudModel ? { cloudSpeechModel: dest.cloudModel } : {}),
             ...(next.liveStream ? { liveStream: next.liveStream } : {}),
+            ...(store.settings.fastConversation &&
+            refs.fastConversation.current?.has(targetSession.threadKey)
+              ? {
+                  converse: (transcript: string) =>
+                    refs.fastConversation.current?.converse(targetSession.threadKey, transcript) ??
+                    Promise.resolve("handoff" as const),
+                }
+              : {}),
             onStatus: (status) => {
               if (abort.signal.aborted) return;
               const current = useVoiceModeStore.getState();
@@ -918,6 +943,8 @@ export function VoiceModeRuntime(
   const pttActive = useVoiceModeStore((s) => s.pttActive);
   const captureMode = useVoiceModeStore((s) => s.settings.captureMode);
   const stitchFlushRequest = useVoiceModeStore((s) => s.stitchFlushRequest);
+  const fastConversationOn = useVoiceModeStore((s) => s.settings.fastConversation);
+  const serverConfigs = useServerConfigs();
 
   const providersByEnv = useEnvironmentProviders();
   const liveSpeechDestination = useVoiceTranscriptionDestination();
@@ -951,6 +978,7 @@ export function VoiceModeRuntime(
     activeDispatch: activeDispatchRef,
     held: heldStitchRef,
     resumingHeld: resumingHeldRef,
+    fastConversation: fastConversationRef,
   } = queue.refs;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps imperative mic callback refs synchronized with live atoms
@@ -970,6 +998,16 @@ export function VoiceModeRuntime(
     targetShellRef,
   ]);
 
+  // Decides when a finished sentence may skip the stitch hold. Used only with fast conversation.
+  const [endpoint] = useState(() => ({
+    coordinator: createVoiceEndpointCoordinator({
+      hints: false,
+      prepare: () => {},
+      commit: () => {},
+    }),
+    generations: new Map<string, number>(),
+    current: null as VoiceUtteranceRef | null,
+  }));
   const micRef = useRef<Pick<VoiceMicCapture, "start" | "stop" | "flushPushToTalk"> | null>(null);
   const lastStreamClosedRef = useRef<Promise<void>>(Promise.resolve());
   const activeCount = sessionOrder.length;
@@ -1032,6 +1070,39 @@ export function VoiceModeRuntime(
     if (stitchFlushRequest > 0) queue.flushHeld();
   }, [queue, stitchFlushRequest]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens and closes each call's conversation memory to match the live voice sessions
+  useEffect(() => {
+    const calls = fastConversationOn
+      ? fastConversationCalls({ sessionOrder, sessions, configs: serverConfigs })
+      : [];
+    if (calls.length === 0) {
+      fastConversationRef.current?.dispose();
+      fastConversationRef.current = null;
+      return;
+    }
+    fastConversationRef.current ??= driversRef.current.createFastConversation(
+      driversRef.current.narrationQueue,
+    );
+    fastConversationRef.current.sync({ calls, micCallId: micTargetKey });
+  }, [
+    driversRef,
+    fastConversationOn,
+    fastConversationRef,
+    micTargetKey,
+    serverConfigs,
+    sessionOrder,
+    sessions,
+  ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a moved mic invalidates any end-of-speech decision begun before the move
+  useEffect(
+    () =>
+      useVoiceModeStore.subscribe((state, previous) => {
+        if (state.micTargetKey !== previous.micTargetKey) endpoint.coordinator.focusChanged();
+      }),
+    [endpoint],
+  );
+
   // Abort everything on full runtime unmount.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up pending voice dispatches on unmount
   useEffect(
@@ -1046,8 +1117,17 @@ export function VoiceModeRuntime(
       pendingUtterancesRef.current = [];
       activeDispatchRef.current?.abort.abort();
       activeDispatchRef.current = null;
+      fastConversationRef.current?.dispose();
+      fastConversationRef.current = null;
     },
-    [activeDispatchRef, activeLiveStreamRef, pendingUtterancesRef, queue, streamTokenRef],
+    [
+      activeDispatchRef,
+      activeLiveStreamRef,
+      fastConversationRef,
+      pendingUtterancesRef,
+      queue,
+      streamTokenRef,
+    ],
   );
 
   // Immediately stop narration when global speaker mute is turned on or all calls end.
@@ -1106,6 +1186,12 @@ export function VoiceModeRuntime(
         const targetKey = store.micTargetKey;
         if (targetKey) traceCall(targetKey, "speech");
         utteranceTargetKeyRef.current = targetKey;
+        if (targetKey) {
+          const generation = (endpoint.generations.get(targetKey) ?? 0) + 1;
+          endpoint.generations.set(targetKey, generation);
+          endpoint.current = { callId: targetKey, generation, revision: 0 };
+          endpoint.coordinator.speechStart(endpoint.current);
+        }
         // Never speak over the user: whatever plays stops, even if the mic did not flag it as
         // barge-in (the line began while the user was already talking).
         if (bargeIn || driversRef.current.narrationQueue.isSpeaking()) {
@@ -1147,6 +1233,12 @@ export function VoiceModeRuntime(
               waitForPrevious: lastStreamClosedRef.current,
               onPartial: (partial) => {
                 if (streamTokenRef.current !== streamToken) return;
+                if (endpoint.current) {
+                  endpoint.current = {
+                    ...endpoint.current,
+                    revision: endpoint.current.revision + 1,
+                  };
+                }
                 observe?.("partial", partial.committed + partial.tentative);
                 useVoiceModeStore.getState().setMicState({
                   liveTranscript: partial.committed,
@@ -1237,7 +1329,26 @@ export function VoiceModeRuntime(
         const { settings } = store;
         const graceMs = driversRef.current.stitchGraceMs ?? STITCH_GRACE_MS;
         if (settings.captureMode === "hands-free" && settings.stitchPauses && graceMs > 0) {
-          queue.hold({ utterance, targetKey, liveStream });
+          // A finished sentence need not wait out the stitch hold; anything else still waits.
+          const ref = endpoint.current;
+          endpoint.current = null;
+          const verdict =
+            settings.fastConversation &&
+            ref?.callId === targetKey &&
+            fastConversationRef.current?.has(targetKey)
+              ? endpoint.coordinator.final(ref, {
+                  text: store.liveTranscript + store.liveTranscriptTentative,
+                  stable: store.liveTranscriptTentative.trim() === "",
+                  muted: store.micMuted,
+                  cancelled: false,
+                  protectedTurn: false,
+                })
+              : "stitch";
+          if (verdict === "commit") {
+            queue.enqueue({ utterance, targetKey, liveStream });
+          } else {
+            queue.hold({ utterance, targetKey, liveStream });
+          }
         } else {
           queue.enqueue({ utterance, targetKey, liveStream });
         }
@@ -1272,6 +1383,8 @@ export function VoiceModeRuntime(
     activeDispatchRef,
     activeLiveStreamRef,
     driversRef,
+    endpoint,
+    fastConversationRef,
     queue,
     resumingHeldRef,
     shouldCaptureMic,

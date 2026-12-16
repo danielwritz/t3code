@@ -1,0 +1,138 @@
+// Fork-only (#43): one warm Claude Code process per voice call, so a turn skips the CLI's start.
+import { TextGenerationError } from "@t3tools/contracts";
+import type {
+  TextGenerationUsage,
+  VoiceSession,
+} from "@t3tools/provider-core/server/textGeneration";
+import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as Ndjson from "effect/encoding/Ndjson";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+const OPERATION = "openVoiceSession";
+const REPLY_TIMEOUT = Duration.seconds(15);
+// Ending stdin makes Claude Code exit; a kill is only the fallback, since a shell wrapper would
+// survive it on Windows and leave the CLI running.
+const EXIT_GRACE = Duration.seconds(3);
+
+const tokenCount = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+
+/** Token use and API-price figure from one `result` message, when the CLI reports them. */
+export function claudeResultUsage(
+  result: Record<string, unknown>,
+): TextGenerationUsage | undefined {
+  const usage = result.usage;
+  if (!Predicate.isObject(usage)) return undefined;
+  const cost = result.total_cost_usd;
+  return {
+    inputTokens: tokenCount(usage.input_tokens),
+    outputTokens: tokenCount(usage.output_tokens),
+    cacheReadTokens: tokenCount(usage.cache_read_input_tokens),
+    cacheCreationTokens: tokenCount(usage.cache_creation_input_tokens),
+    costUsd: typeof cost === "number" && Number.isFinite(cost) ? cost : null,
+  };
+}
+
+const userLine = (message: string) =>
+  `${JSON.stringify({ type: "user", message: { role: "user", content: message } })}\n`;
+
+const failure = (detail: string, cause?: unknown) =>
+  new TextGenerationError({ operation: OPERATION, detail, ...(cause ? { cause } : {}) });
+
+/**
+ * Starts `command` (a `claude -p` stream-json session) in `scope`. Turns run one at a time and
+ * each takes the next `result`. A failed, timed-out or interrupted turn ends the process, so a
+ * late answer can never be read as the next turn's.
+ */
+export const openClaudeVoiceSession = Effect.fn("openClaudeVoiceSession")(function* (input: {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly shell: boolean;
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly scope: Scope.Scope;
+}) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const lines = yield* Queue.unbounded<string, Cause.Done>();
+  const results = yield* Queue.unbounded<Record<string, unknown>, Cause.Done>();
+  const turns = yield* Semaphore.make(1);
+  const command = ChildProcess.make(input.command, [...input.args], {
+    cwd: input.cwd,
+    env: input.env,
+    shell: input.shell,
+    stdin: { stream: Stream.encodeText(Stream.fromQueue(lines)) },
+    forceKillAfter: "1 second",
+  });
+  const child = yield* spawner.spawn(command).pipe(
+    Effect.provideService(Scope.Scope, input.scope),
+    Effect.mapError((cause) => failure("Failed to start the Claude voice session.", cause)),
+  );
+
+  let ended = false;
+  const end = Effect.gen(function* () {
+    if (ended) return;
+    ended = true;
+    yield* Queue.end(lines);
+    const exited = yield* child.exitCode.pipe(
+      Effect.timeoutOption(EXIT_GRACE),
+      Effect.orElseSucceed(() => Option.none()),
+    );
+    if (Option.isSome(exited)) return;
+    yield* child.kill().pipe(Effect.ignore);
+  }).pipe(Effect.uninterruptible);
+  yield* Scope.addFinalizer(input.scope, end);
+
+  yield* child.stdout.pipe(
+    Stream.pipeThroughChannel(Ndjson.decode({ ignoreEmptyLines: true })),
+    Stream.runForEach((message) =>
+      Predicate.isObject(message) && message.type === "result"
+        ? Queue.offer(results, message)
+        : Effect.void,
+    ),
+    Effect.ignore,
+    Effect.ensuring(Queue.end(results)),
+    Effect.forkIn(input.scope),
+  );
+  yield* child.stderr.pipe(Stream.runDrain, Effect.ignore, Effect.forkIn(input.scope));
+
+  const turn = Effect.fn("ClaudeVoiceSession.turn")(
+    function* (message: string) {
+      if (ended) return yield* failure("The voice session has ended.");
+      if (!(yield* Queue.offer(lines, userLine(message)))) {
+        return yield* failure("The voice session has ended.");
+      }
+      const result = yield* Queue.take(results).pipe(
+        Effect.mapError(() => failure("The voice session ended during a turn.")),
+        Effect.timeoutOption(REPLY_TIMEOUT),
+        Effect.flatMap(
+          Option.match({
+            onNone: () => Effect.fail(failure("The voice session did not answer in time.")),
+            onSome: Effect.succeed,
+          }),
+        ),
+      );
+      if (result.is_error === true || typeof result.result !== "string") {
+        return yield* failure(
+          typeof result.result === "string" && result.result.trim()
+            ? `Claude could not answer: ${result.result.trim()}`
+            : "Claude could not answer.",
+        );
+      }
+      return { text: result.result, usage: claudeResultUsage(result) };
+    },
+    Effect.tapError(() => end),
+    Effect.onInterrupt(() => end),
+  );
+
+  return {
+    reply: (message) => turns.withPermits(1)(turn(message)),
+  } satisfies VoiceSession;
+});
