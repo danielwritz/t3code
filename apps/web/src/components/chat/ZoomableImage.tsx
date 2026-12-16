@@ -61,6 +61,8 @@ export function ZoomableImage({
   overlay,
   box,
   onZoomChange,
+  layer,
+  onPick,
   ref,
 }: {
   src: string;
@@ -72,6 +74,10 @@ export function ZoomableImage({
   /** The space the image fits at 100%, instead of the window. A new box refits the image. */
   box?: { readonly width: number; readonly height: number } | undefined;
   onZoomChange?: ((zoom: number) => void) | undefined;
+  /** Drawn over the image in percent of its size, so it keeps its place at any zoom. */
+  layer?: ReactNode;
+  /** A click on the image reports its point, as a fraction across and down, instead of zooming. */
+  onPick?: ((x: number, y: number) => void) | undefined;
   ref?: Ref<ZoomableImageHandle>;
 }) {
   const gt = useGT();
@@ -96,6 +102,7 @@ export function ZoomableImage({
     top: number;
   } | null>(null);
   const suppressClickRef = useRef(false);
+  const pressRef = useRef({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   // In short windows, move the image down to make room for the toolbar without shrinking it as much.
   const toolbarSpace = overlay && viewerSize.width < 768 ? 128 : 0;
@@ -194,18 +201,34 @@ export function ZoomableImage({
         ref={attachViewport}
         role="region"
         aria-label={gt`${{ name }}, zoomable image`}
-        aria-description={gt`Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit.`}
+        aria-description={
+          onPick
+            ? gt`Click to pin a note. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use plus or minus to zoom, and 0 to fit.`
+            : gt`Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit.`
+        }
         tabIndex={0}
-        className="max-w-[var(--media-width)] overflow-auto overscroll-contain rounded-lg bg-background shadow-2xl ring-1 ring-border/70 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        className="relative max-w-[var(--media-width)] overflow-auto overscroll-contain rounded-lg bg-background shadow-2xl ring-1 ring-border/70 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring"
         style={{
           width: width || undefined,
           height: height || undefined,
           maxHeight,
-          cursor: zoom > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in",
+          cursor: dragging ? "grabbing" : onPick ? "crosshair" : zoom > 1 ? "grab" : "zoom-in",
         }}
         onClick={(event) => {
           // Pointer capture emits a click after dragging; preserve zoom.
           if (suppressClickRef.current || event.detail > 1) return;
+          if (onPick) {
+            // A touch that moved a little still clicks; only a press that stayed put picks.
+            const moved = Math.hypot(
+              event.clientX - pressRef.current.x,
+              event.clientY - pressRef.current.y,
+            );
+            const bounds = event.currentTarget.getBoundingClientRect();
+            const x = (event.clientX - bounds.left + event.currentTarget.scrollLeft) / width;
+            const y = (event.clientY - bounds.top + event.currentTarget.scrollTop) / height;
+            if (moved <= 6 && width > 0 && x >= 0 && x <= 1 && y >= 0 && y <= 1) onPick(x, y);
+            return;
+          }
           changeZoom(zoom > 1 ? 1 : 2, { x: event.clientX, y: event.clientY });
         }}
         onKeyDown={(event) => {
@@ -227,6 +250,7 @@ export function ZoomableImage({
         onPointerDown={(event) => {
           if (dragRef.current) return;
           suppressClickRef.current = false;
+          pressRef.current = { x: event.clientX, y: event.clientY };
           if (event.pointerType !== "mouse" || event.button !== 0 || zoom <= 1) return;
           const viewport = event.currentTarget;
           const bounds = viewport.getBoundingClientRect();
@@ -288,6 +312,11 @@ export function ZoomableImage({
           }}
           onError={onError}
         />
+        {layer && naturalSize.width ? (
+          <div className="pointer-events-none absolute top-0 left-0" style={{ width, height }}>
+            {layer}
+          </div>
+        ) : null}
       </div>
       <span className="sr-only" aria-live="polite">
         {gt`${{ percent: Math.round(zoom * 100) }}% zoom`}

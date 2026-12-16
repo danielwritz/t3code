@@ -12,6 +12,16 @@ export interface Look {
   readonly source: Exclude<MarkdownImageSource, { readonly _tag: "Blocked" }>;
 }
 
+/** A pinned note: a point on one look, in percent across and down. */
+export interface LookNote {
+  readonly id: string;
+  /** The look's option value. */
+  readonly look: string;
+  readonly x: number;
+  readonly y: number;
+  readonly text: string;
+}
+
 interface LookQuestion {
   readonly multiSelect?: boolean | undefined;
   readonly options: ReadonlyArray<{
@@ -51,4 +61,21 @@ export function questionLooks(question: LookQuestion | null | undefined): Look[]
     });
   }
   return looks;
+}
+
+// Read by the asking agent, so it stays in English whatever the window's language.
+const NOTES_ONLY = "Notes only. This is not a choice. Make another round and ask again.";
+
+/** The typed answer that sends notes, one line per note; null while no note has words. */
+export function notesAnswer(
+  looks: ReadonlyArray<Pick<Look, "value" | "name">>,
+  notes: ReadonlyArray<Omit<LookNote, "id">>,
+): string | null {
+  const lines = notes.flatMap((note) => {
+    const text = note.text.trim().replace(/\s+/g, " ");
+    if (!text) return [];
+    const name = looks.find((look) => look.value === note.look)?.name ?? note.look;
+    return [`${name}, ${Math.round(note.x)}% across, ${Math.round(note.y)}% down: ${text}`];
+  });
+  return lines.length === 0 ? null : [NOTES_ONLY, ...lines].join("\n");
 }

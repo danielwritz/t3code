@@ -688,12 +688,17 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
       ) : looks && question ? (
         <PickALookChoices
           looks={looks}
+          requestId={input.requestId}
           questionId={question.id}
           question={question.question}
           thread={thread}
           disabled={!canRespond || responding || input.responseCapability === "not_resumable"}
           onChoose={(value) => {
             if (toggleOption(question.id, value)) advance();
+          }}
+          onSendNotes={(text) => {
+            typeAnswer(text);
+            advance();
           }}
         />
       ) : (
