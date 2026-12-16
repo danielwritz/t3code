@@ -19,7 +19,9 @@ import {
   ThreadId,
   EnvironmentId,
   ScheduledTaskId,
+  ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
+  type AuthEnvironmentScopes,
   type AuthSessionState,
   type PeerLinkSummary,
 } from "@t3tools/contracts";
@@ -100,6 +102,9 @@ describe("command permissions", () => {
   );
 
   it.effect.each([
+    { method: ORCHESTRATION_V2_WS_METHODS.getVoiceThreadStatus, scope: AuthOrchestrationReadScope },
+    { method: ORCHESTRATION_V2_WS_METHODS.pendingVoiceGoals, scope: AuthOrchestrationReadScope },
+    { method: ORCHESTRATION_V2_WS_METHODS.readVoiceGoal, scope: AuthOrchestrationReadScope },
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
     { method: WS_METHODS.providerMcpSignInStart, scope: AuthProvidersManageScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
@@ -124,6 +129,14 @@ describe("command permissions", () => {
 
   it.effect.each([
     {
+      method: ORCHESTRATION_V2_WS_METHODS.launchVoiceGoal,
+      scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+    },
+    {
+      method: ORCHESTRATION_V2_WS_METHODS.ackVoiceGoal,
+      scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+    },
+    {
       method: WS_METHODS.serverCheckSecretSource,
       scopes: [AuthSettingsWriteScope, AuthProvidersManageScope],
     },
@@ -133,7 +146,7 @@ describe("command permissions", () => {
       const check = createCommandPermissions(runtime, method);
       registry.set(sessions(env), AsyncResult.success(grant(true)));
       expect(registry.get(check.permissionAtom(env))).toBe(false);
-      const hold = (held: typeof scopes) =>
+      const hold = (held: AuthEnvironmentScopes) =>
         registry.set(
           sessions(env),
           AsyncResult.success({ ...grant(false), scopes: held, permissions: held }),

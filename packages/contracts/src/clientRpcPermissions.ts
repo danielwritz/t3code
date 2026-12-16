@@ -19,6 +19,11 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [ORCHESTRATION_V2_WS_METHODS.launchVoiceGoal]: AuthOrchestrationOperateScope,
+  [ORCHESTRATION_V2_WS_METHODS.ackVoiceGoal]: AuthOrchestrationOperateScope,
+  [ORCHESTRATION_V2_WS_METHODS.readVoiceGoal]: AuthOrchestrationReadScope,
+  [ORCHESTRATION_V2_WS_METHODS.pendingVoiceGoals]: AuthOrchestrationReadScope,
+  [ORCHESTRATION_V2_WS_METHODS.getVoiceThreadStatus]: AuthOrchestrationReadScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
@@ -124,6 +129,12 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    method === ORCHESTRATION_V2_WS_METHODS.launchVoiceGoal ||
+    method === ORCHESTRATION_V2_WS_METHODS.ackVoiceGoal
+  ) {
+    return [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
+  }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)

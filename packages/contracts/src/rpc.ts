@@ -2374,6 +2374,42 @@ const WsOrchestrationV2GetThreadFamilyRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS
   error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
 });
 
+const WsOrchestrationV2LaunchVoiceGoalRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.launchVoiceGoal, {
+  payload: OrchestrationV2RpcSchemas.launchVoiceGoal.input,
+  success: OrchestrationV2RpcSchemas.launchVoiceGoal.output,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsOrchestrationV2ReadVoiceGoalRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.readVoiceGoal, {
+  payload: OrchestrationV2RpcSchemas.readVoiceGoal.input,
+  success: OrchestrationV2RpcSchemas.readVoiceGoal.output,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsOrchestrationV2PendingVoiceGoalsRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.pendingVoiceGoals,
+  {
+    payload: OrchestrationV2RpcSchemas.pendingVoiceGoals.input,
+    success: OrchestrationV2RpcSchemas.pendingVoiceGoals.output,
+    error: EnvironmentAuthorizationError,
+  },
+);
+
+const WsOrchestrationV2AckVoiceGoalRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.ackVoiceGoal, {
+  payload: OrchestrationV2RpcSchemas.ackVoiceGoal.input,
+  success: OrchestrationV2RpcSchemas.ackVoiceGoal.output,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsOrchestrationV2GetVoiceThreadStatusRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getVoiceThreadStatus,
+  {
+    payload: OrchestrationV2RpcSchemas.getVoiceThreadStatus.input,
+    success: OrchestrationV2RpcSchemas.getVoiceThreadStatus.output,
+    error: EnvironmentAuthorizationError,
+  },
+);
+
 const WsOrchestrationV2GetThreadTitlesRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.getThreadTitles, {
   payload: OrchestrationV2RpcSchemas.getThreadTitles.input,
   success: OrchestrationV2RpcSchemas.getThreadTitles.output,
@@ -2971,6 +3007,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SearchThreadStreamRpc,
   WsOrchestrationV2GetArchivedShellSnapshotRpc,
   WsOrchestrationV2GetThreadFamilyRpc,
+  WsOrchestrationV2LaunchVoiceGoalRpc,
+  WsOrchestrationV2ReadVoiceGoalRpc,
+  WsOrchestrationV2PendingVoiceGoalsRpc,
+  WsOrchestrationV2AckVoiceGoalRpc,
+  WsOrchestrationV2GetVoiceThreadStatusRpc,
   WsOrchestrationV2GetThreadTitlesRpc,
   WsOrchestrationV2GetThreadLinkMetadataRpc,
   WsOrchestrationV2GetWorktreeThreadIdsRpc,
