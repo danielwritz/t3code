@@ -65,6 +65,8 @@ import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 import { withoutVoiceCallNotes } from "../../voice-mode/voiceMessageFormat";
+import { useIsEverything } from "./EverythingMail";
+import { landBefore, splitQueue } from "./everythingMail.logic";
 
 export interface EditQueuedRunRequest {
   readonly runId: RunId;
@@ -143,6 +145,9 @@ export function QueuedRunsControl({
   );
   const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
   const queued = workflow?.queuedRuns ?? [];
+  // In Everything, other threads' messages fold below the user's own, with every control kept.
+  const { own, others } = splitQueue(queued, useIsEverything(props.environmentId, props.threadId));
+  const [othersOpen, setOthersOpen] = useState(false);
   const activeRun = workflow?.activeRun ?? null;
   const canSendRun = (startsOwnTurn: boolean, stopBlocksPromotion = false) =>
     !props.workspaceMissing &&
@@ -159,15 +164,29 @@ export function QueuedRunsControl({
   const optimisticQueued = props.optimisticMessages.filter(
     (message) => message.inputIntent === "queued_turn" && !acknowledgedMessageIds.has(message.id),
   );
-  const items = [
-    ...queued.map(({ run, text, attachments, context, message }, serverIndex) => ({
+  // `serverIndex` and `group` place a row among its own part of the queue, where it moves.
+  const toItem =
+    (group: typeof queued) =>
+    (
+      {
+        run,
+        text,
+        attachments,
+        context,
+        message,
+        startsOwnTurn,
+        stopBlocksPromotion,
+      }: (typeof queued)[number],
+      serverIndex: number,
+    ) => ({
       key: run.id,
       message,
       runId: run.id,
       messageId: run.userMessageId,
-      startsOwnTurn: queued[serverIndex]!.startsOwnTurn,
-      stopBlocksPromotion: queued[serverIndex]!.stopBlocksPromotion,
+      startsOwnTurn,
+      stopBlocksPromotion,
       serverIndex,
+      group,
       text: withoutVoiceCallNotes(text),
       // A guest's message keeps the guest's words; the owner can cancel it, not rewrite it.
       editable: context?.guest === undefined,
@@ -181,7 +200,9 @@ export function QueuedRunsControl({
         };
       }),
       pending: false,
-    })),
+    });
+  const ownItems = [
+    ...own.map(toItem(own)),
     ...optimisticQueued.map((message) => ({
       key: message.id,
       message: undefined,
@@ -190,6 +211,7 @@ export function QueuedRunsControl({
       startsOwnTurn: false,
       stopBlocksPromotion: false,
       serverIndex: null,
+      group: own,
       text: withoutVoiceCallNotes(message.text),
       editable: true,
       attachments: [] as ReadonlyArray<ContractChatAttachment>,
@@ -197,6 +219,8 @@ export function QueuedRunsControl({
       pending: true,
     })),
   ];
+  const otherItems = others.map(toItem(others));
+  const items = [...ownItems, ...otherItems];
 
   const sendQueuedMessage = async (queuedRunId: RunId) => {
     const startsOwnTurn = queued.some(
@@ -233,7 +257,7 @@ export function QueuedRunsControl({
 
   useImperativeHandle(ref, () => ({
     steerNext(repeat) {
-      const next = queued[0];
+      const next = own[0];
       if (!next) return optimisticQueued.length > 0;
       // Keep the chord whenever a queued head exists, even if blocked or being edited,
       // so it cannot fall through to submit the composer draft or insert a line break.
@@ -248,7 +272,7 @@ export function QueuedRunsControl({
     },
     // Leave the key to caret navigation while editing.
     editLatest(repeat) {
-      const latest = queued.at(-1);
+      const latest = own.at(-1);
       if (
         !latest ||
         latest.context?.guest !== undefined ||
@@ -282,8 +306,9 @@ export function QueuedRunsControl({
     setBusyRunId(null);
   };
 
-  const collapsible = items.length > QUEUE_VISIBLE_ROWS;
-  const visibleItems = collapsible && !showAll ? items.slice(0, QUEUE_VISIBLE_ROWS - 1) : items;
+  const collapsible = ownItems.length > QUEUE_VISIBLE_ROWS;
+  const visibleOwn = collapsible && !showAll ? ownItems.slice(0, QUEUE_VISIBLE_ROWS - 1) : ownItems;
+  const visibleItems = [...visibleOwn, ...(othersOpen ? otherItems : [])];
 
   const move = async (runId: RunId, beforeRunId: RunId | null, expand: boolean) => {
     if (expand) setShowAll(true);
@@ -334,7 +359,7 @@ export function QueuedRunsControl({
                   replaceComposerContextReferences(item.text, (reference) => reference.label),
                 ),
               );
-          const lastCollapsedRow = collapsible && !showAll && position === visibleItems.length - 1;
+          const lastCollapsedRow = collapsible && !showAll && position === visibleOwn.length - 1;
           const isEditing = item.runId !== null && item.runId === props.editingRunId;
           // The server decides on the agent's text, and a goal command can stop the turn.
           const sentText = { text: item.message?.text ?? item.text, attachments: item.attachments };
@@ -360,10 +385,10 @@ export function QueuedRunsControl({
               >
                 {props.canOperateThread &&
                 item.serverIndex !== null &&
-                queued.length > 1 &&
+                item.group.length > 1 &&
                 !isEditing ? (
                   <span className="flex opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/queued:opacity-100">
-                    {queuedRunMoves(queued, item.serverIndex, messages).map(
+                    {queuedRunMoves(item.group, item.serverIndex, messages).map(
                       ({ id, title, beforeRunId }) => (
                         <SharedTooltipTrigger
                           key={id}
@@ -374,10 +399,15 @@ export function QueuedRunsControl({
                               aria-label={title}
                               disabled={busyRunId !== null || beforeRunId === undefined}
                               onClick={() => {
-                                if (item.runId === null || beforeRunId === undefined) return;
+                                if (
+                                  item.runId === null ||
+                                  item.serverIndex === null ||
+                                  beforeRunId === undefined
+                                )
+                                  return;
                                 void move(
                                   item.runId,
-                                  beforeRunId,
+                                  landBefore(queued, item.group, item.serverIndex, beforeRunId),
                                   id === "moveDown" && lastCollapsedRow,
                                 );
                               }}
@@ -396,7 +426,7 @@ export function QueuedRunsControl({
                     <SharedTooltipTrigger
                       render={<span className="flex shrink-0" />}
                       label={
-                        item.serverIndex === 0 && steerShortcutLabel
+                        item.group === own && item.serverIndex === 0 && steerShortcutLabel
                           ? workflow?.canSendNow
                             ? gt`Start a turn with this message (${{ shortcut: steerShortcutLabel }})`
                             : workflow?.promoteSkipsCompaction
@@ -425,7 +455,7 @@ export function QueuedRunsControl({
                       >
                         <ArrowUpIcon />
                         <T>Send now</T>
-                        {item.serverIndex === 0 && steerShortcutKeyParts ? (
+                        {item.group === own && item.serverIndex === 0 && steerShortcutKeyParts ? (
                           <span aria-hidden className="inline-flex pointer-coarse:hidden">
                             <KbdGroup>
                               {steerShortcutKeyParts.map((part, index) => (
@@ -469,7 +499,9 @@ export function QueuedRunsControl({
                       render={<span className="flex shrink-0" />}
                       label={
                         props.editBlockedReason ??
-                        (item.serverIndex === queued.length - 1 && props.editShortcutLabel
+                        (item.group === own &&
+                        item.serverIndex === own.length - 1 &&
+                        props.editShortcutLabel
                           ? gt`Edit in the composer (${{ shortcut: props.editShortcutLabel }})`
                           : gt`Edit in the composer`)
                       }
@@ -538,10 +570,10 @@ export function QueuedRunsControl({
             {showAll
               ? gt`Show fewer`
               : gt`${plural(
-                  { count: items.length },
+                  { count: ownItems.length },
                   {
-                    one: part`Show all ${{ count: items.length }} queued`,
-                    other: part`Show all ${{ count: items.length }} queued`,
+                    one: part`Show all ${{ count: ownItems.length }} queued`,
+                    other: part`Show all ${{ count: ownItems.length }} queued`,
                   },
                 )}`}
             <ChevronDownIcon
@@ -549,6 +581,34 @@ export function QueuedRunsControl({
               className={cn(
                 "size-3.5 transition-transform duration-150 motion-reduce:transition-none",
                 showAll && "rotate-180",
+              )}
+            />
+          </InlineButton>
+        </div>
+      ) : null}
+      {otherItems.length > 0 ? (
+        <div className="self-end pe-1 text-xs">
+          <InlineButton
+            tone="muted"
+            aria-expanded={othersOpen}
+            aria-controls={queueListId}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => setOthersOpen((value) => !value)}
+          >
+            {othersOpen
+              ? gt`Hide messages from other threads`
+              : gt`${plural(
+                  { count: otherItems.length },
+                  {
+                    one: part`${{ count: otherItems.length }} message from other threads · Show`,
+                    other: part`${{ count: otherItems.length }} messages from other threads · Show`,
+                  },
+                )}`}
+            <ChevronDownIcon
+              aria-hidden
+              className={cn(
+                "size-3.5 transition-transform duration-150 motion-reduce:transition-none",
+                othersOpen && "rotate-180",
               )}
             />
           </InlineButton>

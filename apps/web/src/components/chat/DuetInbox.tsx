@@ -17,6 +17,8 @@ import {
 import { Button } from "../ui/button";
 import { DuetRowActions } from "./DuetRowActions";
 import { DuetTaskRow, TaskStatus } from "./DuetTaskList";
+import { MailLines, OtherMailRow, useEverythingMail } from "./EverythingMail";
+import { placeMail, type Mail } from "./everythingMail.logic";
 import {
   userSentence,
   worthKnowingLine,
@@ -73,7 +75,7 @@ export function DuetInbox({
   tasks,
   ...props
 }: Omit<Parameters<typeof InboxView>[0], "known" | "tasks"> & {
-  tasks: Pick<ReturnType<typeof deriveEverythingTasks>, "updates" | "working">;
+  tasks: Pick<ReturnType<typeof deriveEverythingTasks>, "updates" | "working" | "jobs">;
 }) {
   return <InboxView {...props} tasks={tasks} known={useWorthKnowing(tasks.updates)} />;
 }
@@ -86,11 +88,12 @@ function InboxView({
   selected,
 }: {
   everything: ScopedThreadRef | null;
-  tasks: Pick<ReturnType<typeof deriveEverythingTasks>, "working">;
+  tasks: Pick<ReturnType<typeof deriveEverythingTasks>, "working" | "jobs">;
   known: Known[];
   open: (task: DuetTask) => void;
   selected?: string | undefined;
 }) {
+  const gt = useGT();
   const needs = useEverythingNeeds(everything);
   const [workingOpen, setWorkingOpen] = useState(false);
   // A thread that waits for the user is shown under Needs you or Snoozed, not as work under way.
@@ -104,13 +107,15 @@ function InboxView({
     const helpers = job.helpers.filter((task) => !asking.has(task.key));
     return self || helpers.length > 0 ? [{ ...job, self, helpers }] : [];
   });
+  // Other threads' messages to Everything, each in its job's Working row or under From other threads.
+  const mail = placeMail(
+    useEverythingMail(everything),
+    tasks.jobs,
+    new Set(working.map((job) => job.key)),
+  );
+  const rows = working.length + (mail.others.length > 0 ? 1 : 0);
 
-  if (
-    needs.count === 0 &&
-    needs.snoozed.length === 0 &&
-    known.length === 0 &&
-    working.length === 0
-  ) {
+  if (needs.count === 0 && needs.snoozed.length === 0 && known.length === 0 && rows === 0) {
     return (
       <div className="flex flex-col items-center px-6 py-12 text-center">
         <CircleCheckIcon aria-hidden className="size-6 text-muted-foreground/60" />
@@ -164,27 +169,42 @@ function InboxView({
           </ul>
         </>
       )}
-      {working.length > 0 && (
+      {rows > 0 && (
         <>
-          <button
-            type="button"
-            className={cn(
-              heading,
-              "mt-4 cursor-pointer rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+          <div className="mt-4 flex items-center gap-2">
+            <button
+              type="button"
+              className={cn(
+                heading,
+                "cursor-pointer rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+              )}
+              aria-expanded={workingOpen}
+              onClick={() => setWorkingOpen(!workingOpen)}
+            >
+              <T>Working</T>
+              <span aria-hidden>·</span>
+              <span className="tabular-nums">{rows}</span>
+              <ChevronRightIcon className={cn(chevron, workingOpen && "rotate-90")} />
+            </button>
+            {mail.toRead > 0 && (
+              <span className="ms-auto flex items-center gap-1.5 pe-2 text-xs text-info-foreground">
+                <span aria-hidden className="size-1.5 rounded-full bg-info" />
+                {gt`Everything has ${{ count: mail.toRead }} to read`}
+              </span>
             )}
-            aria-expanded={workingOpen}
-            onClick={() => setWorkingOpen(!workingOpen)}
-          >
-            <T>Working</T>
-            <span aria-hidden>·</span>
-            <span className="tabular-nums">{working.length}</span>
-            <ChevronRightIcon className={cn(chevron, workingOpen && "rotate-90")} />
-          </button>
+          </div>
           {workingOpen && (
             <ul className="flex flex-col gap-1">
               {working.map((job) => (
-                <JobRows key={job.key} job={job} open={open} selected={selected} />
+                <JobRows
+                  key={job.key}
+                  job={job}
+                  mail={mail.byJob.get(job.key) ?? []}
+                  open={open}
+                  selected={selected}
+                />
               ))}
+              <OtherMailRow mail={mail.others} />
             </ul>
           )}
         </>
@@ -240,10 +260,13 @@ function KnownRow({
 /** One job of Everything, a task the user started, or another owner: helpers folded inside. */
 function JobRows({
   job,
+  mail,
   open,
   selected,
 }: {
   job: DuetJob;
+  /** Messages the job's threads sent to Everything, newest first. */
+  mail: readonly Mail[];
   open: (task: DuetTask) => void;
   selected?: string | undefined;
 }) {
@@ -261,7 +284,21 @@ function JobRows({
       label={task.state === "needs_input" ? gt`Waiting for an answer` : undefined}
     />
   );
-  if (self && helpers.length === 0) return row(self, 0);
+  if (self && helpers.length === 0) {
+    return mail.length > 0 ? (
+      <DuetTaskRow
+        task={self}
+        actionRef={self.context!.ref}
+        open={() => open(self)}
+        selected={selected === self.key}
+        label={self.state === "needs_input" ? gt`Waiting for an answer` : undefined}
+      >
+        <MailLines mail={mail} />
+      </DuetTaskRow>
+    ) : (
+      row(self, 0)
+    );
+  }
   const count = helpers.length;
   const shown = new Set([...helpers, ...(self ? [self] : [])].map((task) => task.key));
   // A helper sits under the helper that started it only while that one is listed too.
@@ -294,6 +331,7 @@ function JobRows({
           className={cn(chevron, "shrink-0 text-muted-foreground", expanded && "rotate-90")}
         />
       </button>
+      <MailLines mail={mail} />
       {expanded && (
         <ul className="flex flex-col gap-1">
           {self && row(self, 1)}

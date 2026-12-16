@@ -724,7 +724,7 @@ describe("Everything queue", () => {
       latestRun: { status: "completed", completedAt: "2026-12-15T10:00:01.000Z" } as never,
       lastVisitedAt: "2026-12-15T10:00:00.000Z",
     };
-    const { important, resolved, updates, working } = deriveEverythingTasks(
+    const { important, jobs, resolved, updates, working } = deriveEverythingTasks(
       [
         root,
         builder,
@@ -761,6 +761,8 @@ describe("Everything queue", () => {
       helpers.find((task) => task.title === "Builder")?.key,
     ]);
     expect(helpers.find((task) => task.title === "Builder")?.context?.trail).toEqual([]);
+    // A message any of them sends finds this job's row.
+    for (const helper of helpers) expect(jobs.get(helper.key)).toBe(working[0]!.key);
   });
 
   it("gives a task the user started its own job, with the helpers it runs inside", () => {
