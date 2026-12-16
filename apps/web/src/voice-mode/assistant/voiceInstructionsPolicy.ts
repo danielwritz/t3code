@@ -125,6 +125,8 @@ const BEFORE_NAME =
 const AFTER_JOB =
   /^(?:jobs?|task|worker|run|build|goal|work|thread|one)?(?: ?\b(?:please|completely|now|right now|immediately|too|as well|for me|for now|then|thanks|thank you))*(?: ?\b(?:because|before|and (?:then )?(?:tell|show|read|give|start|open)) .*)?$/;
 const NEGATED = /\b(?:don't|dont|do not|not|keep|leave)\b|\bnever\b(?! mind)/;
+// From here on the words are about something else, so a later "sorry" corrects that and not the job.
+const NEXT_REQUEST = /\b(?:because|before|and (?:then )?(?:tell|show|read|give|start|open))\b/;
 const JOB_TARGET =
   /^(?:(?:(?:that|this|the|my|our|last|current|whole|running) )*(?:job|task|worker|run|build|goal|work)|(?:that|this) one)\b ?(.*)$/;
 const DEICTIC_TARGET = /^(?:that|this|the last)\b/;
@@ -144,7 +146,7 @@ function cancelOrder(utterance: string): { readonly verb: string; readonly targe
     .filter((sentence) => sentence !== "")
     .join(" ");
   if (TAKEN_BACK.test(`${own} ${later}`.trim())) return null;
-  const corrected = CORRECTION.test(later);
+  const corrected = own !== "" && CORRECTION.test(later);
   const stands = corrected || AFTER_ORDER.test(later === "" ? "" : `${later} `);
   const target = corrected ? `${own} ${later}`.trim() : own;
   return { verb: match[1] ?? "", target: stands ? target : "" };
@@ -189,10 +191,16 @@ function isGenericJob(target: string): boolean {
  * sorry, forecast" corrects the job, but "stop, I meant the forecast" corrects the talk.
  */
 function correctedTarget(target: string, jobs: ReadonlyArray<VoiceJobView>): string {
-  const [before = "", ...corrections] = target.split(SELF_CORRECTION);
-  if (corrections.length === 0) return target;
-  const first = before.trim().replace(/(?: (?:no|oh|um|uh|or|actually)){1,3}$/, "");
-  return jobsOrdered(first, jobs).length > 0 || isGenericJob(first) ? lastCorrection(target) : "";
+  const parts = target.split(SELF_CORRECTION).map((part) => part.trim());
+  // Only a run of jobs is corrected, from the order up to the last correction.
+  const ordered = parts.slice(0, -1).every((part, index) => {
+    const named = part.replace(/(?: (?:no|oh|um|uh|or|actually)){1,3}$/, "");
+    if (named === "") return index > 0;
+    return (
+      !NEXT_REQUEST.test(named) && (isGenericJob(named) || jobsOrdered(named, jobs).length > 0)
+    );
+  });
+  return ordered ? lastCorrection(target) : "";
 }
 
 /**

@@ -165,6 +165,7 @@ describe("classifyStopUtterance", () => {
     ["Stop the docs job, no, I meant the forecast.", "req-forecast"],
     ["Stop that job. Sorry, I meant docs.", "req-docs"],
     ["Stop docs. No wait, forecast.", "req-forecast"],
+    ["Stop docs, sorry, forecast, no wait, docs.", "req-docs"],
     ["Stop the docs job. | Yes, please. | Thank you.", "req-docs"],
     ["Stop the docs job. Then tell me about the forecast.", "req-docs"],
     ["okay stop the forecast job no wait the docs job", "req-docs"],
@@ -189,6 +190,20 @@ describe("classifyStopUtterance", () => {
       expect(classifyStopUtterance(utterance, twoRunning).kind).toBe("clarify-cancel");
     },
   );
+
+  it.each([
+    "Stop the forecast job and show me the maps. Sorry, the docs.",
+    "Stop the forecast job. And show me the maps. Sorry, the docs.",
+    "Cancel the forecast job and tell me about the maps. Sorry, I mean the docs.",
+    "Stop the forecast job and read me the maps, no wait, the docs.",
+    "Cancel forecast and open the maps. Sorry, I meant docs.",
+    "Stop the forecast job and give me the maps. I meant the docs.",
+    "Stop the forecast job because of the maps. Sorry, the docs.",
+    "Stop. The forecast. Sorry, the docs.",
+    "Stop docs, sorry, the forecast, and show me the maps. I meant the docs.",
+  ])("leaves the jobs alone when %j corrects something else", (utterance) => {
+    expect(classifyStopUtterance(utterance, twoRunning)).toEqual({ kind: "none" });
+  });
 
   it("prefers the full name, even one with a joining word in it", () => {
     const jobs = [job("req-one", "Maps and forecast one"), job("req-two", "Maps and forecast two")];
