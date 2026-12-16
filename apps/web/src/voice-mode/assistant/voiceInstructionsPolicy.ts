@@ -115,6 +115,10 @@ const CANCEL_ORDER =
 const TAKEN_BACK =
   /\b(?:never mind|nevermind|forget it|forget that|scratch that|kidding|joking|let me (?:think|check|see)|(?<!\bno )(?:wait|hold on|hang on))\b|\b(?:no|nope|nah|no wait)$/;
 const ASKED_POLITELY = /\b(?:can|could|would|will) you\b/;
+// What may come after an order without changing it: closing words, then perhaps a new request.
+// "No, the forecast", "oops" or "the other one" is neither, so the order no longer stands.
+const AFTER_ORDER =
+  /^(?:(?:yes|yeah|yep|um|uh|ok|okay|and|then|also|now|right now|immediately|please|thanks|thank you|do it) )*(?:$|(?:because|tell|show|read|give|start|open) )/;
 const BEFORE_NAME =
   /^(?:(?:stop|cancel|the|that|this|my|our|work|working|running|building|doing|on) )+/;
 // All that may follow a job in an order. Any other word means the sentence is about something else.
@@ -133,12 +137,17 @@ function cancelOrder(utterance: string): { readonly verb: string; readonly targe
   const match = sentences[at]?.match(CANCEL_ORDER);
   if (!match) return null;
   // "Stop the docs job? Let me think." repeats the question, it does not order anything.
-  if (/\?\W*$/.test(raw[at] ?? "") && !ASKED_POLITELY.test(sentences[at] ?? "")) return null;
+  if (/\?\W{0,8}$/.test(raw[at] ?? "") && !ASKED_POLITELY.test(sentences[at] ?? "")) return null;
   const own = (match[2] ?? "").trim();
-  const later = sentences.slice(at + 1).join(" ");
+  const later = sentences
+    .slice(at + 1)
+    .filter((sentence) => sentence !== "")
+    .join(" ");
   if (TAKEN_BACK.test(`${own} ${later}`.trim())) return null;
-  const target = CORRECTION.test(later) ? `${own} ${later}`.trim() : own;
-  return { verb: match[1] ?? "", target };
+  const corrected = CORRECTION.test(later);
+  const stands = corrected || AFTER_ORDER.test(later === "" ? "" : `${later} `);
+  const target = corrected ? `${own} ${later}`.trim() : own;
+  return { verb: match[1] ?? "", target: stands ? target : "" };
 }
 
 /**
