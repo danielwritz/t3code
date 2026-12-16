@@ -4,14 +4,12 @@ import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
   ArrowRightLeftIcon,
-  CornerDownRightIcon,
   CornerUpLeftIcon,
   MicIcon,
   MicOffIcon,
   PhoneOffIcon,
   PinIcon,
   PinOffIcon,
-  MessageCircleIcon,
   SquareIcon,
   Volume2Icon,
   VolumeXIcon,
@@ -29,6 +27,7 @@ import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
 import { VoiceSettingsPopover } from "./VoiceSettingsPopover";
+import { VoiceSpeakerDot } from "./VoiceSpeakerDot";
 
 /** Card widths; also used to keep the card on screen. */
 export const ORB_CARD_WIDTH = "min(23rem, calc(100vw - 1rem))";
@@ -227,7 +226,7 @@ export function ThreadVoiceCard(props: {
               : gt`Watching. Replies are read aloud.`}
           </p>
         )}
-        <WordsHandledLine threadKey={props.threadKey} />
+        <SpeakerLine threadKey={props.threadKey} />
         {session.fastUsage ? (
           <p data-voice-fast-usage className="mt-1 text-muted-foreground tabular-nums">
             {session.fastUsage.costUsd === null
@@ -385,26 +384,68 @@ export function ThreadVoiceMiniCard(props: { readonly threadKey: string }) {
   );
 }
 
-/** With the fast helper on: whether the last words stayed in the call or went to the thread. */
-function WordsHandledLine(props: { readonly threadKey: string }) {
+/**
+ * One line naming who has the user's words: the fast helper or the thread, by its title, while it
+ * thinks and speaks, and whether the words stayed in the call or were passed on.
+ */
+function SpeakerLine(props: { readonly threadKey: string }) {
   const gt = useGT();
   const session = useVoiceModeStore((s) => s.sessions[props.threadKey]);
+  const speakingHere = useVoiceModeStore(
+    (s) => s.speakingThreadKey === props.threadKey && s.speakingKind === "reply",
+  );
+  const helperSpeaking = useVoiceModeStore((s) => s.speakingHelper);
   const handled = session?.wordsHandled;
   if (!session || !handled) return null;
-  const Icon = handled.to === "call" ? MessageCircleIcon : CornerDownRightIcon;
-  const text =
-    handled.to === "call"
-      ? gt`Stayed in the call: the fast helper answered`
-      : handled.fastFailed
-        ? gt`Passed on to ${{ title: session.title }}: the fast helper could not answer`
-        : gt`Passed on to ${{ title: session.title }}`;
+  const busy = session.phase === "sending" || session.phase === "thinking";
+  const failed = handled.to === "thread" && handled.fastFailed;
+
+  let line: {
+    readonly helper: boolean;
+    readonly doing: string;
+    readonly before?: string;
+    readonly after?: string;
+  };
+  if (speakingHere && helperSpeaking) {
+    line = { helper: true, doing: gt`is speaking` };
+  } else if (speakingHere) {
+    line = { helper: false, doing: gt`is speaking` };
+  } else if (handled.to === "helper") {
+    if (!busy) return null;
+    line = { helper: true, doing: gt`is thinking…` };
+  } else if (handled.to === "call") {
+    line = { helper: true, doing: gt`answered`, after: gt`stayed in the call` };
+  } else if (failed) {
+    // The failure leads, so a narrow card cuts the least useful words.
+    line = {
+      helper: false,
+      before: gt`Could not answer`,
+      doing: busy ? gt`is thinking…` : gt`has your words`,
+    };
+  } else {
+    line = {
+      helper: false,
+      doing: busy ? gt`is thinking…` : gt`has your words`,
+      after: gt`passed on`,
+    };
+  }
+
   return (
     <p
+      data-voice-speaker-line
+      data-voice-speaker={line.helper ? "helper" : "thread"}
       data-voice-words-handled={handled.to}
       className="mt-1 flex min-w-0 items-center gap-1.5 text-muted-foreground"
     >
-      <Icon aria-hidden className="size-3 shrink-0" />
-      <span className="truncate">{text}</span>
+      <VoiceSpeakerDot helper={line.helper} />
+      <span className="truncate">
+        {line.before ? `${line.before} · ` : null}
+        <span className="font-medium text-foreground">
+          {line.helper ? gt`Fast helper` : session.title}
+        </span>{" "}
+        {line.doing}
+        {line.after ? ` · ${line.after}` : null}
+      </span>
     </p>
   );
 }

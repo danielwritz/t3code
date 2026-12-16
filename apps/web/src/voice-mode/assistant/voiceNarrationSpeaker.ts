@@ -20,7 +20,7 @@ export function createNarrationSpeaker(input: {
           resolve();
           return;
         }
-        if (!voice || !input.queue.enqueue({ ...voice, text, kind: "reply" })) {
+        if (!voice || !input.queue.enqueue({ ...voice, text, kind: "reply", speaker: "helper" })) {
           reject(new Error("Voice playback is unavailable for this call."));
           return;
         }

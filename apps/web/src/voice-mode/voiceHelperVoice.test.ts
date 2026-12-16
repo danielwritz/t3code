@@ -1,0 +1,122 @@
+import type { SpeechSynthesisCatalog } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  fastHelperBackend,
+  pickDistinctVoice,
+  type HelperVoiceSources,
+  type SystemVoiceInfo,
+} from "./voiceHelperVoice";
+import type { ResolvedTtsBackend } from "./voiceNarrationQueue";
+
+const ERIC = "cjVigY5qzO86Huf0OWal";
+const SARAH = "EXAVITQu4vr4xnSDxMaL";
+const ALICE = "Xb7hH8MSUJpSbSDYk0k2";
+
+const backend = (provider: ResolvedTtsBackend["provider"], voice: string, model = "") =>
+  ({ provider, prepared: null, model, voice, speed: 1, language: "auto", label: "x" }) as const;
+
+const catalog = (voices: ReadonlyArray<string>): SpeechSynthesisCatalog => ({
+  defaultModel: "eleven_v4_turbo",
+  apiKeyProvider: null,
+  supportsModelSelection: true,
+  supportsVoiceSelection: true,
+  speedAppliedByProvider: true,
+  models: [{ id: "eleven_v4_turbo", name: "v4 Turbo", voices: [...voices] }],
+});
+
+const systemVoice = (voiceURI: string, lang: string, isDefault = false): SystemVoiceInfo => ({
+  voiceURI,
+  name: voiceURI,
+  lang,
+  default: isDefault,
+});
+
+const sources = (input: Partial<HelperVoiceSources> = {}): HelperVoiceSources => ({
+  catalogs: {},
+  systemVoices: () => [],
+  ...input,
+});
+
+describe("picking a voice that differs", () => {
+  it("prefers the chosen, then the preferred order, then the list, never an avoided one", () => {
+    const available = ["lamp", "fern", "willow"];
+    expect(pickDistinctVoice({ available, avoid: ["lamp"] })).toBe("fern");
+    expect(pickDistinctVoice({ available, avoid: ["lamp"], preferred: ["willow"] })).toBe("willow");
+    expect(pickDistinctVoice({ available, avoid: [], preferred: ["moss"], chosen: "lamp" })).toBe(
+      "lamp",
+    );
+    expect(pickDistinctVoice({ available, avoid: ["fern"], chosen: "fern" })).toBe("lamp");
+    expect(pickDistinctVoice({ available: ["lamp"], avoid: ["lamp"] })).toBeNull();
+  });
+});
+
+describe("the fast helper's own voice", () => {
+  it("takes ElevenLabs voices from the account's list, Sarah first when it is there", () => {
+    const thread = backend("elevenlabs", ERIC, "eleven_v4_turbo");
+    const withList = (voices: ReadonlyArray<string>) =>
+      fastHelperBackend(thread, "", sources({ catalogs: { elevenlabs: catalog(voices) } })).voice;
+    expect(withList([ERIC, ALICE, SARAH])).toBe(SARAH);
+    expect(withList([ERIC, "garden-voice"])).toBe("garden-voice");
+    expect(withList([ERIC])).toBe(ERIC);
+    expect(fastHelperBackend(thread, "", sources()).voice).toBe(ERIC);
+  });
+
+  it("never uses the thread's Kokoro voice", () => {
+    expect(fastHelperBackend(backend("local-kokoro", "am_eric"), "", sources()).voice).toBe(
+      "af_heart",
+    );
+    expect(fastHelperBackend(backend("local-kokoro", "af_heart"), "", sources()).voice).toBe(
+      "bf_emma",
+    );
+    // T3's local voice with none named plays Kokoro's first voice, Heart.
+    expect(fastHelperBackend(backend("local", ""), "", sources()).voice).toBe("bf_emma");
+    expect(
+      fastHelperBackend(backend("local-kokoro", "am_eric"), "bm_george", sources()).voice,
+    ).toBe("bm_george");
+  });
+
+  it("never uses the first voice a local model plays when the thread names none", () => {
+    const lamps: SpeechSynthesisCatalog = {
+      ...catalog([]),
+      defaultModel: "lamp-model",
+      models: [{ id: "lamp-model", name: "Lamp", voices: ["lamp", "fern"] }],
+    };
+    expect(
+      fastHelperBackend(
+        backend("local", "", "lamp-model"),
+        "",
+        sources({ catalogs: { local: lamps } }),
+      ).voice,
+    ).toBe("fern");
+  });
+
+  it("uses a chosen voice only when the engine has it and it is not the thread's", () => {
+    const thread = backend("elevenlabs", ERIC, "eleven_v4_turbo");
+    const list = sources({ catalogs: { elevenlabs: catalog([ERIC, SARAH, ALICE]) } });
+    expect(fastHelperBackend(thread, ALICE, list).voice).toBe(ALICE);
+    expect(fastHelperBackend(thread, ERIC, list).voice).toBe(SARAH);
+    expect(fastHelperBackend(thread, "af_bella", list).voice).toBe(SARAH);
+  });
+
+  it("picks another system voice in the same language, or keeps the only one", () => {
+    const voices = [
+      systemVoice("Lamp", "en-US", true),
+      systemVoice("Fern", "fr-FR"),
+      systemVoice("Willow", "en-GB"),
+    ];
+    const one = [systemVoice("Lamp", "en-US", true)];
+    expect(
+      fastHelperBackend(backend("system", ""), "", sources({ systemVoices: () => voices })).voice,
+    ).toBe("Willow");
+    expect(
+      fastHelperBackend(backend("system", ""), "", sources({ systemVoices: () => one })).voice,
+    ).toBe("");
+  });
+
+  it("changes nothing but the voice", () => {
+    const thread = backend("elevenlabs", ERIC, "eleven_v4_turbo");
+    const list = sources({ catalogs: { elevenlabs: catalog([ERIC, SARAH]) } });
+    expect(fastHelperBackend(thread, "", list)).toEqual({ ...thread, voice: SARAH });
+  });
+});

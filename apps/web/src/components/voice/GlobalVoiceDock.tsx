@@ -34,6 +34,7 @@ import {
   VoiceOrbPopover,
 } from "./VoiceOrbPopover";
 import { VoiceSpeakerCaption } from "./VoiceSpeakerCaption";
+import { VoiceSpeakerDot } from "./VoiceSpeakerDot";
 import { CAPTION_EDGE_PX } from "./voiceCaptionStyle";
 import {
   ORB_GAP_PX,
@@ -503,6 +504,7 @@ function ThreadOrb(
   const micError = useVoiceModeStore((s) => s.micError);
   const speaking = useVoiceModeStore((s) => s.speakingThreadKey === props.threadKey);
   const whisper = useVoiceModeStore((s) => s.speakingKind === "whisper");
+  const helperSpeaking = useVoiceModeStore((s) => s.speakingHelper);
   const speakingLevel = useVoiceModeStore((s) => s.speakingLevel);
   const speakingTone = useVoiceModeStore((s) => s.speakingTone);
   const micTone = useVoiceModeStore((s) => s.micTone);
@@ -540,18 +542,62 @@ function ThreadOrb(
         micOff={micOff}
         {...(props.compact ? { className: "h-9 w-11.5 max-sm:h-9 max-sm:w-11.5" } : {})}
       />
+      {speaking && helperSpeaking ? (
+        <VoiceSpeakerDot
+          helper
+          className="absolute top-0.5 left-0.5 size-2 ring-2 ring-background"
+        />
+      ) : null}
     </OrbButton>
   );
 }
 
 type SubtitleKind = "speaking" | "whisper" | "live" | "status" | "error";
 
-function useVoiceSubtitle(speakingThreadKey: string | null): {
+/** How long the caption says "Passed on to …" before it says who is working. */
+const PASSED_ON_NOTE_MS = 2_500;
+
+interface SubtitleSpeaker {
+  readonly helper: boolean;
+  readonly name: string;
+}
+
+function useVoiceSubtitle(
+  speakingThreadKey: string | null,
+  inline: boolean,
+): {
   readonly kind: SubtitleKind;
   readonly text: string;
   readonly tentative?: string;
+  /** On a call with the fast helper: who speaks, or who has the words. */
+  readonly speaker?: SubtitleSpeaker;
+  /** Status words that come before the speaker's name. */
+  readonly lead?: string;
 } | null {
   const gt = useGT();
+  const speakingHelper = useVoiceModeStore((s) => s.speakingHelper);
+  const speakingCall = useVoiceModeStore((s) =>
+    speakingThreadKey === null ? undefined : s.sessions[speakingThreadKey],
+  );
+  const busyKey = useVoiceModeStore(
+    (s) =>
+      s.sessionOrder.find((key) => s.sessions[key]?.phase === "thinking") ??
+      s.sessionOrder.find((key) => s.sessions[key]?.phase === "sending") ??
+      null,
+  );
+  const busyCall = useVoiceModeStore((s) => (busyKey === null ? undefined : s.sessions[busyKey]));
+  const handled = busyCall?.wordsHandled;
+  const passedOnAt = handled?.to === "thread" ? (handled.atMs ?? null) : null;
+  // The clock only moves when a hand-off note has to end; render stays pure.
+  const [clock, setClock] = useState(() => Date.now());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ends the short "Passed on" note once, at its time; nothing else re-renders the caption then
+  useEffect(() => {
+    if (passedOnAt === null) return;
+    const left = passedOnAt + PASSED_ON_NOTE_MS - Date.now();
+    if (left <= 0) return;
+    const timer = setTimeout(() => setClock(Date.now()), left);
+    return () => clearTimeout(timer);
+  }, [passedOnAt]);
   const speakingKind = useVoiceModeStore((s) => s.speakingKind);
   const speakingCaption = useVoiceModeStore((s) => s.speakingCaption);
   const micPhase = useVoiceModeStore((s) => s.micPhase);
@@ -576,7 +622,26 @@ function useVoiceSubtitle(speakingThreadKey: string | null): {
 
   // A real spoken reply wins over a whisper of the agent's thinking.
   if (speakingThreadKey !== null && speakingCaption) {
-    return { kind: speakingKind === "whisper" ? "whisper" : "speaking", text: speakingCaption };
+    const named = speakingKind !== "whisper" && (speakingHelper || speakingCall?.wordsHandled);
+    return {
+      kind: speakingKind === "whisper" ? "whisper" : "speaking",
+      text: speakingCaption,
+      ...(named && speakingCall
+        ? {
+            speaker: speakingHelper
+              ? { helper: true, name: gt`Fast helper` }
+              : { helper: false, name: speakingCall.title },
+          }
+        : {}),
+    };
+  }
+  const userTalking = micPhase === "speech-detected" || pttActive;
+  if (busyCall && handled?.to === "helper" && !userTalking) {
+    return {
+      kind: "status",
+      text: gt`is thinking…`,
+      speaker: { helper: true, name: gt`Fast helper` },
+    };
   }
   const liveWords = Boolean(liveTranscript.trim() || liveTranscriptTentative.trim());
   if (
@@ -593,6 +658,24 @@ function useVoiceSubtitle(speakingThreadKey: string | null): {
   // A pause mid-thought: the clip waits a moment in case the user keeps talking.
   if (hasSessions && stitchPending) return { kind: "status", text: gt`Holding pause…` };
   if (hasSessions && micPhase === "processing") return { kind: "status", text: gt`Sending…` };
+  if (busyCall && handled?.to === "thread" && busyCall.phase === "thinking") {
+    const thread = { helper: false, name: busyCall.title };
+    if (passedOnAt !== null && clock < passedOnAt + PASSED_ON_NOTE_MS) {
+      if (!handled.fastFailed) {
+        return { kind: "status", lead: gt`Passed on to`, text: "", speaker: thread };
+      }
+      // The small row has no room for the title; the next line names the thread.
+      return inline
+        ? { kind: "status", text: gt`Could not answer · passed on` }
+        : {
+            kind: "status",
+            lead: gt`Could not answer ·`,
+            text: gt`has your words`,
+            speaker: thread,
+          };
+    }
+    return { kind: "status", text: gt`is working on it…`, speaker: thread };
+  }
   if (threadWorking === "sending") return { kind: "status", text: gt`Sending…` };
   if (threadWorking === "thinking") return { kind: "status", text: gt`Working on it…` };
   const error = (hasSessions ? micError : null) || threadError;
@@ -608,7 +691,7 @@ function VoiceSubtitle(props: {
   readonly appearances: Readonly<Record<string, VoiceOrbAppearance>>;
 }) {
   const speakerKey = useVoiceModeStore((s) => s.speakingThreadKey);
-  const subtitle = useVoiceSubtitle(speakerKey);
+  const subtitle = useVoiceSubtitle(speakerKey, props.inline ?? false);
   if (!subtitle) return null;
   if (subtitle.kind === "speaking" || subtitle.kind === "whisper") {
     const palette = speakerKey ? props.appearances[speakerKey]?.palette : undefined;
@@ -619,6 +702,7 @@ function VoiceSubtitle(props: {
         speakerKey={speakerKey}
         palette={palette ?? ORB_PRESET.palette}
         inline={props.inline ?? false}
+        speaker={subtitle.speaker ?? null}
       />
     );
   }
@@ -631,7 +715,7 @@ function VoiceSubtitle(props: {
       className={cn(
         "pointer-events-none flex flex-row-reverse overflow-hidden text-sm leading-6",
         props.inline
-          ? "ml-1 w-[min(20rem,calc(100vw-14rem))]"
+          ? "ml-1 w-80 min-w-0 shrink"
           : "absolute top-full mt-1 w-[min(28rem,calc(100vw-2rem))]",
         rolling &&
           "[mask-image:linear-gradient(90deg,transparent,black_12%,black_88%,transparent)]",
@@ -639,14 +723,37 @@ function VoiceSubtitle(props: {
     >
       <span
         className={cn(
-          props.inline ? "mr-auto" : "mx-auto",
-          "shrink-0 rounded-full bg-background/55 px-3 whitespace-nowrap backdrop-blur-sm",
+          props.inline ? "mr-auto px-2" : "mx-auto px-3",
+          "rounded-full bg-background/55 whitespace-nowrap backdrop-blur-sm",
+          subtitle.speaker ? "flex min-w-0 items-center gap-1" : "shrink-0",
           subtitle.kind === "live" && "text-foreground",
           subtitle.kind === "status" && "text-muted-foreground",
           subtitle.kind === "error" && "text-destructive",
         )}
       >
-        {subtitle.text}
+        {subtitle.speaker ? (
+          <>
+            <VoiceSpeakerDot helper={subtitle.speaker.helper} className="shrink-0" />
+            {/* The spaces are not laid out in the flex row; they keep the words apart for screen readers. */}
+            {subtitle.lead ? (
+              <>
+                <span className="min-w-0 truncate">{subtitle.lead}</span>{" "}
+              </>
+            ) : null}
+            {/* The title gives up its room first, so the failure and the action stay readable. */}
+            <span className="max-w-32 min-w-10 shrink-[9999] truncate font-medium text-foreground">
+              {subtitle.speaker.name}
+            </span>
+            {subtitle.text ? (
+              <>
+                {" "}
+                <span className="min-w-0 truncate">{subtitle.text}</span>
+              </>
+            ) : null}
+          </>
+        ) : (
+          subtitle.text
+        )}
         {subtitle.tentative ? (
           <>
             {subtitle.text ? " " : null}

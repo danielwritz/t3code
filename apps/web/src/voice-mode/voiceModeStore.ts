@@ -70,6 +70,8 @@ export interface VoiceModeSettings {
   readonly threadOrbShape: "auto" | VoiceOrbShape;
   /** Beta: a fast model answers each call in conversation; work still goes to the thread. */
   readonly fastConversation: boolean;
+  /** The fast helper's own voice; "" picks one that differs from the thread's. */
+  readonly fastHelperVoice: string;
   /** One thread's own colour or shape, over the thread default. */
   readonly perThreadOrb: Readonly<Record<string, VoiceOrbAppearanceOverride>>;
 }
@@ -91,10 +93,16 @@ export interface VoiceThreadSession {
   readonly wordsHandled?: VoiceWordsHandled;
 }
 
-/** The words stayed in the call (the fast helper answered), or went on to the thread. */
+/** The fast helper is deciding, the words stayed in the call, or they went on to the thread. */
 export type VoiceWordsHandled =
+  | { readonly to: "helper" }
   | { readonly to: "call" }
-  | { readonly to: "thread"; readonly fastFailed: boolean };
+  | {
+      readonly to: "thread";
+      readonly fastFailed: boolean;
+      /** When the words went on, so the caption can say so for a moment. */
+      readonly atMs?: number;
+    };
 
 export interface VoiceFastUsage {
   readonly model: string;
@@ -137,6 +145,8 @@ export interface VoiceModeState {
   readonly liveTranscriptTentative: string;
   readonly speakingThreadKey: string | null;
   readonly speakingKind: VoiceSpeakingKind | null;
+  /** The line playing now is the fast helper's, not the thread's. */
+  readonly speakingHelper: boolean;
   readonly speakingCaption: string | null;
   readonly speakingLevel: number;
   /** 0 deep/warm … 1 bright/crisp: the tone of the narration playing now, for the orb's wave. */
@@ -220,6 +230,7 @@ export interface VoiceModeState {
         VoiceModeState,
         | "speakingThreadKey"
         | "speakingKind"
+        | "speakingHelper"
         | "speakingCaption"
         | "speakingLevel"
         | "speakingTone"
@@ -264,6 +275,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   threadOrbShape: "auto",
   perThreadOrb: {},
   fastConversation: false,
+  fastHelperVoice: "",
 };
 
 function clampSpeed(value: unknown): number {
@@ -367,6 +379,7 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
         ? obj.whisperThinking
         : DEFAULT_VOICE_MODE_SETTINGS.whisperThinking,
     fastConversation: obj.fastConversation === true,
+    fastHelperVoice: typeof obj.fastHelperVoice === "string" ? obj.fastHelperVoice : "",
     perThreadVoice,
     threadOrbPalette:
       obj.threadOrbPalette === "auto" || isVoiceOrbPalette(obj.threadOrbPalette)
@@ -436,6 +449,7 @@ function createInitialRuntimeState() {
     liveTranscriptTentative: "",
     speakingThreadKey: null as string | null,
     speakingKind: null as VoiceSpeakingKind | null,
+    speakingHelper: false,
     speakingCaption: null as string | null,
     speakingLevel: 0,
     speakingTone: 0.5,
@@ -558,6 +572,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
               stitchPending: false,
               speakingThreadKey: null,
               speakingKind: null,
+              speakingHelper: false,
               speakingCaption: null,
               speakingLevel: 0,
               queuedSpeechCount: 0,
