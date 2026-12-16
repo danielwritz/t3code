@@ -1,7 +1,7 @@
 import type { EnvironmentVoiceConverseResult } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { createFastConversation } from "./voiceFastConversation";
+import { createFastConversation, fastConversationInstructions } from "./voiceFastConversation";
 
 const usage = {
   model: "claude-haiku-5-5",
@@ -200,5 +200,76 @@ describe("fast conversation", () => {
     expect(sessions).toHaveLength(2);
     expect(asked).toEqual([forecastSession]);
     expect(instructions.at(-1)).toBe(opened);
+  });
+
+  it("passes the call's unseen lines on with each hand-off, once and in order", async () => {
+    const { fast } = setup({
+      "will it rain": answer("Rain after 9 PM."),
+      "the porch lamp feels too bright": answer("", "handoff"),
+      "say that again": answer("Rain after 9 PM."),
+      "keep the garden lamp on a timer": answer("", "handoff"),
+    });
+    const lines = (request: string) => fast.takeHandoffContext("forecast", request);
+
+    await fast.converse("forecast", "will it rain");
+    expect(await fast.converse("forecast", "the porch lamp feels too bright")).toBe("handoff");
+    expect(lines("the porch lamp feels too bright")).toEqual([
+      { speaker: "user", text: "will it rain" },
+      { speaker: "helper", text: "Rain after 9 PM." },
+    ]);
+
+    await fast.converse("forecast", "say that again");
+    await fast.converse("forecast", "keep the garden lamp on a timer");
+    // Lines an earlier hand-off sent, and that request itself, are never sent again.
+    expect(lines("keep the garden lamp on a timer")).toEqual([
+      { speaker: "user", text: "say that again" },
+      { speaker: "helper", text: "Rain after 9 PM." },
+    ]);
+    expect(lines("anything else")).toEqual([]);
+    expect(fast.takeHandoffContext("closed-call", "will it rain")).toEqual([]);
+  });
+
+  it("sends the same context when the fast reply fails and the thread answers instead", async () => {
+    const { fast } = setup({
+      "which shelf holds the atlas": answer("Shelf four."),
+      "list the new library books": new Error("model down"),
+    });
+    await fast.converse("forecast", "which shelf holds the atlas");
+    expect(await fast.converse("forecast", "list the new library books")).toBe("failed");
+    expect(fast.takeHandoffContext("forecast", "list the new library books")).toEqual([
+      { speaker: "user", text: "which shelf holds the atlas" },
+      { speaker: "helper", text: "Shelf four." },
+    ]);
+  });
+
+  it("leaves out helper lines the user never heard", async () => {
+    const { fast, call } = setup({
+      "will it rain": answer("Rain after 9 PM."),
+      "move the lamp job to Friday": answer("", "handoff"),
+    });
+    fast.sync({
+      calls: [{ ...call("forecast"), muted: true }, call("catalog")],
+      micCallId: "forecast",
+    });
+    await fast.converse("forecast", "will it rain");
+    await fast.converse("forecast", "move the lamp job to Friday");
+    expect(fast.takeHandoffContext("forecast", "move the lamp job to Friday")).toEqual([
+      { speaker: "user", text: "will it rain" },
+    ]);
+  });
+
+  it("tells the model to pass on feedback, decisions and doubt, and keep only small talk", () => {
+    const text = fastConversationInstructions({
+      kind: "thread",
+      threadId: "thread-forecast",
+      threadTitle: "Forecast job",
+      groupId: null,
+    });
+    for (const kind of ["decisions", "corrections", "preferences", "feedback", "observation"]) {
+      expect(text).toContain(kind);
+    }
+    expect(text).toContain('The user never has to say "tell the thread"');
+    expect(text).toContain("When unsure, use [handoff]");
+    expect(text).toMatch(/only for small talk, greetings and thanks, "say that again"/);
   });
 });

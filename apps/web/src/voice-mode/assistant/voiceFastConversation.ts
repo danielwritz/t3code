@@ -7,9 +7,10 @@ import type {
   OrchestrationV2ShellThreadStatus,
 } from "@t3tools/contracts";
 
+import type { VoiceCallContextLine } from "../voiceMessageFormat";
 import type { VoiceFastUsage } from "../voiceModeStore";
 import type { CallOrigin, VoiceActionReceipt } from "./actionContract";
-import type { VoiceCallMemorySnapshot } from "./voiceCallMemory";
+import type { VoiceCallMemorySnapshot, VoiceExchange } from "./voiceCallMemory";
 import {
   createVoiceCallRuntime,
   type VoiceConversationModel,
@@ -28,10 +29,11 @@ import { createVoiceStatusPort } from "./voiceStatusPort";
 /** Model-facing, so plain and short. The server reads the tags; they are never spoken. */
 const REPLY_FORMAT = `Reply format
 Reply with the words to say aloud, as plain sentences. Start with one tag only when it applies:
-- [handoff] when the request needs real work: reading or changing files, running anything, sending messages, starting tasks or goals, stopping, cancelling or changing work, or facts you do not have. A request to stop or cancel work always gets [handoff], even when the call state shows no job: the thread's own agent knows what is running. Write nothing after it; the thread's own agent takes over.
+- [handoff] for anything the thread should know or act on, however it is phrased: work, decisions, corrections, plans, preferences, ideas (even unsure or half-finished ones), and any feedback, complaint, observation or puzzled remark about the work, a product or this app. Also any request to stop, cancel or change work (always, even when the call state shows no job), to send something or the conversation to the thread, and anything that needs facts you do not have. The user never has to say "tell the thread". Write nothing after it: the thread's own agent takes over and gets this call's recent lines.
 - [status] only when the user asks how this thread's work is going; you will hear the answer. You may add one short line to say while you check.
 - [hold] when the user asked you to wait quietly. Write nothing after it.
-- [silent] when nothing should be said, for example "stop talking" or a bare "stop".`;
+- [silent] when nothing should be said, for example "stop talking" or a bare "stop".
+Answer without a tag only for small talk, greetings and thanks, "say that again", and questions the call state above already answers. On this call a note, a wish or feedback is passed on with [handoff]; the thread keeps it. When unsure, use [handoff]: an extra message costs little, a lost one costs a lot.`;
 
 export function fastConversationInstructions(scope: VoiceCallScope): string {
   return `${voiceInstructionText(scope)}\n\n${REPLY_FORMAT}`;
@@ -153,7 +155,17 @@ interface OpenCall extends FastConversationCall {
   readonly instructions: string;
   usage: VoiceFastUsage | null;
   outcome: FastConversationOutcome | null;
+  /** How many of the call's lines the thread already has, through a hand-off or a fallback. */
+  passedOn: number;
 }
+
+/** A line as the user heard it: an unplayed helper line was never said. */
+const heardLine = (entry: VoiceExchange): VoiceCallContextLine | null => {
+  if (entry.role === "user") return { speaker: "user", text: entry.text };
+  if (entry.spokenChars === undefined) return { speaker: "helper", text: entry.text };
+  const played = entry.text.slice(0, entry.spokenChars).trim();
+  return played ? { speaker: "helper", text: played, cutOff: true } : null;
+};
 
 const addUsage = (
   previous: VoiceFastUsage | null,
@@ -292,6 +304,7 @@ export function createFastConversation(deps: FastConversationDeps) {
             title: call.title,
             usage: null,
             outcome: null,
+            passedOn: 0,
           };
           calls.set(call.callId, opened);
           void deps
@@ -334,6 +347,22 @@ export function createFastConversation(deps: FastConversationDeps) {
     },
 
     memory: (callId: string) => runtime.memory(callId),
+
+    /**
+     * The call's lines the thread has not seen, said before `request`, oldest first. Marks them and
+     * the request as passed on, so the next hand-off never repeats them.
+     */
+    takeHandoffContext(callId: string, request: string): ReadonlyArray<VoiceCallContextLine> {
+      const call = calls.get(callId);
+      const transcript = runtime.memory(callId)?.transcript;
+      if (!call || !transcript) return [];
+      const fresh = transcript.slice(Math.min(call.passedOn, transcript.length));
+      call.passedOn = transcript.length;
+      const words = request.trim();
+      const at = fresh.findLastIndex((entry) => entry.role === "user");
+      const isRequest = at >= 0 && words !== "" && fresh[at]!.text.trim().endsWith(words);
+      return (isRequest ? fresh.slice(0, at) : fresh).flatMap((entry) => heardLine(entry) ?? []);
+    },
 
     /** Whether `callId` is answered here; other calls take today's path untouched. */
     has: (callId: string) => calls.has(callId),

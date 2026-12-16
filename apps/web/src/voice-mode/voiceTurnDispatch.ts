@@ -41,7 +41,7 @@ import {
 import { currentScreenThreadNote, withScreenThreadNote } from "../screenThread/screenThreadState";
 import { directAudioPromptForStyle, voiceTextHintForStyle } from "./voiceMessageFormat";
 import type { CapturedVoiceUtterance } from "./voiceMicCapture";
-import type { VoiceInputMode, VoiceReplyStyle } from "./voiceModeStore";
+import type { VoiceInputMode, VoiceReplyStyle, VoiceWordsHandled } from "./voiceModeStore";
 import { useVoiceTranscriptStore, type VoiceTranscriptKeys } from "./voiceTranscriptStore";
 
 interface StartTurnInput {
@@ -85,6 +85,11 @@ export interface VoiceDispatchContext {
    * it hands back (work, a failure, an old server) goes to the thread as today.
    */
   readonly converse?: (transcript: string) => Promise<"answered" | "handoff" | "failed">;
+  /**
+   * When the conversation model passes words on: the call's earlier lines the thread has not seen,
+   * as a note to send with them. Taking it marks those lines as sent.
+   */
+  readonly handoffContext?: (transcript: string) => string | null;
   /** A spoken "move this call…": true when the app acted on it, so no thread gets the words. */
   readonly moveCall?: (transcript: string) => boolean;
   readonly signal?: AbortSignal;
@@ -96,6 +101,8 @@ export interface VoiceDispatchResult {
   readonly route: "direct-audio" | "local-stt" | "cloud-stt" | "conversation";
   readonly transcript: string | null;
   readonly routeLabel: string;
+  /** Set when the conversation model heard the words first: where they ended up. */
+  readonly handled?: VoiceWordsHandled;
 }
 
 const BATCH_TRANSCRIBE_TIMEOUT_MS = 45_000;
@@ -446,13 +453,15 @@ export async function dispatchVoiceUtterance(
     return {
       route: "conversation",
       transcript: transcribed.text,
-      routeLabel: m(msg("Fast reply")),
+      routeLabel: transcribed.label,
+      handled: { to: "call" },
     };
   }
   if (context.signal?.aborted) return null;
   const textHint = voiceTextHintForStyle(replyStyle);
+  const callContext = conversation === null ? null : context.handoffContext?.(transcribed.text);
   const outgoingText = withScreenThreadNote(
-    textHint ? `${transcribed.text}\n\n${textHint}` : transcribed.text,
+    [transcribed.text, callContext, textHint].filter(Boolean).join("\n\n"),
     currentScreenThreadNote(context.threadRef),
   );
 
@@ -479,7 +488,10 @@ export async function dispatchVoiceUtterance(
   return {
     route: transcribed.route,
     transcript: transcribed.text,
+    routeLabel: transcribed.label,
     // Visible, so a fast reply that failed is never silent: the thread answers instead.
-    routeLabel: conversation === "failed" ? m(msg("Fast reply failed")) : transcribed.label,
+    ...(conversation === null
+      ? {}
+      : { handled: { to: "thread", fastFailed: conversation === "failed" } as const }),
   };
 }

@@ -4,12 +4,14 @@ import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
   ArrowRightLeftIcon,
+  CornerDownRightIcon,
   CornerUpLeftIcon,
   MicIcon,
   MicOffIcon,
   PhoneOffIcon,
   PinIcon,
   PinOffIcon,
+  MessageCircleIcon,
   SquareIcon,
   Volume2Icon,
   VolumeXIcon,
@@ -225,6 +227,7 @@ export function ThreadVoiceCard(props: {
               : gt`Watching. Replies are read aloud.`}
           </p>
         )}
+        <WordsHandledLine threadKey={props.threadKey} />
         {session.fastUsage ? (
           <p data-voice-fast-usage className="mt-1 text-muted-foreground tabular-nums">
             {session.fastUsage.costUsd === null
@@ -379,6 +382,30 @@ export function ThreadVoiceMiniCard(props: { readonly threadKey: string }) {
       </div>
       <PushToTalkButton threadKey={props.threadKey} size="sm" />
     </div>
+  );
+}
+
+/** With the fast helper on: whether the last words stayed in the call or went to the thread. */
+function WordsHandledLine(props: { readonly threadKey: string }) {
+  const gt = useGT();
+  const session = useVoiceModeStore((s) => s.sessions[props.threadKey]);
+  const handled = session?.wordsHandled;
+  if (!session || !handled) return null;
+  const Icon = handled.to === "call" ? MessageCircleIcon : CornerDownRightIcon;
+  const text =
+    handled.to === "call"
+      ? gt`Stayed in the call: the fast helper answered`
+      : handled.fastFailed
+        ? gt`Passed on to ${{ title: session.title }}: the fast helper could not answer`
+        : gt`Passed on to ${{ title: session.title }}`;
+  return (
+    <p
+      data-voice-words-handled={handled.to}
+      className="mt-1 flex min-w-0 items-center gap-1.5 text-muted-foreground"
+    >
+      <Icon aria-hidden className="size-3 shrink-0" />
+      <span className="truncate">{text}</span>
+    </p>
   );
 }
 

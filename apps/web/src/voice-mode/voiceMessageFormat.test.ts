@@ -11,12 +11,54 @@ import {
   formatVoiceClipDuration,
   isDirectAudioBoilerplateText,
   stripVoiceConciseHint,
+  voiceCallContextNote,
   voiceClipDurationSeconds,
   voiceTextHintForStyle,
   withoutVoiceCallNotes,
 } from "./voiceMessageFormat";
 
 describe("voiceMessageFormat", () => {
+  it("sends the call's earlier lines after the request, and the bubble shows only the request", () => {
+    const note = voiceCallContextNote([
+      { speaker: "user", text: "will it rain" },
+      { speaker: "helper", text: "Rain after\n9 PM, so bring the lamps in.", cutOff: true },
+    ]);
+    expect(note).toBe(
+      "[Voice call context: what was said on this call before the request above, oldest first. The fast helper is the call's quick assistant for small talk; it does no work. This is background only: act on the request above.\nUser: will it rain\nFast helper (cut off): Rain after 9 PM, so bring the lamps in.]",
+    );
+    const sent = `keep the porch lamp off tonight\n\n${note}\n\n${BRIEF_VOICE_TEXT_HINT}`;
+    expect(stripVoiceConciseHint(sent)).toEqual({
+      stripped: true,
+      text: "keep the porch lamp off tonight",
+    });
+    expect(withoutVoiceCallNotes(`${note}`)).toBe("");
+    expect(voiceCallContextNote([])).toBeNull();
+    expect(voiceCallContextNote([{ speaker: "user", text: "  " }])).toBeNull();
+  });
+
+  it("keeps the newest lines under the cap and counts the ones left out", () => {
+    const lines = Array.from({ length: 20 }, (_, index) => ({
+      speaker: index % 2 === 0 ? ("user" as const) : ("helper" as const),
+      text: `garden line ${index + 1}`,
+    }));
+    const note = voiceCallContextNote(lines) ?? "";
+    expect(note).toContain("(8 earlier lines left out)");
+    expect(note).not.toContain("garden line 8\n");
+    expect(note).toContain("User: garden line 9");
+    expect(note.endsWith("Fast helper: garden line 20]")).toBe(true);
+
+    const long = voiceCallContextNote(
+      Array.from({ length: 10 }, () => ({ speaker: "user" as const, text: "lamp ".repeat(100) })),
+    );
+    expect(long?.length).toBeLessThan(2_000);
+    expect(long).toContain("earlier lines left out");
+  });
+
+  it("does not strip the context words when the user only quotes them", () => {
+    const quoted = "what does [Voice call context: mean]";
+    expect(stripVoiceConciseHint(quoted)).toEqual({ stripped: false, text: quoted });
+  });
+
   it("recognises only Voice Mode's own clip prompts", () => {
     expect(isDirectAudioBoilerplateText(DIRECT_AUDIO_BRIEF_PROMPT)).toBe(true);
     expect(isDirectAudioBoilerplateText(DIRECT_AUDIO_CONCISE_PROMPT)).toBe(true);
