@@ -5,6 +5,10 @@ import type {
   ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import {
+  effectiveSnoozed,
+  type ThreadSnoozeShell,
+} from "@t3tools/client-runtime/state/thread-settled";
+import {
   resolveListedAncestorThreadRef,
   subagentRequestReachesUser,
 } from "@t3tools/client-runtime/state/threads";
@@ -21,7 +25,10 @@ type Shell = Pick<
   | "lineage"
   | "delegatedFrom"
   | "source"
->;
+> &
+  ThreadSnoozeShell;
+
+type ServerNow = (environmentId: EnvironmentId) => number;
 
 /** The listed thread a helper works for. Null when the asking thread is listed itself. */
 interface RequestOwner {
@@ -33,6 +40,8 @@ export interface RequestThread {
   readonly ref: ScopedThreadRef;
   readonly title: string;
   readonly owner: RequestOwner | null;
+  /** When a snoozed thread comes back; null while it is awake. */
+  readonly snoozedUntil: string | null;
 }
 
 export type RequestCard =
@@ -59,6 +68,15 @@ export interface RequestNotice {
   readonly owner: RequestOwner | null;
   /** What the agent said it waits on, for an action. */
   readonly detail: string | null;
+  readonly snoozedUntil: string | null;
+}
+
+/** A thread the user snoozed while it waited for them, listed under Snoozed in Tasks. */
+export interface SnoozedNeed {
+  readonly thread: ScopedThreadRef;
+  readonly title: string;
+  readonly owner: RequestOwner | null;
+  readonly snoozedUntil: string;
 }
 
 const key = (environmentId: string, threadId: string) => JSON.stringify([environmentId, threadId]);
@@ -76,6 +94,12 @@ function openElsewhere(shell: Shell, everything: ScopedThreadRef | null) {
     !(shell.environmentId === everything?.environmentId && shell.id === everything.threadId)
   );
 }
+
+// T3's own snooze rule: a new question, an approval or a failure wakes the thread early.
+const wakeAt = (shell: Shell, serverNow: ServerNow) =>
+  effectiveSnoozed(shell, { now: new Date(serverNow(shell.environmentId)).toISOString() })
+    ? shell.snoozedUntil!
+    : null;
 
 const sameThread = (a: ScopedThreadRef, b: ScopedThreadRef | null) =>
   b !== null && a.environmentId === b.environmentId && a.threadId === b.threadId;
@@ -118,7 +142,7 @@ const COORDINATOR_ANSWER_MS = 2 * 60_000;
 export function everythingRequestThreads(
   shells: ReadonlyArray<Shell>,
   everything: ScopedThreadRef | null,
-  serverNow: (environmentId: EnvironmentId) => number,
+  serverNow: ServerNow,
 ): RequestThread[] {
   let sources: Map<string, Shell["source"]> | undefined;
   return shells.flatMap((shell) => {
@@ -149,6 +173,7 @@ export function everythingRequestThreads(
         ref: { environmentId: shell.environmentId, threadId: shell.id },
         title: shell.title,
         owner: ownerOf(shell, shells, top),
+        snoozedUntil: wakeAt(shell, serverNow),
       },
     ];
   });
@@ -184,6 +209,7 @@ export function everythingRequestCards(
 export function everythingRequestNotices(
   shells: ReadonlyArray<Shell>,
   everything: ScopedThreadRef | null,
+  serverNow: ServerNow,
 ): RequestNotice[] {
   return shells.flatMap((shell) => {
     const { source } = shell;
@@ -205,14 +231,35 @@ export function everythingRequestNotices(
     if ((source.pendingGuestMessageCount ?? 0) > 0) kinds.push("guests");
     if (kinds.length === 0) return [];
     const owner = ownerOf(shell, shells);
+    const until = wakeAt(shell, serverNow);
     return kinds.map((kind) => ({
       kind,
       thread,
       title: shell.title,
       owner,
       detail: kind === "action" ? (waits[0]?.description?.trim() ?? null) : null,
+      snoozedUntil: until,
     }));
   });
+}
+
+/** One entry per snoozed thread that waits for the user, soonest back first. */
+export function everythingSnoozed(
+  threads: ReadonlyArray<RequestThread>,
+  notices: ReadonlyArray<RequestNotice>,
+): SnoozedNeed[] {
+  const byThread = new Map<string, SnoozedNeed>();
+  const add = (need: Omit<SnoozedNeed, "snoozedUntil">, snoozedUntil: string | null) => {
+    if (snoozedUntil === null) return;
+    byThread.set(key(need.thread.environmentId, need.thread.threadId), { ...need, snoozedUntil });
+  };
+  for (const { ref, title, owner, snoozedUntil } of threads) {
+    add({ thread: ref, title, owner }, snoozedUntil);
+  }
+  for (const { thread, title, owner, snoozedUntil } of notices) {
+    add({ thread, title, owner }, snoozedUntil);
+  }
+  return [...byThread.values()].toSorted((a, b) => a.snoozedUntil.localeCompare(b.snoozedUntil));
 }
 
 const cardCreatedAt = (card: RequestCard) =>
@@ -245,6 +292,22 @@ export function sameRequestCards(a: ReadonlyArray<RequestCard>, b: ReadonlyArray
   );
 }
 
+export function sameSnoozedNeeds(a: ReadonlyArray<SnoozedNeed>, b: ReadonlyArray<SnoozedNeed>) {
+  return (
+    a.length === b.length &&
+    a.every((need, index) => {
+      const other = b[index]!;
+      return (
+        need.title === other.title &&
+        need.snoozedUntil === other.snoozedUntil &&
+        sameOwner(need.owner, other.owner) &&
+        key(need.thread.environmentId, need.thread.threadId) ===
+          key(other.thread.environmentId, other.thread.threadId)
+      );
+    })
+  );
+}
+
 export function sameRequestNotices(
   a: ReadonlyArray<RequestNotice>,
   b: ReadonlyArray<RequestNotice>,
@@ -257,6 +320,7 @@ export function sameRequestNotices(
         notice.kind === other.kind &&
         notice.title === other.title &&
         notice.detail === other.detail &&
+        notice.snoozedUntil === other.snoozedUntil &&
         sameOwner(notice.owner, other.owner) &&
         key(notice.thread.environmentId, notice.thread.threadId) ===
           key(other.thread.environmentId, other.thread.threadId)
