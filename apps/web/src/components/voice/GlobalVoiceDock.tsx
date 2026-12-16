@@ -68,12 +68,14 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
     <>
       <VoiceModeRuntime {...(props.hidden !== undefined ? { paused: props.hidden } : {})} />
       {props.hidden ? null : <VoiceOrbCluster />}
-      {props.hidden ? null : <VoiceEvaluationStatus />}
+      {/* A recorded call keeps its mark while a page or dialog hides the rest of the dock. */}
+      <VoiceEvaluationStatus overDialog={props.hidden === true} />
     </>
   );
 }
 
-function VoiceEvaluationStatus() {
+/** The mark a recorded call shows. Recording runs only while this mark is on screen. */
+export function VoiceEvaluationStatus(props: { readonly overDialog?: boolean }) {
   const gt = useGT();
   const status = useEvaluationStatus((s) => s.status);
   const title = useVoiceModeStore((s) => s.micTargetKey && s.sessions[s.micTargetKey]?.title);
@@ -88,13 +90,28 @@ function VoiceEvaluationStatus() {
     <div
       ref={evaluationIndicator}
       role="status"
-      className="pointer-events-none fixed top-14 right-3 z-50 max-w-[80vw] truncate rounded-md border bg-background px-2 py-1 text-xs shadow-sm"
+      data-voice-recording-mark={status}
+      className={
+        // Over a page or dialog it sits bottom-left, clear of close buttons, above the backdrop.
+        (props.overDialog ? "bottom-3 left-3 z-[70] " : "top-14 right-3 z-50 ") +
+        "pointer-events-none fixed flex max-w-[80vw] items-center gap-1.5 rounded-md border bg-background px-2 py-1 text-xs shadow-sm"
+      }
     >
-      {status === "active"
-        ? gt`Local evaluation capturing audio · ${{ name: title ?? "" }}`
-        : status === "failed"
-          ? gt`Local evaluation stopped. Could not save all audio.`
-          : gt`Local evaluation paused`}
+      <span
+        aria-hidden
+        className={
+          status === "active"
+            ? "size-2 shrink-0 rounded-full bg-destructive"
+            : "size-2 shrink-0 rounded-full border border-muted-foreground"
+        }
+      />
+      <span className="min-w-0 truncate">
+        {status === "active"
+          ? gt`Recording this call on this PC · ${{ name: title ?? "" }}`
+          : status === "failed"
+            ? gt`Recording stopped. The call report says why.`
+            : gt`Recording paused`}
+      </span>
     </div>
   );
 }

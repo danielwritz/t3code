@@ -418,6 +418,19 @@ describe("useVoiceModeStore", () => {
     expect(custom.useVoiceModeStore.getState().settings.silenceMs).toBe(2_200);
   });
 
+  it("never records calls on a fresh install and keeps the switch on this device only", async () => {
+    expect(DEFAULT_VOICE_MODE_SETTINGS.recordCalls).toBe(false);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ recordCalls: "yes" }));
+    vi.resetModules();
+    const odd = await import("./voiceModeStore");
+    expect(odd.useVoiceModeStore.getState().settings.recordCalls).toBe(false);
+    useVoiceModeStore.getState().updateSettings({ recordCalls: true });
+    expect(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}").recordCalls).toBe(true);
+    vi.resetModules();
+    const fresh = await import("./voiceModeStore");
+    expect(fresh.useVoiceModeStore.getState().settings.recordCalls).toBe(true);
+  });
+
   it("stitches pauses by default and remembers turning it off", async () => {
     expect(DEFAULT_VOICE_MODE_SETTINGS.stitchPauses).toBe(true);
     useVoiceModeStore.getState().updateSettings({ stitchPauses: false });

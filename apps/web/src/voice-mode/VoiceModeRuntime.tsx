@@ -20,7 +20,7 @@ import { buildThreadRouteParams } from "../threadRoutes";
 import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { useVoiceTranscriptionDestination } from "../speech/useEnvironmentSpeechInput";
 import { loopbackOrigin } from "./recording/playbackReference";
-import { observeTranscript, traceCall } from "./recording/evaluation";
+import { noteThreadActivity, observeTranscript, traceCall } from "./recording/evaluation";
 import { probeLocalKokoroTts } from "./localKokoroTts";
 import { resolveThreadAudioCapability } from "./voiceDirectAudio";
 import {
@@ -362,6 +362,7 @@ function VoiceThreadWatcher({
     if (!currentSession) return;
 
     const isRunActive = projection.runs.some((run) => RUNNING_STATUSES.has(run.status));
+    noteThreadActivity(threadKey, projection.turnItems, isRunActive);
     const pendingRequests = projection.runtimeRequests.filter((req) => req.status === "pending");
 
     const isOlderThanJoin = (item: (typeof projection.turnItems)[number]): boolean => {
@@ -1263,7 +1264,7 @@ export function VoiceModeRuntime(
         if (!live) return;
         const store = useVoiceModeStore.getState();
         const targetKey = store.micTargetKey;
-        if (targetKey) traceCall(targetKey, "speech");
+        if (targetKey) traceCall(targetKey, "speech", undefined, bargeIn ? "barge-in" : undefined);
         utteranceTargetKeyRef.current = targetKey;
         if (targetKey) {
           const generation = (endpoint.generations.get(targetKey) ?? 0) + 1;
@@ -1347,6 +1348,8 @@ export function VoiceModeRuntime(
         activeLiveStreamRef.current?.feed(chunk);
       },
       onSpeechCancel: () => {
+        const cancelled = utteranceTargetKeyRef.current;
+        if (cancelled) traceCall(cancelled, "speech-cancel");
         // A blip on top of a held clip never loses the words already held.
         if (queue.abandonResume()) {
           utteranceTargetKeyRef.current = null;

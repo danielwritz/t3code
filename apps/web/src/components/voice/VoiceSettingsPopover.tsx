@@ -28,6 +28,7 @@ import {
 } from "../../voice-mode/voiceModeStore";
 import { KOKORO_VOICES, probeLocalKokoroTts } from "../../voice-mode/localKokoroTts";
 import { supportsFastConversation } from "../../voice-mode/assistant/voiceFastSupport";
+import { CallRecordingSetting } from "../../voice-mode/recording/CallRecordingSetting";
 import { prefersLocalKokoro, voiceNarrationQueue } from "../../voice-mode/voiceNarrationQueue";
 import { ReadAloudKeyDialog } from "../settings/ReadAloudKeyDialog";
 import { Badge } from "../ui/badge";
@@ -635,6 +636,7 @@ export function VoiceSettingsPopover(props: {
                 checked={settings.speakerChimes}
                 onCheckedChange={(checked) => updateSettings({ speakerChimes: checked })}
               />
+              <CallRecordingSetting />
             </div>
           </div>
         </PopoverPopup>

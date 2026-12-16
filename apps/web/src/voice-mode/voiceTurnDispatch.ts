@@ -39,6 +39,7 @@ import {
   type LiveSpeechStreamHandle,
 } from "./voiceLiveTranscriber";
 import { currentScreenThreadNote, withScreenThreadNote } from "../screenThread/screenThreadState";
+import { traceHandoff, traceWindowAction } from "./recording/evaluation";
 import { directAudioPromptForStyle, voiceTextHintForStyle } from "./voiceMessageFormat";
 import type { CapturedVoiceUtterance } from "./voiceMicCapture";
 import type { VoiceInputMode, VoiceReplyStyle, VoiceWordsHandled } from "./voiceModeStore";
@@ -384,6 +385,8 @@ export async function dispatchVoiceUtterance(
       directAudioPromptForStyle(replyStyle),
       currentScreenThreadNote(context.threadRef),
     );
+    const threadId = context.threadRef.threadId;
+    traceHandoff({ threadId, route: "direct-audio", request: "", history: null, content: text });
     try {
       await drivers.startTurn(
         {
@@ -449,7 +452,12 @@ export async function dispatchVoiceUtterance(
 
   context.onStatus?.(transcribed.text);
   // Nothing was sent, so no call waits for a reply.
-  if (context.moveCall?.(transcribed.text) || context.openThread?.(transcribed.text)) return null;
+  const moved = context.moveCall?.(transcribed.text) ? "moved the call" : null;
+  const acted = moved ?? (context.openThread?.(transcribed.text) ? "opened a thread" : null);
+  if (acted) {
+    traceWindowAction(acted);
+    return null;
+  }
   const conversation = context.converse ? await context.converse(transcribed.text) : null;
   if (conversation === "answered") {
     return {
@@ -466,6 +474,10 @@ export async function dispatchVoiceUtterance(
     [transcribed.text, callContext, textHint].filter(Boolean).join("\n\n"),
     currentScreenThreadNote(context.threadRef),
   );
+  const { threadId } = context.threadRef;
+  const request = transcribed.text;
+  const history = callContext ?? null;
+  traceHandoff({ threadId, route: transcribed.route, request, history, content: outgoingText });
 
   await drivers.startTurn(
     {

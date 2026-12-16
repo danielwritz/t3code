@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { useVoiceModeStore } from "../voiceModeStore";
-import { createCapture, type TracePoint } from "./capture";
+import { createCapture, type TracePoint, type VoiceStage } from "./capture";
 import { subscribePlaybackReference } from "./playbackReference";
+import { appendRecording, clearRecordings, keepStorage, recordingUsage } from "./recordingStore";
 import { createTimeline, type AppendBatch } from "./timeline";
 
 type Status = "off" | "waiting" | "active" | "withheld" | "failed";
@@ -19,8 +20,17 @@ let source: Source | undefined;
 let indicator: HTMLElement | null = null;
 let session: ReturnType<typeof startSession> | undefined;
 let generation = 0;
-const pending = new Map<string, { joinedAt: number; append: AppendBatch }>();
+/** `onThisPc`: the Voice settings switch, written to this window's own storage. */
+interface Writer {
+  readonly append: AppendBatch;
+  readonly onThisPc: boolean;
+}
+const pending = new Map<string, { joinedAt: number; writer: Writer }>();
 let cancelPending: (() => void) | undefined;
+/** Deleting refuses the stopped call's last batch; that is not a failure to show. */
+let deleting = false;
+/** The window is unloading: a recording that ends now must not start again. */
+let leaving = false;
 
 const foreground = () => document.visibilityState === "visible" && document.hasFocus();
 const visible = () =>
@@ -33,30 +43,73 @@ const live = (mic: Source) =>
   mic.track.enabled &&
   !mic.track.muted;
 
-function startSession(append: AppendBatch) {
-  const timeline: ReturnType<typeof createTimeline> = createTimeline(append, () => {
+/**
+ * The desktop app's own window, read at each use. Its preload gives the bridge only to the app's
+ * top-level window; a browser tab, a remote client or a framed page never has it.
+ */
+export function isDesktopWindow() {
+  return typeof window !== "undefined" && !!window.desktopBridge;
+}
+
+/**
+ * The Voice settings switch is the user's consent, so it records every live call however it
+ * started, hidden or not. Sound stays gated by mute and push-to-talk; the mark must be on screen.
+ */
+function switchDecision(): "off" | "wait" | "record" {
+  const state = useVoiceModeStore.getState();
+  if (!state.settings.recordCalls || !isDesktopWindow() || !state.sessionOrder.length || leaving)
+    return "off";
+  return indicator?.isConnected ? "record" : "wait";
+}
+
+/** Starts, keeps or ends the switch's recording to match the calls, the switch and the mark. */
+function autoArm() {
+  if (session && !session.onThisPc) return;
+  const decision = switchDecision();
+  if (decision === "record") {
+    session ??= startSession({ append: appendRecording, onThisPc: true });
+    session.refresh();
+  } else if (decision === "wait") {
+    if (session) finish("waiting");
+    else show("waiting");
+  } else if (session || (!pending.size && useEvaluationStatus.getState().status === "waiting")) {
+    finish("off");
+  }
+}
+
+function startSession(writer: Writer) {
+  const timeline: ReturnType<typeof createTimeline> = createTimeline(writer.append, () => {
     if (session?.capture === capture) finish("failed");
-    else if (!session) show("failed");
+    else if (!session && !deleting) show("failed");
   });
   const capture = createCapture(timeline);
   const controller = new AbortController();
   const options = { signal: controller.signal };
-  const stop = () => finish("off");
+  // The switch's route ends as the switch decides: "off", or "waiting" while the mark is away.
+  const stop = () => (writer.onThisPc ? autoArm() : finish("off"));
   let unsubscribe: (() => void) | undefined;
+  /** The older desktop-flag route also needs focus, a visible window and the call it was given. */
+  const flagGate = (state: ReturnType<typeof useVoiceModeStore.getState>) =>
+    state.sessionOrder.length > 0 &&
+    state.micPhase !== "error" &&
+    visible() &&
+    !!source &&
+    live(source) &&
+    capture.canContinue(state, document.hasFocus());
   const refresh = () => {
     const state = useVoiceModeStore.getState();
-    if (
-      !state.sessionOrder.length ||
-      state.micPhase === "error" ||
-      !visible() ||
-      !source ||
-      !live(source) ||
-      !capture.canContinue(state, document.hasFocus())
-    )
-      return stop();
-    const gate = capture.update(state, true, source.context.currentTime);
+    if (writer.onThisPc ? switchDecision() !== "record" : !flagGate(state)) return stop();
+    if (writer.onThisPc) {
+      for (const key of state.sessionOrder) {
+        const call = state.sessions[key];
+        if (call) capture.add(key, call.joinedAt);
+      }
+    }
+    // Without a live mic the call's sound is withheld, and the recording stays open for its return.
+    const mic = source && live(source) && state.micPhase !== "error" ? source : undefined;
+    const gate = capture.update(state, !!mic, mic?.context.currentTime ?? 0);
     if (session?.capture !== capture) return;
-    if (!gate.remaining) return stop();
+    if (!gate.remaining) return finish("off");
     if (gate.focused || !gate.output) {
       unsubscribe?.();
       unsubscribe = undefined;
@@ -73,12 +126,8 @@ function startSession(append: AppendBatch) {
   };
   const eligible = () => {
     if (session?.capture !== capture) return false;
-    if (
-      !visible() ||
-      !source ||
-      !live(source) ||
-      !capture.canContinue(useVoiceModeStore.getState(), document.hasFocus())
-    ) {
+    const state = useVoiceModeStore.getState();
+    if (writer.onThisPc ? switchDecision() !== "record" : !flagGate(state)) {
       stop();
       return false;
     }
@@ -92,7 +141,8 @@ function startSession(append: AppendBatch) {
       next.micMuted !== prev.micMuted ||
       next.speakerMuted !== prev.speakerMuted ||
       next.pttActive !== prev.pttActive ||
-      next.micPhase !== prev.micPhase
+      next.micPhase !== prev.micPhase ||
+      next.settings.recordCalls !== prev.settings.recordCalls
     )
       refresh();
   });
@@ -112,12 +162,22 @@ function startSession(append: AppendBatch) {
       format: "mono pcm16le 16000 per track",
       mic: "OS/browser processed, resampled, before VAD",
       assistant: "HTMLMediaElement.captureStream, physical playback unknown",
+      store: writer.onThisPc ? "window" : "desktop",
     }),
   );
+  if (writer.onThisPc) {
+    void keepStorage().then((kept) => {
+      if (session?.capture === capture) timeline.event(0, "storage", kept ? "kept" : "best-effort");
+    });
+  }
   return {
     capture,
     refresh,
     eligible,
+    onThisPc: writer.onThisPc,
+    /** Helper sessions whose rules are already in this recording. */
+    rules: new Set<string>(),
+    threads: new Map<string, ThreadSeen>(),
     close() {
       controller.abort();
       clearInterval(flush);
@@ -145,7 +205,7 @@ function arm() {
   }
   if (!visible() || !source || !live(source) || state.micMuted !== false) return;
   for (const [key, call] of pending) {
-    session ??= startSession(call.append);
+    session ??= startSession(call.writer);
     session.capture.add(key, call.joinedAt);
   }
   pending.clear();
@@ -170,13 +230,18 @@ export function evaluationIndicator(element: HTMLElement | null) {
   if (!element && (session || pending.size)) finish("off");
   else if (pending.size) arm();
   else session?.refresh();
+  autoArm();
 }
 
 export function noteHumanCall(event: Event, key: string) {
   const bridge = window.desktopBridge;
-  const call = useVoiceModeStore.getState().sessions[key];
+  const { sessions, settings } = useVoiceModeStore.getState();
+  // The switch records every call on its own; the click gate is only the desktop-flag route's.
+  if (settings.recordCalls) return autoArm();
+  const call = sessions[key];
+  const desktop = bridge?.voiceEvaluation;
   if (
-    !bridge?.voiceEvaluation ||
+    !desktop ||
     !(event instanceof MouseEvent) ||
     !event.isTrusted ||
     event.type !== "click" ||
@@ -188,12 +253,13 @@ export function noteHumanCall(event: Event, key: string) {
     window.top !== window
   )
     return;
-  const writer = bridge.voiceEvaluation;
+  const writer: Writer = { append: desktop.append, onThisPc: false };
   const before = generation;
-  void Promise.all([writer.enabled(), bridge.getHostEnvironmentId?.()])
+  void Promise.all([desktop.enabled(), bridge?.getHostEnvironmentId?.()])
     .then(([enabled, host]) => {
       const state = useVoiceModeStore.getState();
       if (
+        state.settings.recordCalls ||
         enabled !== true ||
         !host ||
         host !== call.threadRef.environmentId ||
@@ -203,7 +269,7 @@ export function noteHumanCall(event: Event, key: string) {
         state.micPhase === "error"
       )
         return;
-      pending.set(key, { joinedAt: call.joinedAt, append: writer.append });
+      pending.set(key, { joinedAt: call.joinedAt, writer });
       if (!session) show("waiting");
       if (!cancelPending) {
         const unwatch = useVoiceModeStore.subscribe(arm);
@@ -220,13 +286,16 @@ export function noteHumanCall(event: Event, key: string) {
 }
 
 export function attachEvaluationMic(context: AudioContext, track: MediaStreamTrack) {
-  if (source) finish("off");
+  if (source && !session?.onThisPc) finish("off");
   const mic = { context, track };
   source = mic;
   const controller = new AbortController();
   const options = { signal: controller.signal };
   const lost = () => {
-    if (mic === source) finish("off");
+    if (mic !== source) return;
+    // The switch's recording outlives the mic: its sound is withheld until a mic is back.
+    if (session?.onThisPc) session.refresh();
+    else finish("off");
   };
   track.addEventListener("ended", lost, options);
   track.addEventListener("mute", lost, options);
@@ -239,13 +308,29 @@ export function attachEvaluationMic(context: AudioContext, track: MediaStreamTra
   );
   if (pending.size) arm();
   else session?.refresh();
+  autoArm();
   return () => {
     controller.abort();
     if (mic !== source) return;
     source = undefined;
-    finish("off");
+    if (session?.onThisPc) session.refresh();
+    else finish("off");
   };
 }
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    leaving = true;
+    autoArm();
+  });
+}
+useVoiceModeStore.subscribe((next, prev) => {
+  if (
+    next.settings.recordCalls !== prev.settings.recordCalls ||
+    next.sessionOrder !== prev.sessionOrder
+  )
+    autoArm();
+});
 
 export function observeMic(
   context: AudioContext,
@@ -259,9 +344,232 @@ export function observeMic(
   }
 }
 
-export function traceCall(key: string, event: TracePoint, token?: object) {
-  if (session?.eligible()) session.capture.trace(key, event, token);
+/** Ends any recording now: the Voice settings switch was turned off or saved calls are deleted. */
+export function stopRecording() {
+  if (session || pending.size) finish("off");
 }
+
+/** Stops any recording and removes every saved call from this window's storage. */
+export async function deleteRecordings() {
+  deleting = true;
+  try {
+    stopRecording();
+    const removed = await clearRecordings();
+    // The store answers in order: once this returns, the refused last batch has been answered.
+    await recordingUsage();
+    return removed;
+  } finally {
+    deleting = false;
+  }
+}
+
+export const traceCall = quietly(
+  (key: string, event: TracePoint, token?: object, text?: string) => {
+    if (!session?.eligible()) return;
+    const detail = text ?? (event === "speech-end" ? spoken(token) : undefined);
+    session.capture.trace(key, event, token, detail);
+  },
+);
+
+/** The clip's length and the quiet the mic waited for before it ended the turn. */
+function spoken(token?: object) {
+  const { durationMs, quietMs } = (token ?? {}) as { durationMs?: unknown; quietMs?: unknown };
+  return JSON.stringify({
+    ...(typeof durationMs === "number" ? { durationMs } : {}),
+    ...(typeof quietMs === "number" ? { quietMs } : {}),
+  });
+}
+
+/** A clip made by joining clips keeps the first clip's turn. */
+export const noteStitched = quietly((merged: object, parts: readonly object[]) => {
+  if (session?.eligible()) session.capture.link(merged, parts);
+});
+
+interface HelperPayload {
+  readonly sessionId: string;
+  readonly instructions: string;
+  readonly context: string;
+  readonly utterance: string;
+}
+interface HelperReply {
+  readonly speech: string;
+  readonly action: string;
+  readonly hold: boolean;
+  readonly warm: boolean;
+  readonly usage: { readonly model: string; readonly durationMs: number } | null;
+}
+type Converse<P, R> = (environmentId: string, payload: P, signal: AbortSignal) => Promise<R>;
+
+const helperEvent = quietly((event: TracePoint, detail: unknown) => {
+  const owner = session;
+  if (!owner?.eligible()) return;
+  const key = owner.capture.dispatchKey();
+  if (!key) return;
+  const text = typeof detail === "string" ? detail : JSON.stringify(detail);
+  owner.capture.trace(key, event, undefined, text);
+});
+
+const helperInput = quietly((payload: HelperPayload) => {
+  const owner = session;
+  if (!owner?.eligible() || !owner.capture.dispatchKey()) return;
+  if (!owner.rules.has(payload.sessionId)) {
+    owner.rules.add(payload.sessionId);
+    helperEvent("helper-rules", { session: payload.sessionId, rules: payload.instructions });
+  }
+  helperEvent("helper-input", {
+    session: payload.sessionId,
+    utterance: payload.utterance,
+    context: payload.context,
+  });
+});
+
+/** Records what the fast helper got and what it decided, for the turn being sent. */
+export function recordConverse<P extends HelperPayload, R extends HelperReply>(
+  converse: Converse<P, R>,
+): Converse<P, R> {
+  return (environmentId, payload, signal) => {
+    const started = performance.now();
+    helperInput(payload);
+    const reply = converse(environmentId, payload, signal);
+    void reply.then(
+      (value) =>
+        helperEvent("helper-reply", {
+          action: value.action,
+          hold: value.hold,
+          speech: value.speech,
+          warm: value.warm,
+          model: value.usage?.model ?? null,
+          modelMs: value.usage?.durationMs ?? null,
+          roundTripMs: Math.round(performance.now() - started),
+        }),
+      (error: unknown) =>
+        helperEvent(
+          "helper-error",
+          signal.aborted ? "aborted" : error instanceof Error ? error.message : "failed",
+        ),
+    );
+    return reply;
+  };
+}
+
+/** The fast helper's own timing marks (#46), on the turn being sent or the action's turn. */
+export const traceTiming = quietly(
+  (event: { readonly kind: string; readonly callId: string; readonly requestId?: string }) => {
+    if (session?.eligible()) {
+      const { callId, kind, requestId } = event;
+      session.capture.trace(callId, `rt-${kind}`, undefined, undefined, requestId);
+    }
+  },
+);
+
+/** The exact message the thread gets: words, call history block and target thread. */
+export const traceHandoff = quietly(
+  (detail: {
+    readonly threadId: string;
+    readonly route: string;
+    readonly request: string;
+    readonly history: string | null;
+    readonly content: string;
+  }) => helperEvent("handoff", detail),
+);
+
+/** The window did what the words asked itself (moved the call, opened a thread): no one else got them. */
+export const traceWindowAction = quietly((action: string) => helperEvent("window-action", action));
+
+/** A spoken line: queued with its text, then played, stopped or failed. */
+export const traceVoice = quietly(
+  (
+    stage: "queued" | "play" | "end" | "failed",
+    entry: {
+      readonly item: {
+        readonly threadKey: string;
+        readonly speaker?: "helper" | "window";
+        readonly kind?: string;
+      };
+      readonly effectiveText: string;
+      readonly abort: AbortController;
+    },
+  ) => {
+    if (!session?.eligible()) return;
+    const final: VoiceStage =
+      stage === "queued" || stage === "play"
+        ? stage
+        : entry.abort.signal.aborted
+          ? "stopped"
+          : stage === "end"
+            ? "done"
+            : "failed";
+    const text =
+      stage === "queued"
+        ? JSON.stringify({
+            speaker: entry.item.speaker ?? "thread",
+            kind: entry.item.kind ?? "reply",
+            text: entry.effectiveText,
+          })
+        : undefined;
+    session.capture.voice(entry.item.threadKey, final, entry, entry.item.speaker ?? "thread", text);
+  },
+);
+
+interface ThreadSeen {
+  running: boolean;
+  readonly items: Map<string, string>;
+}
+const TOOLS = new Set([
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+  "dynamic_tool",
+  "approval_request",
+  "subagent",
+]);
+
+/**
+ * The thread's slow path after a hand-off: run start, first words of each reply, tools by kind and
+ * status (never their payloads), errors and the run's end. Items already there are not news.
+ */
+export const noteThreadActivity = quietly(
+  (
+    key: string,
+    items: ReadonlyArray<{ readonly id: string; readonly type: string; readonly status: string }>,
+    running: boolean,
+  ) => {
+    const owner = session;
+    if (!owner?.eligible()) return;
+    const seen = owner.threads.get(key);
+    if (!seen) {
+      owner.threads.set(key, {
+        running,
+        items: new Map(items.map((item) => [item.id, item.status])),
+      });
+      return;
+    }
+    const trace = (event: TracePoint, text?: string) =>
+      owner.capture.trace(key, event, undefined, text);
+    if (running && !seen.running) trace("slow-start");
+    for (const item of items) {
+      const before = seen.items.get(item.id);
+      if (before === item.status) continue;
+      if (item.type === "assistant_message") {
+        if (before !== undefined) continue;
+        const text = (item as { readonly text?: unknown }).text;
+        if (typeof text !== "string" || !text.trim()) continue;
+        trace("slow-words", text.slice(0, 600));
+      } else if (TOOLS.has(item.type)) {
+        trace("slow-tool", `${item.type} ${item.status}`);
+      } else if (item.type === "error" && before === undefined) {
+        const { failure } = item as {
+          readonly failure?: { readonly class?: unknown; readonly message?: unknown };
+        };
+        trace("slow-error", `${String(failure?.class ?? "error")}: ${String(failure?.message)}`);
+      }
+      seen.items.set(item.id, item.status);
+    }
+    if (!running && seen.running) trace("slow-finish");
+    seen.running = running;
+  },
+);
 
 export function noteVisibleThread(key: string | null) {
   if (session?.eligible()) session.capture.screen(key);

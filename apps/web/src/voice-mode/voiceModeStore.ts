@@ -73,6 +73,8 @@ export interface VoiceModeSettings {
   readonly fastConversation: boolean;
   /** The fast helper's own voice; "" picks one that differs from the thread's. */
   readonly fastHelperVoice: string;
+  /** Saves call sound, words and timings in this window's own storage on this PC (#47). */
+  readonly recordCalls: boolean;
   /** One thread's own colour or shape, over the thread default. */
   readonly perThreadOrb: Readonly<Record<string, VoiceOrbAppearanceOverride>>;
 }
@@ -290,6 +292,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   perThreadOrb: {},
   fastConversation: false,
   fastHelperVoice: "",
+  recordCalls: false,
 };
 
 function clampSpeed(value: unknown): number {
@@ -394,6 +397,7 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
         : DEFAULT_VOICE_MODE_SETTINGS.whisperThinking,
     fastConversation: obj.fastConversation === true,
     fastHelperVoice: typeof obj.fastHelperVoice === "string" ? obj.fastHelperVoice : "",
+    recordCalls: obj.recordCalls === true,
     perThreadVoice,
     threadOrbPalette:
       obj.threadOrbPalette === "auto" || isVoiceOrbPalette(obj.threadOrbPalette)

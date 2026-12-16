@@ -6,7 +6,7 @@ import { chooseRecordingMicrophone } from "../speech/browserMicrophones";
 import workletUrl from "../speech/pcmWorklet.ts?worker&url";
 import { requestMicrophone } from "../speech/requestMicrophone";
 import type { VoiceCaptureMode, VoiceVadSensitivity } from "./voiceModeStore";
-import { attachEvaluationMic, observeMic } from "./recording/evaluation";
+import { attachEvaluationMic, noteStitched, observeMic } from "./recording/evaluation";
 import { zeroCrossingTone } from "./voiceTone";
 
 const SAMPLE_RATE = 16_000;
@@ -24,6 +24,8 @@ export interface CapturedVoiceUtterance {
   readonly pcm16k: Float32Array<ArrayBuffer>;
   readonly sampleRate: number;
   readonly durationMs: number;
+  /** Quiet the mic waited through after the last voiced sound, when a pause ended the clip. */
+  readonly quietMs?: number;
 }
 
 export interface VadThresholds {
@@ -80,11 +82,10 @@ export function stitchVoiceUtterances(
   gapMs: number = STITCH_GAP_MS,
 ): CapturedVoiceUtterance {
   const pcm16k = concatFloat32Chunks([first.pcm16k, silentVoiceSpacer(gapMs), second.pcm16k]);
-  return {
-    pcm16k,
-    sampleRate: SAMPLE_RATE,
-    durationMs: Math.round((pcm16k.length / SAMPLE_RATE) * 1000),
-  };
+  const durationMs = Math.round((pcm16k.length / SAMPLE_RATE) * 1000);
+  const joined = { pcm16k, sampleRate: SAMPLE_RATE, durationMs };
+  noteStitched(joined, [first, second]);
+  return joined;
 }
 
 export function chunkRmsLevel(chunk: Float32Array): number {
@@ -286,6 +287,7 @@ export class VoiceActivityDetector {
       chunks = trimmed.chunks;
       samples = trimmed.samples;
     }
+    const quietMs = options?.trimTrailingSilence === true ? this.silenceMs : undefined;
     this.inSpeech = false;
     this.silenceMs = 0;
     this.trailingSilentChunks = 0;
@@ -298,6 +300,7 @@ export class VoiceActivityDetector {
       pcm16k,
       sampleRate: SAMPLE_RATE,
       durationMs: Math.round((pcm16k.length / SAMPLE_RATE) * 1000),
+      ...(quietMs === undefined ? {} : { quietMs }),
     };
   }
 }
@@ -490,7 +493,7 @@ export class VoiceMicCapture {
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
       node.port.postMessage("start");
       const track = media.getAudioTracks()[0];
-      if (track && typeof window !== "undefined" && window.desktopBridge?.voiceEvaluation) {
+      if (track) {
         this.detachEvaluation = attachEvaluationMic(context, track);
       }
       this.config.onReady();

@@ -34,6 +34,7 @@ function announceOnCall(threadKey: string, text: string): void {
     text,
     priority: "high",
     announceSpeaker: false,
+    speaker: "window",
   });
 }
 

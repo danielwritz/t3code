@@ -12,6 +12,10 @@ export type AppendBatch = (batch: string) => Promise<boolean>;
 
 const BATCH_SIZE = 32;
 const MAX_PENDING = BATCH_SIZE * 2;
+/** Keeps a batch line well under the reader's and writers' 512 KiB line limit. */
+const MAX_BATCH_BYTES = 256 * 1024;
+/** Longest text one event keeps, such as the helper's full input. */
+export const DETAIL_LIMIT = 24_000;
 const SEGMENT_SAMPLES = (MAX_DURATION_MS / 1000) * SAMPLE_RATE;
 const SAMPLES_PER_MS = SAMPLE_RATE / 1000;
 
@@ -25,6 +29,12 @@ function encode(row: RecordingRow) {
     view.setInt16(i * 2, Math.max(-32_768, Math.min(32_767, value)), true);
   }
   return { ...row, pcm: btoa(String.fromCharCode(...bytes)) };
+}
+
+function rowBytes(row: RecordingEntry) {
+  return row.kind === "event"
+    ? 192 + (row.text?.length ?? 0) * 3
+    : 96 + Math.ceil((row.pcm.length * 8) / 3);
 }
 
 function segment(index: number) {
@@ -57,8 +67,14 @@ export function createTimeline(
     writing = true;
     try {
       const part = pending[0]!.part;
-      const split = pending.findIndex((entry) => entry.part !== part);
-      const batch = pending.splice(0, split < 0 ? BATCH_SIZE : Math.min(split, BATCH_SIZE));
+      let count = 0;
+      let size = 0;
+      while (count < Math.min(pending.length, BATCH_SIZE) && pending[count]!.part === part) {
+        size += rowBytes(pending[count]!.row);
+        if (count && size > MAX_BATCH_BYTES) break;
+        count++;
+      }
+      const batch = pending.splice(0, count);
       const header: RecordingHeader = {
         id,
         startedAt,
@@ -111,10 +127,10 @@ export function createTimeline(
     return atMs;
   };
   return {
-    event(call: number, event: string, text?: string, ids?: TraceIds) {
+    event(call: number, event: string, text?: string, ids?: TraceIds, limit = 1024) {
       if (closed || failed) return;
       const atMs = advance();
-      if (text && text.length > 1024) {
+      if (text && text.length > limit) {
         push(current, { kind: "event", call, atMs, event: "text-truncated", ...ids });
       }
       push(current, {
@@ -123,7 +139,7 @@ export function createTimeline(
         atMs,
         event,
         ...ids,
-        ...(text ? { text: text.slice(0, 1024) } : {}),
+        ...(text ? { text: text.slice(0, limit) } : {}),
       });
     },
     audio(call: number, kind: "mic" | "assistant", at: number, pcm: Float32Array) {
