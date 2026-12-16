@@ -50,6 +50,7 @@ export const ZoomableImageNaturalSize = createContext({ width: 0, height: 0 });
 
 export interface ZoomableImageHandle {
   pan: (key: string) => boolean;
+  zoom: (direction: "in" | "out") => void;
 }
 
 export function ZoomableImage({
@@ -58,6 +59,8 @@ export function ZoomableImage({
   mimeType,
   onError,
   overlay,
+  box,
+  onZoomChange,
   ref,
 }: {
   src: string;
@@ -66,6 +69,9 @@ export function ZoomableImage({
   onError: () => void;
   /** Covers the image at its fitted size; zoom and pan are off while it is shown. */
   overlay?: ReactNode;
+  /** The space the image fits at 100%, instead of the window. A new box refits the image. */
+  box?: { readonly width: number; readonly height: number } | undefined;
+  onZoomChange?: ((zoom: number) => void) | undefined;
   ref?: Ref<ZoomableImageHandle>;
 }) {
   const gt = useGT();
@@ -76,9 +82,10 @@ export function ZoomableImage({
   const [zoomState, setZoom] = useState(1);
   const zoom = overlay ? 1 : zoomState;
   // A resized viewer refits the image.
-  const [zoomViewerSize, setZoomViewerSize] = useState(viewerSize);
-  if (zoomViewerSize !== viewerSize) {
-    setZoomViewerSize(viewerSize);
+  const fitSpace = box ?? viewerSize;
+  const [zoomViewerSize, setZoomViewerSize] = useState(fitSpace);
+  if (zoomViewerSize !== fitSpace) {
+    setZoomViewerSize(fitSpace);
     setZoom(1);
   }
   const dragRef = useRef<{
@@ -95,49 +102,16 @@ export function ZoomableImage({
   const availableHeight = viewerSize.height - 160 - toolbarSpace;
   const toolbarOffset = Math.min(toolbarSpace, Math.max(0, 100 - availableHeight));
   const fittedHeight = Math.min(viewerSize.height * 0.86, availableHeight + toolbarOffset);
-  const maxHeight = Math.max(1, fittedHeight);
+  const maxHeight = Math.max(1, box ? box.height : fittedHeight);
+  const maxWidth = box ? box.width : viewerSize.width * 0.92 - (viewerSize.width >= 640 ? 96 : 0);
   // A vector scales without loss, and an SVG without width and height reports a tiny default size.
   const fit = Math.min(
     mimeType === "image/svg+xml" ? Infinity : 1,
-    (viewerSize.width * 0.92 - (viewerSize.width >= 640 ? 96 : 0)) / (naturalSize.width || 1),
+    maxWidth / (naturalSize.width || 1),
     maxHeight / (naturalSize.height || 1),
   );
   const width = naturalSize.width * fit * zoom;
   const height = naturalSize.height * fit * zoom;
-
-  useImperativeHandle(
-    ref,
-    () => ({
-      pan(key) {
-        const viewport = viewportRef.current;
-        if (!viewport || zoom <= 1) return false;
-        // A vertical scrollbar alone must not swallow gallery navigation.
-        if (
-          (key === "ArrowLeft" || key === "ArrowRight") &&
-          viewport.scrollWidth <= viewport.offsetWidth
-        )
-          return false;
-        switch (key) {
-          case "ArrowLeft":
-            viewport.scrollLeft -= 40;
-            break;
-          case "ArrowRight":
-            viewport.scrollLeft += 40;
-            break;
-          case "ArrowUp":
-            viewport.scrollTop -= 40;
-            break;
-          case "ArrowDown":
-            viewport.scrollTop += 40;
-            break;
-          default:
-            return false;
-        }
-        return true;
-      },
-    }),
-    [zoom],
-  );
 
   const changeZoom = (next: number, point?: { x: number; y: number }) => {
     const viewport = viewportRef.current;
@@ -152,10 +126,44 @@ export function ZoomableImage({
     const clientY = bounds.top + y;
     // The new size must be laid out before the scroll position can keep the anchor in place.
     flushSync(() => setZoom(clamped));
+    onZoomChange?.(clamped);
     const resized = viewport.getBoundingClientRect();
     viewport.scrollLeft = anchorX * clamped - (clientX - resized.left);
     viewport.scrollTop = anchorY * clamped - (clientY - resized.top);
   };
+
+  useImperativeHandle(ref, () => ({
+    pan(key) {
+      const viewport = viewportRef.current;
+      if (!viewport || zoom <= 1) return false;
+      // A vertical scrollbar alone must not swallow gallery navigation.
+      if (
+        (key === "ArrowLeft" || key === "ArrowRight") &&
+        viewport.scrollWidth <= viewport.offsetWidth
+      )
+        return false;
+      switch (key) {
+        case "ArrowLeft":
+          viewport.scrollLeft -= 40;
+          break;
+        case "ArrowRight":
+          viewport.scrollLeft += 40;
+          break;
+        case "ArrowUp":
+          viewport.scrollTop -= 40;
+          break;
+        case "ArrowDown":
+          viewport.scrollTop += 40;
+          break;
+        default:
+          return false;
+      }
+      return true;
+    },
+    zoom(direction) {
+      changeZoom(direction === "in" ? zoom * 1.5 : zoom / 1.5);
+    },
+  }));
 
   const attachViewport = (viewport: HTMLDivElement) => {
     viewportRef.current = viewport;

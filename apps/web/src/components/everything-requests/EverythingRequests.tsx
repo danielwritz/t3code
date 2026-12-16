@@ -75,6 +75,8 @@ import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputP
 import { matchesEverything, useEverythingThread } from "../chat/duetEverything";
 import { PushHooksApprovalDetails } from "../chat/PushHooksApprovalDetails";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
+import { PickALookChoices } from "../pick-a-look/PickALook";
+import { questionLooks } from "../pick-a-look/pickALook.logic";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { Button, InlineButton } from "../ui/button";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
@@ -670,6 +672,7 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
     setResponding(false);
   };
 
+  const looks = needsThread ? null : questionLooks(question);
   const showSubmit = !needsThread && (question?.multiSelect === true || progress.usingCustomAnswer);
   const showStepButtons = showSubmit || (!needsThread && progress.questionIndex > 0);
 
@@ -682,6 +685,17 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
           ) : null}
           <T>Open thread to send your answer with its files</T>
         </p>
+      ) : looks && question ? (
+        <PickALookChoices
+          looks={looks}
+          questionId={question.id}
+          question={question.question}
+          thread={thread}
+          disabled={!canRespond || responding || input.responseCapability === "not_resumable"}
+          onChoose={(value) => {
+            if (toggleOption(question.id, value)) advance();
+          }}
+        />
       ) : (
         <ComposerPendingUserInputPanel
           pendingUserInputs={[input]}
