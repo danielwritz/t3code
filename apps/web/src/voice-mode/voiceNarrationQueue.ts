@@ -29,7 +29,7 @@ import {
   type VoiceSpeakingKind,
   type VoiceTtsProvider,
 } from "./voiceModeStore";
-import { fastHelperBackend } from "./voiceHelperVoice";
+import { callVoiceBackend, fastHelperBackend, type HelperVoiceSources } from "./voiceHelperVoice";
 import { traceCall } from "./recording/evaluation";
 import {
   beginPlaybackReference,
@@ -741,15 +741,48 @@ export class VoiceNarrationQueue {
       localKokoroAvailable: this.localKokoroAvailable,
       resolveConnection: this.drivers.resolveConnection,
     });
+    const sources = {
+      catalogs: this.catalogs,
+      systemVoices: () =>
+        typeof window !== "undefined" && "speechSynthesis" in window
+          ? window.speechSynthesis.getVoices()
+          : [],
+    };
+    const call =
+      threadVoice || settings.ttsVoice ? backend : this.callBackend(backend, item, sources);
     return item.speaker === "helper"
-      ? fastHelperBackend(backend, settings.fastHelperVoice, {
-          catalogs: this.catalogs,
-          systemVoices: () =>
-            typeof window !== "undefined" && "speechSynthesis" in window
-              ? window.speechSynthesis.getVoices()
-              : [],
-        })
-      : backend;
+      ? fastHelperBackend(call, settings.fastHelperVoice, sources)
+      : call;
+  }
+
+  /** With no voice picked by the user, each call speaks in its own automatic voice. */
+  private callBackend(
+    backend: ResolvedTtsBackend,
+    item: Pick<NarrationItem, "threadKey">,
+    sources: HelperVoiceSources,
+  ): ResolvedTtsBackend {
+    const store = useVoiceModeStore.getState();
+    const look = store.sessions[item.threadKey]?.look;
+    if (!look) return backend;
+    const taken = store.sessionOrder.flatMap((key) => {
+      if (key === item.threadKey) return [];
+      const own = store.settings.perThreadVoice[key]?.voiceId;
+      const auto = store.sessions[key]?.look?.voice?.id;
+      return own ? [own] : auto ? [auto] : [];
+    });
+    // The helper voice the user picked stays the helper's.
+    if (store.settings.fastConversation && store.settings.fastHelperVoice) {
+      taken.push(store.settings.fastHelperVoice);
+    }
+    const picked = callVoiceBackend(
+      backend,
+      { seq: look.seq, ...(look.voice ? { voice: look.voice } : {}), avoid: taken },
+      sources,
+    );
+    if (picked.voice && picked.voice.id !== look.voice?.id) {
+      store.patchSession(item.threadKey, { look: { ...look, voice: picked.voice } });
+    }
+    return picked.backend;
   }
 
   private syncCounts(): void {

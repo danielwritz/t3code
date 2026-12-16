@@ -132,6 +132,10 @@ function VoiceOrbCluster() {
   const threadOrbPalette = useVoiceModeStore((s) => s.settings.threadOrbPalette);
   const threadOrbShape = useVoiceModeStore((s) => s.settings.threadOrbShape);
   const perThreadOrb = useVoiceModeStore((s) => s.settings.perThreadOrb);
+  // Each call's place in line, joined into a string so the selector stays stable between renders.
+  const callOrder = useVoiceModeStore((s) =>
+    s.sessionOrder.map((key) => s.sessions[key]?.look?.seq ?? "").join(","),
+  );
   const joinThread = useVoiceModeStore((s) => s.joinThread);
 
   const [hoverKey, setHoverKey] = useState<string | null>(null);
@@ -179,7 +183,14 @@ function VoiceOrbCluster() {
     : null;
 
   const appearances = assignThreadOrbAppearance(
-    sessionOrder.map((key) => ({ key, seed: perThreadVoice[key]?.voiceId ?? key })),
+    sessionOrder.map((key, index) => {
+      const order = callOrder.split(",")[index];
+      return {
+        key,
+        seed: perThreadVoice[key]?.voiceId ?? key,
+        ...(order ? { order: Number(order) } : {}),
+      };
+    }),
     { palette: threadOrbPalette, shape: threadOrbShape, overrides: perThreadOrb },
   );
   const pinnedKey = threadPin !== null && sessionOrder.includes(threadPin) ? threadPin : null;

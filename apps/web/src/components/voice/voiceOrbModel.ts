@@ -122,13 +122,12 @@ function firstFree<T>(list: ReadonlyArray<T>, start: number, taken: ReadonlySet<
 }
 
 /**
- * Picks a colour and shape for each Thread Voice orb. A thread's own pick wins, then the thread
- * default. On "auto" the first orbs wear the Design Lab preset in order (amber hexagon, cyan
- * squircle, violet diamond); later orbs keep a colour by hashing their voice (or thread) seed. All
- * step past colours and shapes already on screen so every orb stands apart.
+ * A colour and shape per orb: the thread's pick, then the default, then "auto". On auto a call
+ * takes the palette at its place in line (`order`); without one, the preset order, then a hash of
+ * the seed. Orbs step past colours and shapes already on screen.
  */
 export function assignThreadOrbAppearance(
-  seeds: ReadonlyArray<{ readonly key: string; readonly seed: string }>,
+  seeds: ReadonlyArray<{ readonly key: string; readonly seed: string; readonly order?: number }>,
   options: {
     readonly palette?: "auto" | VoiceOrbPalette;
     readonly shape?: "auto" | VoiceOrbShape;
@@ -149,18 +148,24 @@ export function assignThreadOrbAppearance(
     if (fixedShape) takenShapes.add(fixedShape);
   }
   const result: Record<string, VoiceOrbAppearance> = {};
-  seeds.forEach(({ key, seed }, index) => {
+  seeds.forEach(({ key, seed, order }, index) => {
     const override = overrides[key];
-    const preset = ORB_PRESET_ORDER[index];
+    const lined =
+      order === undefined ? null : THREAD_ORB_PALETTES[order % THREAD_ORB_PALETTES.length]!;
+    const preset = lined
+      ? ORB_PRESET_ORDER.find((entry) => entry.palette === lined)
+      : ORB_PRESET_ORDER[index];
     const palette =
       override?.palette ??
       (defaultPalette !== "auto"
         ? defaultPalette
         : firstFree(
             THREAD_ORB_PALETTES,
-            preset
-              ? THREAD_ORB_PALETTES.indexOf(preset.palette)
-              : hashString(seed) % THREAD_ORB_PALETTES.length,
+            lined
+              ? THREAD_ORB_PALETTES.indexOf(lined)
+              : preset
+                ? THREAD_ORB_PALETTES.indexOf(preset.palette)
+                : hashString(seed) % THREAD_ORB_PALETTES.length,
             takenPalettes,
           ));
     takenPalettes.add(palette);
