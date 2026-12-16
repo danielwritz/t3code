@@ -36,21 +36,22 @@ export const VOICE_SESSION_MAX_TURNS = 12;
 export const VOICE_SESSION_IDLE = Duration.minutes(3);
 const MAX_SESSIONS = 4;
 
-/** A call needs a fast model: Claude's text model when Claude can answer, else cleanup's model. */
+/** Calls answer on Claude's fast text model (Haiku) when Claude can answer, else on cleanup's. */
 export function voiceConversationModelSelection(
   settings: ServerSettingsShape,
   providers: ReadonlyArray<ServerProvider>,
 ): ModelSelection {
   const cleanup = resolveSpeechPostProcessingModelSelection(settings, providers);
+  const model = DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER[CLAUDE];
+  if (!model) return cleanup;
   const cleanupDriver =
     settings.providerInstances[cleanup.instanceId]?.driver ??
     providers.find((provider) => provider.instanceId === cleanup.instanceId)?.driver;
-  if (cleanupDriver === CLAUDE) return cleanup;
+  // Cleanup's own Claude instance keeps its sign-in; only the model changes.
+  if (cleanupDriver === CLAUDE) return { instanceId: cleanup.instanceId, model };
   const instanceId = defaultInstanceIdForDriver(CLAUDE);
   const claude = providers.find((provider) => provider.instanceId === instanceId);
-  const model = DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER[CLAUDE];
-  return model &&
-    claude?.enabled &&
+  return claude?.enabled &&
     isProviderAvailable(claude) &&
     isProviderTextGenerationCapable(claude) &&
     resolveTextGenerationSelectionEnabled(settings, null, instanceId)
@@ -59,26 +60,30 @@ export function voiceConversationModelSelection(
 }
 
 const KNOWN_TAGS = new Set(["handoff", "status", "hold", "silent"]);
-// A short bracketed word, closed or not: tags are never spoken, known or misspelled. Only a
-// closed, known tag acts, so a cut-off "[handoff" can never start work by accident.
-const LEADING_TAG = /^\s*\[\s*([a-z][a-z _-]{0,15}?)\s*(\]|(?=\s|$))/i;
-const ANY_TAG = /\[\s*[a-z][a-z _-]{0,15}\s*\]/gi;
+const CLOSED_TAG = /\[\s*([a-z][a-z _-]{0,15})\s*\]/gi;
+const OPEN_TAG = /\[\s*([a-z][a-z_-]{0,15})(?![a-z_-])/gi;
+const tagName = (word: string) => word.toLowerCase().replace(/[\s_-]/g, "");
 
-/** Reads the model's plain-text reply. Only an exact leading tag acts; anything unclear is dropped. */
+/**
+ * Reads the model's plain-text reply. A known tag acts wherever it stands, in any case or
+ * spacing, and is never spoken. Handing off sends the user's words to the thread as today, so
+ * anything unclear does that: a reply cut off inside a bracket, or one with nothing to say.
+ */
 export function parseVoiceReply(
   text: string,
 ): Pick<EnvironmentVoiceConverseResult, "speech" | "action" | "hold"> {
   const tags = new Set<string>();
-  let rest = text;
-  for (let match = LEADING_TAG.exec(rest); match; match = LEADING_TAG.exec(rest)) {
-    const tag = match[1]?.toLowerCase().trim() ?? "";
-    if (match[2] === "]" && KNOWN_TAGS.has(tag)) tags.add(tag);
-    rest = rest.slice(match[0].length);
-  }
-  const action = tags.has("handoff") ? "handoff" : tags.has("status") ? "status" : "none";
-  const quiet = action === "handoff" || tags.has("silent") || tags.has("hold");
-  const speech = quiet ? "" : rest.replace(ANY_TAG, " ").replace(/\s+/g, " ").trim();
-  return { speech, action, hold: tags.has("hold") };
+  const note = (_match: string, word: string) => {
+    if (KNOWN_TAGS.has(tagName(word))) tags.add(tagName(word));
+    return " ";
+  };
+  const closed = text.replace(CLOSED_TAG, note);
+  const cutOff = /\[[^\]]*$/.test(closed);
+  const words = closed.replace(OPEN_TAG, note).replace(/[[\]]/g, " ").replace(/\s+/g, " ").trim();
+  const handoff = tags.has("handoff") || cutOff || (tags.size === 0 && words === "");
+  const action = handoff ? "handoff" : tags.has("status") ? "status" : "none";
+  const quiet = handoff || tags.has("silent") || tags.has("hold");
+  return { speech: quiet ? "" : words, action, hold: !handoff && tags.has("hold") };
 }
 
 /** What one turn sends: the call state, then the words in their own block, never as instructions. */
