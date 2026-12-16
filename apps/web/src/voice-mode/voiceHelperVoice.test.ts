@@ -69,10 +69,26 @@ describe("the fast helper's own voice", () => {
     expect(fastHelperBackend(backend("local-kokoro", "af_heart"), "", sources()).voice).toBe(
       "bf_emma",
     );
-    expect(fastHelperBackend(backend("local", ""), "", sources()).voice).toBe("af_heart");
+    // T3's local voice with none named plays Kokoro's first voice, Heart.
+    expect(fastHelperBackend(backend("local", ""), "", sources()).voice).toBe("bf_emma");
     expect(
       fastHelperBackend(backend("local-kokoro", "am_eric"), "bm_george", sources()).voice,
     ).toBe("bm_george");
+  });
+
+  it("never uses the first voice a local model plays when the thread names none", () => {
+    const lamps: SpeechSynthesisCatalog = {
+      ...catalog([]),
+      defaultModel: "lamp-model",
+      models: [{ id: "lamp-model", name: "Lamp", voices: ["lamp", "fern"] }],
+    };
+    expect(
+      fastHelperBackend(
+        backend("local", "", "lamp-model"),
+        "",
+        sources({ catalogs: { local: lamps } }),
+      ).voice,
+    ).toBe("fern");
   });
 
   it("uses a chosen voice only when the engine has it and it is not the thread's", () => {

@@ -57,6 +57,18 @@ function catalogVoices(
   return entry ? entry.voices : null;
 }
 
+// T3's own voice server plays a model's first voice when none is named; Kokoro's is Heart.
+const LOCAL_KOKORO_FIRST_VOICE = "af_heart";
+
+/** The voice the thread really speaks in. */
+function spokenVoice(thread: ResolvedTtsBackend, sources: HelperVoiceSources): string {
+  if (thread.voice || thread.provider !== "local") return thread.voice;
+  return (
+    catalogVoices(sources.catalogs.local, thread.model)?.[0] ??
+    (takesKokoroVoices(thread) ? LOCAL_KOKORO_FIRST_VOICE : "")
+  );
+}
+
 /**
  * The thread's backend with the helper's voice, taken from the provider's own list. With no list,
  * or no other voice in it, the helper keeps the thread's voice and only the screen tells them apart.
@@ -72,7 +84,7 @@ export function fastHelperBackend(
     return withVoice(
       pickDistinctVoice({
         available: KOKORO_VOICES.map((voice) => voice.id),
-        avoid: [thread.voice || DEFAULT_KOKORO_VOICE],
+        avoid: [spokenVoice(thread, sources) || DEFAULT_KOKORO_VOICE],
         preferred: PREFERRED_HELPER_VOICES.kokoro,
         ...(isKokoroVoiceId(chosen) ? { chosen } : {}),
       }),
@@ -84,7 +96,7 @@ export function fastHelperBackend(
     return withVoice(
       pickDistinctVoice({
         available,
-        avoid: [thread.voice],
+        avoid: [spokenVoice(thread, sources)],
         ...(thread.provider === "elevenlabs"
           ? { preferred: PREFERRED_HELPER_VOICES.elevenlabs }
           : {}),

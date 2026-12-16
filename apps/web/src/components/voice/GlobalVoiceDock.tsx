@@ -562,7 +562,10 @@ interface SubtitleSpeaker {
   readonly name: string;
 }
 
-function useVoiceSubtitle(speakingThreadKey: string | null): {
+function useVoiceSubtitle(
+  speakingThreadKey: string | null,
+  inline: boolean,
+): {
   readonly kind: SubtitleKind;
   readonly text: string;
   readonly tentative?: string;
@@ -632,6 +635,14 @@ function useVoiceSubtitle(speakingThreadKey: string | null): {
         : {}),
     };
   }
+  const userTalking = micPhase === "speech-detected" || pttActive;
+  if (busyCall && handled?.to === "helper" && !userTalking) {
+    return {
+      kind: "status",
+      text: gt`is thinking…`,
+      speaker: { helper: true, name: gt`Fast helper` },
+    };
+  }
   const liveWords = Boolean(liveTranscript.trim() || liveTranscriptTentative.trim());
   if (
     hasSessions &&
@@ -647,19 +658,21 @@ function useVoiceSubtitle(speakingThreadKey: string | null): {
   // A pause mid-thought: the clip waits a moment in case the user keeps talking.
   if (hasSessions && stitchPending) return { kind: "status", text: gt`Holding pause…` };
   if (hasSessions && micPhase === "processing") return { kind: "status", text: gt`Sending…` };
-  if (busyCall && handled?.to === "helper") {
-    return {
-      kind: "status",
-      text: gt`is thinking…`,
-      speaker: { helper: true, name: gt`Fast helper` },
-    };
-  }
   if (busyCall && handled?.to === "thread" && busyCall.phase === "thinking") {
     const thread = { helper: false, name: busyCall.title };
     if (passedOnAt !== null && clock < passedOnAt + PASSED_ON_NOTE_MS) {
-      return handled.fastFailed
-        ? { kind: "status", lead: gt`Could not answer · passed on to`, text: "", speaker: thread }
-        : { kind: "status", lead: gt`Passed on to`, text: "", speaker: thread };
+      if (!handled.fastFailed) {
+        return { kind: "status", lead: gt`Passed on to`, text: "", speaker: thread };
+      }
+      // The small row has no room for the title; the next line names the thread.
+      return inline
+        ? { kind: "status", text: gt`Could not answer · passed on` }
+        : {
+            kind: "status",
+            lead: gt`Could not answer ·`,
+            text: gt`has your words`,
+            speaker: thread,
+          };
     }
     return { kind: "status", text: gt`is working on it…`, speaker: thread };
   }
@@ -678,7 +691,7 @@ function VoiceSubtitle(props: {
   readonly appearances: Readonly<Record<string, VoiceOrbAppearance>>;
 }) {
   const speakerKey = useVoiceModeStore((s) => s.speakingThreadKey);
-  const subtitle = useVoiceSubtitle(speakerKey);
+  const subtitle = useVoiceSubtitle(speakerKey, props.inline ?? false);
   if (!subtitle) return null;
   if (subtitle.kind === "speaking" || subtitle.kind === "whisper") {
     const palette = speakerKey ? props.appearances[speakerKey]?.palette : undefined;

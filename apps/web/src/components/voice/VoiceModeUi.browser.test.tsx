@@ -652,6 +652,37 @@ describe("Voice Mode UI indicators & mute controls", () => {
     expect(orbMuted(garden)).toBe(false);
   });
 
+  it("says under the orbs and in the card who has the words after the fast helper", async () => {
+    await page.viewport(1280, 800);
+    using _voiceStore = useCleanVoiceStore();
+    const store = () => useVoiceModeStore.getState();
+    const handOffAt = new Date("2026-06-01T21:00:00Z").getTime();
+    vi.setSystemTime(handOffAt + 2_000);
+    using _clock = { [Symbol.dispose]: () => vi.useRealTimers() };
+    const garden = store().joinThread({ threadRef: refA, title: "Garden lamps" });
+    store().setMicMuted(true);
+    // Without the fast helper the line stays as it was.
+    store().patchSession(garden, { phase: "thinking" });
+    await using _screen = await render(<GlobalVoiceDock />);
+    const caption = () => document.querySelector("[data-voice-subtitle]")?.textContent?.trim();
+    await expect.poll(caption).toBe("Working on it…");
+
+    // A failed fast reply: the failure first for a moment, then who is working.
+    await act(async () => {
+      store().patchSession(garden, {
+        wordsHandled: { to: "thread", fastFailed: true, atMs: handOffAt },
+      });
+    });
+    expect(caption()).toBe("Could not answer · Garden lamps has your words");
+    // The note ends at its own time, 2.5 s after the hand-off.
+    vi.setSystemTime(handOffAt + 2_600);
+    await expect.poll(caption).toBe("Garden lamps is working on it…");
+    await page.getByRole("button", { name: "Open voice controls" }).click();
+    await expect
+      .poll(() => document.querySelector("[data-voice-speaker-line]")?.textContent)
+      .toMatch(/^Could not answer · Garden lamps/);
+  });
+
   it("moves a call from its card to the thread on screen and back to Everything, mute kept", async () => {
     using _voiceStore = useCleanVoiceStore();
     useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Everything" });
