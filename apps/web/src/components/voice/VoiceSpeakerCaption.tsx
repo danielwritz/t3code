@@ -14,8 +14,11 @@ import {
   tickerStep,
 } from "./voiceCaptionStyle";
 import type { VoiceOrbPalette } from "./voiceOrbModel";
+import { VoiceSpeakerDot } from "./VoiceSpeakerDot";
 
 const MASK_IMAGE = captionMaskImage();
+/** Room for the speaker's name, so a named caption keeps the same room for words. */
+const SPEAKER_TAG_PX = 128;
 
 interface TickerMotion {
   /** Where the track's right edge sits now, px from the caption's left edge. */
@@ -45,10 +48,14 @@ export function VoiceSpeakerCaption(props: {
   readonly palette: VoiceOrbPalette;
   /** In the small row's flow, shrinking to the room left, instead of hanging under the orbs. */
   readonly inline: boolean;
+  /** On a call with the fast helper: who is speaking, fixed while the words roll. */
+  readonly speaker?: { readonly helper: boolean; readonly name: string } | null;
 }) {
+  const maxWidthPx = VOICE_CAPTION_EXPORT.maxWidthPx + (props.speaker ? SPEAKER_TAG_PX : 0);
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const boxRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLSpanElement>(null);
+  const maskRef = useRef<HTMLDivElement>(null);
   const motion = useRef<TickerMotion>({
     right: null,
     target: 0,
@@ -63,7 +70,8 @@ export function VoiceSpeakerCaption(props: {
   useLayoutEffect(() => {
     const box = boxRef.current;
     const track = trackRef.current;
-    if (!box || !track) return;
+    const mask = maskRef.current;
+    if (!box || !track || !mask) return;
     const m = motion.current;
     const apply = () => {
       if (m.right !== null)
@@ -88,18 +96,19 @@ export function VoiceSpeakerCaption(props: {
     if (props.inline) {
       // The same element may have been placed under the orbs before the row went small.
       box.style.left = "";
-      box.style.width = `${VOICE_CAPTION_EXPORT.maxWidthPx}px`;
-      m.width = box.getBoundingClientRect().width;
+      box.style.width = `${maxWidthPx}px`;
     } else if (cluster && anchor) {
       const { left, width } = captionPlacement({
         orbCenterX: anchor.left + anchor.width / 2,
         clusterLeft: cluster.getBoundingClientRect().left,
         viewportWidth: window.innerWidth,
+        maxWidthPx,
       });
       box.style.left = `${left}px`;
       box.style.width = `${width}px`;
-      m.width = width;
     }
+    // The words roll in the room the speaker's name leaves.
+    m.width = mask.getBoundingClientRect().width;
 
     const textPx = track.offsetWidth;
     m.target = tickerRightTarget({ widthPx: m.width, textPx });
@@ -142,27 +151,45 @@ export function VoiceSpeakerCaption(props: {
       data-voice-orb-palette={props.palette}
       data-voice-whisper={props.kind === "whisper" ? "true" : undefined}
       data-voice-caption-inline={props.inline ? "true" : undefined}
-      style={{ width: VOICE_CAPTION_EXPORT.maxWidthPx }}
+      style={{ width: maxWidthPx }}
       className={cn(
         "pointer-events-none",
         props.inline ? "ml-1 min-w-0 shrink" : "absolute top-full left-0",
       )}
     >
       {/* CAPTION_BOX_PX tall either way: a 22px line plus padding, centred on the small row. */}
-      <div
-        data-voice-caption-mask
-        style={{ maskImage: MASK_IMAGE, WebkitMaskImage: MASK_IMAGE }}
-        className={cn("flex justify-end overflow-hidden", props.inline ? "py-2.75" : "pt-2 pb-3.5")}
-      >
-        <span
-          ref={trackRef}
+      <div className="flex items-center">
+        {props.speaker ? (
+          <span
+            data-voice-caption-speaker={props.speaker.helper ? "helper" : "thread"}
+            className={cn(
+              "flex max-w-32 min-w-0 shrink items-center gap-1.5 pr-1 text-sm",
+              props.inline ? "" : "pb-1.5",
+            )}
+          >
+            <VoiceSpeakerDot helper={props.speaker.helper} />
+            <span className="truncate font-medium text-foreground">{props.speaker.name}</span>
+          </span>
+        ) : null}
+        <div
+          ref={maskRef}
+          data-voice-caption-mask
+          style={{ maskImage: MASK_IMAGE, WebkitMaskImage: MASK_IMAGE }}
           className={cn(
-            "shrink-0 whitespace-nowrap will-change-transform",
-            props.kind === "whisper" && "italic",
+            "flex min-w-20 flex-1 justify-end overflow-hidden",
+            props.inline ? "py-2.75" : "pt-2 pb-3.5",
           )}
         >
-          {props.text}
-        </span>
+          <span
+            ref={trackRef}
+            className={cn(
+              "shrink-0 whitespace-nowrap will-change-transform",
+              props.kind === "whisper" && "italic",
+            )}
+          >
+            {props.text}
+          </span>
+        </div>
       </div>
     </div>
   );

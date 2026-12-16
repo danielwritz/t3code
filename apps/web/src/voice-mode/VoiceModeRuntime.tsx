@@ -274,6 +274,20 @@ function VoiceThreadWatcher({
         elevenLabsKeyAvailable,
         localCatalog,
       });
+      // The fast helper's automatic voice is picked from the account's own voice list.
+      if (!elevenLabsKeyAvailable || !useVoiceModeStore.getState().settings.fastConversation)
+        return;
+      void runEnvironmentSpeech(getSpeechSynthesisModels(prepared, "elevenlabs"), {
+        signal: abort.signal,
+      }).then(
+        (elevenLabsCatalog) => {
+          if (abort.signal.aborted) return;
+          watcherDriversRef.current.narrationQueue.setEnvironmentCapabilities({
+            elevenLabsCatalog,
+          });
+        },
+        () => {},
+      );
     });
     return stop;
   }, [threadRef.environmentId]);
@@ -681,9 +695,15 @@ function createVoiceUtteranceQueue(initial: {
             moveCall: (words) => drivers.moveCallBySpeech(threadKey, words),
             ...(store.settings.fastConversation && refs.fastConversation.current?.has(threadKey)
               ? {
-                  converse: (transcript: string) =>
-                    refs.fastConversation.current?.converse(threadKey, transcript) ??
-                    Promise.resolve("handoff" as const),
+                  converse: (transcript: string) => {
+                    useVoiceModeStore
+                      .getState()
+                      .patchSession(threadKey, { wordsHandled: { to: "helper" } });
+                    return (
+                      refs.fastConversation.current?.converse(threadKey, transcript) ??
+                      Promise.resolve("handoff" as const)
+                    );
+                  },
                   handoffContext: (transcript: string) =>
                     voiceCallContextNote(
                       refs.fastConversation.current?.takeHandoffContext(threadKey, transcript) ??
@@ -718,7 +738,14 @@ function createVoiceUtteranceQueue(initial: {
             latestStore.patchSession(threadKey, {
               ...(capturingSameThread ? {} : { phase: "thinking" }),
               inputRouteLabel: result.routeLabel,
-              ...(result.handled ? { wordsHandled: result.handled } : {}),
+              ...(result.handled
+                ? {
+                    wordsHandled:
+                      result.handled.to === "thread"
+                        ? { ...result.handled, atMs: Date.now() }
+                        : result.handled,
+                  }
+                : {}),
               lastError: null,
             });
             if (!capturingNow) {
@@ -1097,9 +1124,12 @@ export function VoiceModeRuntime(
       fastConversationRef.current = null;
       return;
     }
-    fastConversationRef.current ??= driversRef.current.createFastConversation(
-      driversRef.current.narrationQueue,
-    );
+    // React Compiler skips a component that uses `??=`.
+    if (!fastConversationRef.current) {
+      fastConversationRef.current = driversRef.current.createFastConversation(
+        driversRef.current.narrationQueue,
+      );
+    }
     fastConversationRef.current.sync({ calls, micCallId: micTargetKey });
   }, [
     driversRef,

@@ -592,6 +592,38 @@ export function VoiceSettingsPopover(props: {
                   onCheckedChange={(checked) => updateSettings({ fastConversation: checked })}
                 />
               ) : null}
+              {fastConversationSupported &&
+              settings.fastConversation &&
+              availableVoices.length > 0 ? (
+                <div className="grid gap-1">
+                  <span className="truncate text-muted-foreground">{gt`Fast helper voice`}</span>
+                  <Select
+                    value={settings.fastHelperVoice || "__auto__"}
+                    onValueChange={(value) => {
+                      if (value) {
+                        updateSettings({ fastHelperVoice: value === "__auto__" ? "" : value });
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt`Fast helper voice`}>
+                      <SelectValue>
+                        {settings.fastHelperVoice
+                          ? (availableVoices.find((v) => v.id === settings.fastHelperVoice)?.name ??
+                            settings.fastHelperVoice)
+                          : gt`Auto: not the thread's voice`}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value="__auto__">{gt`Auto: not the thread's voice`}</SelectItem>
+                      {availableVoices.slice(0, 40).map((voice) => (
+                        <SelectItem key={voice.id} value={voice.id}>
+                          {voice.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              ) : null}
               <ToggleRow
                 label={gt`Spoken acknowledgments`}
                 description={gt`Plays a quick "on it" before tasks run`}

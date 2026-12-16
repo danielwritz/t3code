@@ -29,6 +29,7 @@ import {
   type VoiceSpeakingKind,
   type VoiceTtsProvider,
 } from "./voiceModeStore";
+import { fastHelperBackend } from "./voiceHelperVoice";
 import { traceCall } from "./recording/evaluation";
 import {
   beginPlaybackReference,
@@ -48,6 +49,8 @@ export interface NarrationItem {
   readonly announceSpeaker?: boolean;
   /** `whisper` is hushed live thinking that always yields to a `reply`. Defaults to `reply`. */
   readonly kind?: VoiceSpeakingKind;
+  /** The call's fast helper is speaking: it gets its own voice. */
+  readonly speaker?: "helper";
 }
 
 const WHISPER_VOLUME = 0.32;
@@ -652,6 +655,7 @@ export class VoiceNarrationQueue {
     useVoiceModeStore.getState().setSpeakingState({
       speakingThreadKey: null,
       speakingKind: null,
+      speakingHelper: false,
       speakingCaption: null,
       speakingLevel: 0,
       queuedSpeechCount: 0,
@@ -711,6 +715,7 @@ export class VoiceNarrationQueue {
     useVoiceModeStore.getState().setSpeakingState({
       speakingThreadKey: null,
       speakingKind: null,
+      speakingHelper: false,
       speakingCaption: null,
       speakingLevel: 0,
     });
@@ -718,11 +723,11 @@ export class VoiceNarrationQueue {
 
   /** The backend for one item from the latest settings and what this machine can do now. */
   private resolveBackend(
-    item: Pick<NarrationItem, "environmentId" | "threadKey">,
+    item: Pick<NarrationItem, "environmentId" | "threadKey" | "speaker">,
   ): ResolvedTtsBackend {
     const settings = useVoiceModeStore.getState().settings;
     const threadVoice = settings.perThreadVoice[item.threadKey]?.voiceId;
-    return resolveTtsBackend({
+    const backend = resolveTtsBackend({
       environmentId: item.environmentId,
       threadKey: item.threadKey,
       preferredProvider: settings.ttsProvider,
@@ -736,6 +741,15 @@ export class VoiceNarrationQueue {
       localKokoroAvailable: this.localKokoroAvailable,
       resolveConnection: this.drivers.resolveConnection,
     });
+    return item.speaker === "helper"
+      ? fastHelperBackend(backend, settings.fastHelperVoice, {
+          catalogs: this.catalogs,
+          systemVoices: () =>
+            typeof window !== "undefined" && "speechSynthesis" in window
+              ? window.speechSynthesis.getVoices()
+              : [],
+        })
+      : backend;
   }
 
   private syncCounts(): void {
@@ -993,6 +1007,7 @@ export class VoiceNarrationQueue {
         store.setSpeakingState({
           speakingThreadKey: entry.item.threadKey,
           speakingKind: whisper ? "whisper" : "reply",
+          speakingHelper: entry.item.speaker === "helper",
           speakingCaption: entry.item.text,
           effectiveTtsLabel: entry.backend.label,
         });
@@ -1023,6 +1038,7 @@ export class VoiceNarrationQueue {
             useVoiceModeStore.getState().setSpeakingState({
               speakingThreadKey: null,
               speakingKind: null,
+              speakingHelper: false,
               speakingCaption: null,
               speakingLevel: 0,
             });
@@ -1071,6 +1087,7 @@ export class VoiceNarrationQueue {
         useVoiceModeStore.getState().setSpeakingState({
           speakingThreadKey: null,
           speakingKind: null,
+          speakingHelper: false,
           speakingCaption: null,
           speakingLevel: 0,
           queuedSpeechCount: this.queue.length,
