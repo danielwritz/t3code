@@ -484,6 +484,12 @@ export function createEnvironmentThreadShellAtoms(input: {
   ) => Atom.Atom<ReadonlyArray<string> | null>;
   /** The environment's Thread groups setting. While off, its threads read as having no group. */
   readonly threadGroupsEnabledAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+  /** A client's own change to the raw thread list before every list reads it. */
+  readonly adjustThreads?: (
+    get: Atom.AtomContext,
+    environmentId: EnvironmentId,
+    threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+  ) => ReadonlyArray<OrchestrationV2ThreadShell>;
 }) {
   // Point reads and aggregate lists share values without keeping an atom alive
   // for every listed thread. Replaced source objects can be collected.
@@ -545,6 +551,7 @@ export function createEnvironmentThreadShellAtoms(input: {
           return copy;
         });
       }
+      threads = input.adjustThreads?.(get, environmentId, threads) ?? threads;
       // A family changes the list and its visibility filter together. Publish inside
       // the batch so subscribers never see new children with the old hidden keys.
       Atom.batch(() => get.setSelf(threads));

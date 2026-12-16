@@ -73,6 +73,15 @@ import { toastManager } from "../ui/toast";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { returnPreparingComposerImagesFromThread } from "./preparingComposerImages";
 import { notifyIfDraftWorkPending } from "./pendingDraftWork";
+import {
+  isRestoredQuestion,
+  withRestoredQuestion,
+} from "../../restoredQuestions/restoredQuestionRule";
+import { rememberDismissedQuestion } from "../../restoredQuestions/restoredQuestions";
+import {
+  useRestoredQuestion,
+  useRestoredQuestionAnswer,
+} from "../../restoredQuestions/useRestoredQuestion";
 
 const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
 const NO_PENDING_REQUESTS = { approvals: [], userInputs: [] } as const;
@@ -332,9 +341,13 @@ export function usePendingThreadRequests(input: {
   >([]);
   const setPendingUserInputAnswersByRequestId = usePendingUserInputAnswers.setState;
   const setPendingUserInputQuestionIndexByRequestId = usePendingUserInputQuestionIndex.setState;
+  const currentProjection =
+    serverProjection?.thread.id === activeThreadId ? serverProjection : null;
+  const restoredQuestion = useRestoredQuestion(currentProjection);
+  const answerRestoredQuestion = useRestoredQuestionAnswer();
   const pendingRequests =
-    serverProjection !== null && serverProjection.thread.id === activeThreadId
-      ? derivePendingThreadRequests(serverProjection)
+    currentProjection !== null
+      ? withRestoredQuestion(derivePendingThreadRequests(currentProjection), restoredQuestion)
       : NO_PENDING_REQUESTS;
   // The projection changes on every streamed event, so shared empties keep the
   // composer and approval panel from re-rendering while nothing is pending.
@@ -492,6 +505,10 @@ export function usePendingThreadRequests(input: {
         );
         return;
       }
+      if (isRestoredQuestion(pendingInput)) {
+        const target = { environmentId, threadId: activeThreadId, attachmentsByQuestionId };
+        return answerRestoredQuestion(pendingInput, providerAnswers, target, setThreadError);
+      }
       const result = await respondToThreadUserInput({
         environmentId,
         input: {
@@ -521,6 +538,8 @@ export function usePendingThreadRequests(input: {
 
   const onDismissUserInput = async (requestId: RuntimeRequestId) => {
     if (!activeThreadId) return;
+    rememberDismissedQuestion(requestId);
+    if (restoredQuestion?.requestId === requestId) return;
 
     setRespondingUserInputRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],
