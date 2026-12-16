@@ -12,6 +12,34 @@ const PREFERRED_HELPER_VOICES = {
 } as const;
 
 /**
+ * ElevenLabs' ready-made voices. The app's list does not say which voices are cloned, so automatic
+ * picks use only these, when the account has them; a voice picked by hand can be any.
+ */
+const STANDARD_ELEVENLABS_VOICES: ReadonlySet<string> = new Set(
+  Object.values({
+    aria: "9BWtsMINqrJLrRacOk9x",
+    roger: "CwhRBWXzGAHq8TQ4Fs17",
+    sarah: "EXAVITQu4vr4xnSDxMaL",
+    laura: "FGY2WhTYpPnrIDTdsKH5",
+    charlie: "IKne3meq5aSn9XLyUdCD",
+    george: "JBFqnCBsd6RMkjVDRZzb",
+    callum: "N2lVS1w4EtoT3dr4eOWO",
+    river: "SAz9YHcvj6GT2YYXdXww",
+    liam: "TX3LPaxmHKxFdv7VOQHJ",
+    charlotte: "XB0fDUnXU5powFXDhCwa",
+    alice: "Xb7hH8MSUJpSbSDYk0k2",
+    matilda: "XrExE9yKIg1WjnnlVkGX",
+    will: "bIHbv24MWmeRgasZH58o",
+    jessica: "cgSgspJ2msm6clMCkdW9",
+    eric: "cjVigY5qzO86Huf0OWal",
+    chris: "iP95p4xoKVk53GoZ742B",
+    brian: "nPczCjzI2devNBz1zQrb",
+    lily: "pFZP5JQG7iQjIQuC4Bku",
+    bill: "pqHfZKP75CvOlQylNhV4",
+  }),
+);
+
+/**
  * A voice from `available` that is none of `avoid`: the chosen one, then the preferred ones in
  * order, then the list's own order. Null when every available voice is avoided.
  */
@@ -75,25 +103,32 @@ function voiceChoices(
   sources: HelperVoiceSources,
 ): {
   readonly engine: string;
+  /** What an automatic pick may use. */
   readonly available: ReadonlyArray<string>;
+  /** Everything the engine offers, for a voice picked by hand. */
+  readonly all: ReadonlyArray<string>;
   readonly current: string;
 } | null {
   if (takesKokoroVoices(backend)) {
     return {
       engine: "kokoro",
       available: KOKORO_VOICES.map((voice) => voice.id),
+      all: KOKORO_VOICES.map((voice) => voice.id),
       current: spokenVoice(backend, sources) || DEFAULT_KOKORO_VOICE,
     };
   }
   if (backend.provider === "elevenlabs" || backend.provider === "local") {
-    const available = catalogVoices(sources.catalogs[backend.provider], backend.model);
-    return available
-      ? {
-          engine: `${backend.provider}:${backend.model}`,
-          available,
-          current: spokenVoice(backend, sources),
-        }
-      : null;
+    const all = catalogVoices(sources.catalogs[backend.provider], backend.model);
+    if (!all) return null;
+    return {
+      engine: `${backend.provider}:${backend.model}`,
+      available:
+        backend.provider === "elevenlabs"
+          ? all.filter((voice) => STANDARD_ELEVENLABS_VOICES.has(voice))
+          : all,
+      all,
+      current: spokenVoice(backend, sources),
+    };
   }
   const voices = sources.systemVoices();
   const current =
@@ -102,13 +137,10 @@ function voiceChoices(
     voices[0];
   if (!current) return null;
   const language = current.lang.slice(0, 2).toLowerCase();
-  return {
-    engine: `system:${language}`,
-    available: voices
-      .filter((v) => v.lang.slice(0, 2).toLowerCase() === language)
-      .map((v) => v.voiceURI),
-    current: current.voiceURI,
-  };
+  const available = voices
+    .filter((v) => v.lang.slice(0, 2).toLowerCase() === language)
+    .map((v) => v.voiceURI);
+  return { engine: `system:${language}`, available, all: available, current: current.voiceURI };
 }
 
 /**
@@ -122,6 +154,9 @@ export function fastHelperBackend(
 ): ResolvedTtsBackend {
   const choices = voiceChoices(thread, sources);
   if (!choices) return thread;
+  if (chosen && chosen !== choices.current && choices.all.includes(chosen)) {
+    return { ...thread, voice: chosen };
+  }
   const voice = pickDistinctVoice({
     available: choices.available,
     avoid: [choices.current],
@@ -131,7 +166,6 @@ export function fastHelperBackend(
         : thread.provider === "elevenlabs"
           ? PREFERRED_HELPER_VOICES.elevenlabs
           : [],
-    chosen,
   });
   return voice ? { ...thread, voice } : thread;
 }
@@ -145,7 +179,7 @@ export interface CallVoice {
 /**
  * The thread's backend with the call's own automatic voice: the one it already has on this engine,
  * else the next voice in the provider's list from the call's place in line that no other open call
- * uses. With no list the call speaks as before.
+ * uses. With fewer than two voices to choose from, the call speaks as before.
  */
 export function callVoiceBackend(
   thread: ResolvedTtsBackend,
@@ -153,7 +187,7 @@ export function callVoiceBackend(
   sources: HelperVoiceSources,
 ): { readonly backend: ResolvedTtsBackend; readonly voice: CallVoice | null } {
   const choices = voiceChoices(thread, sources);
-  if (!choices || choices.available.length === 0) return { backend: thread, voice: null };
+  if (!choices || choices.available.length < 2) return { backend: thread, voice: null };
   const kept =
     call.voice?.engine === choices.engine && choices.available.includes(call.voice.id)
       ? call.voice.id
