@@ -42,14 +42,13 @@ const claude = (availability: "available" | "unavailable"): ServerProvider => ({
 });
 
 describe("voiceConversationModelSelection", () => {
-  it("answers on Claude Haiku unless cleanup already runs on Claude", () => {
+  it("answers on Claude Haiku whenever Claude can answer, whatever cleanup is set to", () => {
+    const haiku = { instanceId: "claudeAgent", model: "claude-haiku-5-5" };
     // The default text model is Codex; a call still answers on Claude when it is signed in.
     expect(voiceConversationModelSelection(DEFAULT_SERVER_SETTINGS, [claude("available")])).toEqual(
-      { instanceId: "claudeAgent", model: "claude-haiku-5-5" },
+      haiku,
     );
-    expect(voiceConversationModelSelection(DEFAULT_SERVER_SETTINGS, [claude("unavailable")])).toBe(
-      DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
-    );
+    // Cleanup pinned to a slower Claude model: the call still uses Haiku on that instance.
     const pinned = {
       instanceId: ProviderInstanceId.make("claudeAgent"),
       model: "claude-sonnet-5-5",
@@ -59,42 +58,74 @@ describe("voiceConversationModelSelection", () => {
         { ...DEFAULT_SERVER_SETTINGS, speechPostProcessingModelSelection: pinned },
         [claude("available")],
       ),
-    ).toBe(pinned);
+    ).toEqual(haiku);
+    // Without Claude, the call uses cleanup's model as before.
+    expect(voiceConversationModelSelection(DEFAULT_SERVER_SETTINGS, [claude("unavailable")])).toBe(
+      DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
+    );
   });
 });
 
 describe("parseVoiceReply", () => {
-  it("acts only on an exact leading tag and never speaks a tag", () => {
-    expect(parseVoiceReply("Tokyo is the capital.")).toEqual({
-      speech: "Tokyo is the capital.",
+  const handoff = { speech: "", action: "handoff", hold: false };
+
+  it("speaks plain answers and never speaks a tag", () => {
+    expect(parseVoiceReply("The lamps switch on at dusk.")).toEqual({
+      speech: "The lamps switch on at dusk.",
       action: "none",
       hold: false,
     });
-    expect(parseVoiceReply("[handoff] I'll look into the build.")).toEqual({
-      speech: "",
-      action: "handoff",
+    expect(parseVoiceReply(" [STATUS] Checking the lamp job.")).toEqual({
+      speech: "Checking the lamp job.",
+      action: "status",
       hold: false,
     });
-    expect(parseVoiceReply(" [STATUS] Checking the forecast job.")).toEqual({
-      speech: "Checking the forecast job.",
+    expect(parseVoiceReply("It rained. [status] Then it cleared.")).toEqual({
+      speech: "It rained. Then it cleared.",
       action: "status",
       hold: false,
     });
     expect(parseVoiceReply("[hold]")).toEqual({ speech: "", action: "none", hold: true });
-    expect(parseVoiceReply("[silent]").speech).toBe("");
-    // Misspelled, unclosed or stray tags are dropped, and none of them hands off.
-    expect(parseVoiceReply("[hand-off] The docs build passed.")).toEqual({
-      speech: "The docs build passed.",
+    expect(parseVoiceReply("[silent]")).toEqual({ speech: "", action: "none", hold: false });
+    // An unknown word in brackets is dropped from speech and acts on nothing.
+    expect(parseVoiceReply("[aside] The porch lamp is on.")).toEqual({
+      speech: "The porch lamp is on.",
       action: "none",
       hold: false,
     });
-    expect(parseVoiceReply("[handoff The docs build passed.").action).toBe("none");
-    expect(parseVoiceReply("[handof The docs build passed.").speech).toBe("The docs build passed.");
-    expect(parseVoiceReply("It rained. [status] Then it cleared.")).toEqual({
-      speech: "It rained. Then it cleared.",
-      action: "none",
-      hold: false,
-    });
+  });
+
+  it("hands the words off for a handoff tag anywhere, in any case or spacing", () => {
+    for (const reply of [
+      "[handoff]",
+      "[handoff] I'll look into the lamps.",
+      "Sure. [handoff]",
+      "Sure.[handoff]",
+      "Sure. [handoff] I'll pass that on.",
+      "Okay. [ HandOff ]",
+      "Okay. [hand-off]",
+      "Okay. [hand off]",
+      "Okay. [HAND_OFF]",
+      "[status] [handoff]",
+      "[handoff] [hold]",
+      "Sure.\n[handoff]",
+    ]) {
+      expect(parseVoiceReply(reply), reply).toEqual(handoff);
+    }
+  });
+
+  it("hands the words off when the reply is cut off inside a tag or says nothing", () => {
+    for (const reply of [
+      "Sure. [handoff",
+      "Sure. [hand",
+      "Sure. [",
+      "[handoff The lamps need new bulbs.",
+      "",
+      "   ",
+      "[aside]",
+    ]) {
+      expect(parseVoiceReply(reply), JSON.stringify(reply)).toEqual(handoff);
+    }
   });
 });
 
