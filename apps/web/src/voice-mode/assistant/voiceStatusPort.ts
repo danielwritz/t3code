@@ -26,6 +26,23 @@ export function sameOrigin(a: CallOrigin, b: CallOrigin) {
   );
 }
 
+/**
+ * The server answers only when the request names the thread's own group. A thread can change group
+ * during a call, so the group is read for each lookup; the answer comes back under the call's origin.
+ */
+export function withCurrentGroup(
+  lookup: Lookup,
+  groupOf: (threadId: string) => string | null,
+): Lookup {
+  return async (request, signal) => {
+    const origin = { ...request.origin, groupId: groupOf(request.origin.anchorThreadId) };
+    const result = await lookup({ ...request, origin }, signal);
+    return result !== null && sameOrigin(origin, result.origin)
+      ? { ...result, origin: request.origin }
+      : null;
+  };
+}
+
 /** One port per open call. Close on transfer, never on a change of mic owner. */
 export function createVoiceStatusPort(
   binding: CallOrigin,

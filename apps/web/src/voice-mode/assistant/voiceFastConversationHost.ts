@@ -4,17 +4,20 @@ import {
   converseEnvironmentVoice,
   setEnvironmentVoiceSession,
 } from "@t3tools/client-runtime/voice-input";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { randomUUID } from "../../lib/utils";
 import { bindVoiceThreadStatus } from "../../rpc/voiceThreadStatus";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
+import { readEnvironmentThreadGroupsEnabled, readThreadShell } from "../../state/entities";
 import { readPreparedConnection } from "../../state/session";
 import { traceCall } from "../recording/evaluation";
 import { useVoiceModeStore } from "../voiceModeStore";
 import type { VoiceNarrationQueue } from "../voiceNarrationQueue";
 import { createFastConversation } from "./voiceFastConversation";
 import { createNarrationSpeaker } from "./voiceNarrationSpeaker";
+import { withCurrentGroup } from "./voiceStatusPort";
 
 export function createAppFastConversation(
   queue: Pick<VoiceNarrationQueue, "enqueue" | "stopThread" | "onStop">,
@@ -33,7 +36,15 @@ export function createAppFastConversation(
       if (!prepared) return;
       await runEnvironmentSpeech(setEnvironmentVoiceSession(prepared, payload));
     },
-    bindStatus: (environmentId) => bindVoiceThreadStatus(environmentId as EnvironmentId),
+    bindStatus: (id) => {
+      const environmentId = id as EnvironmentId;
+      return withCurrentGroup(bindVoiceThreadStatus(environmentId), (threadId) =>
+        readEnvironmentThreadGroupsEnabled(environmentId)
+          ? (readThreadShell(scopeThreadRef(environmentId, threadId as ThreadId))?.group?.id ??
+            null)
+          : null,
+      );
+    },
     speaker: createNarrationSpeaker({
       queue,
       resolveCall: (callId) => {
