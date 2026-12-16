@@ -13,6 +13,8 @@ import type { ResolvedTtsBackend } from "./voiceNarrationQueue";
 const ERIC = "cjVigY5qzO86Huf0OWal";
 const SARAH = "EXAVITQu4vr4xnSDxMaL";
 const ALICE = "Xb7hH8MSUJpSbSDYk0k2";
+// An invented cloned voice on the account: never an automatic pick.
+const GARDEN_CLONE = "gardenCloneVoice000001";
 
 const backend = (provider: ResolvedTtsBackend["provider"], voice: string, model = "") =>
   ({ provider, prepared: null, model, voice, speed: 1, language: "auto", label: "x" }) as const;
@@ -58,7 +60,8 @@ describe("the fast helper's own voice", () => {
     const withList = (voices: ReadonlyArray<string>) =>
       fastHelperBackend(thread, "", sources({ catalogs: { elevenlabs: catalog(voices) } })).voice;
     expect(withList([ERIC, ALICE, SARAH])).toBe(SARAH);
-    expect(withList([ERIC, "garden-voice"])).toBe("garden-voice");
+    expect(withList([ERIC, GARDEN_CLONE])).toBe(ERIC);
+    expect(withList([GARDEN_CLONE, ERIC, SARAH])).toBe(SARAH);
     expect(withList([ERIC])).toBe(ERIC);
     expect(fastHelperBackend(thread, "", sources()).voice).toBe(ERIC);
   });
@@ -98,6 +101,9 @@ describe("the fast helper's own voice", () => {
     expect(fastHelperBackend(thread, ALICE, list).voice).toBe(ALICE);
     expect(fastHelperBackend(thread, ERIC, list).voice).toBe(SARAH);
     expect(fastHelperBackend(thread, "af_bella", list).voice).toBe(SARAH);
+    // A cloned voice the user picks by hand still works.
+    const withClone = sources({ catalogs: { elevenlabs: catalog([ERIC, GARDEN_CLONE, SARAH]) } });
+    expect(fastHelperBackend(thread, GARDEN_CLONE, withClone).voice).toBe(GARDEN_CLONE);
   });
 
   it("picks another system voice in the same language, or keeps the only one", () => {
@@ -124,15 +130,26 @@ describe("the fast helper's own voice", () => {
 
 describe("each call's own voice", () => {
   const thread = backend("elevenlabs", ERIC, "eleven_v4_turbo");
-  const list = sources({ catalogs: { elevenlabs: catalog([ERIC, SARAH, ALICE, "fern"]) } });
+  const list = sources({
+    catalogs: { elevenlabs: catalog([ERIC, GARDEN_CLONE, SARAH, ALICE]) },
+  });
 
   it("takes the next voice in the list for each new call, past voices other calls use", () => {
     const voiceFor = (seq: number, avoid: ReadonlyArray<string> = []) =>
       callVoiceBackend(thread, { seq, avoid }, list).voice?.id;
-    expect([0, 1, 2, 3, 4].map((seq) => voiceFor(seq))).toEqual([ERIC, SARAH, ALICE, "fern", ERIC]);
+    // Only ready-made voices: the cloned one is never in line.
+    expect([0, 1, 2, 3, 4].map((seq) => voiceFor(seq))).toEqual([ERIC, SARAH, ALICE, ERIC, SARAH]);
     expect(voiceFor(1, [SARAH])).toBe(ALICE);
     // With every voice in use, calls share rather than go silent.
-    expect(voiceFor(1, [ERIC, SARAH, ALICE, "fern"])).toBe(SARAH);
+    expect(voiceFor(1, [ERIC, SARAH, ALICE])).toBe(SARAH);
+  });
+
+  it("keeps the default voice when fewer than two ready-made voices are left", () => {
+    const one = sources({ catalogs: { elevenlabs: catalog([ERIC, GARDEN_CLONE]) } });
+    expect(callVoiceBackend(thread, { seq: 1, avoid: [] }, one)).toEqual({
+      backend: thread,
+      voice: null,
+    });
   });
 
   it("keeps its voice for the whole call, and picks again only on another engine", () => {
