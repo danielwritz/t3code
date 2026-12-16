@@ -73,9 +73,11 @@ function soundWords(text: string): ReadonlyArray<string> {
     .map((word) => SOUNDS_ALIKE[word] ?? word);
 }
 
+const SELF_CORRECTION = /\b(?:sorry i meant?|sorry|i meant?|no wait|rather)\b/;
+
 /** A self-correction ("forecast one, sorry, forecast two") replaces what came before it. */
 function lastCorrection(text: string): string {
-  const parts = text.split(/\b(?:sorry i meant?|sorry|i meant?|no wait|rather)\b/);
+  const parts = text.split(SELF_CORRECTION);
   return parts[parts.length - 1]?.trim() || text;
 }
 
@@ -111,7 +113,8 @@ const SPEECH_ONLY =
 const CANCEL_ORDER =
   /^(?:(?:ok|okay|yes|yeah|alright|and|so|then|also|now|please|hey|no|um|uh|actually|just|wait|hold on|hang on|you can|(?:can|could|would|will) you|i (?:want|need)(?: you)? to|let's|go ahead and) )*(stop|halt|cancel|kill|abort|end)\b(.*)$/;
 const TAKEN_BACK =
-  /\b(?:never mind|nevermind|forget it|forget that|scratch that)\b|\b(?:no|nope|nah|wait|hold on|hang on)$/;
+  /\b(?:never mind|nevermind|forget it|forget that|scratch that|kidding|joking|let me (?:think|check|see)|(?<!\bno )(?:wait|hold on|hang on))\b|\b(?:no|nope|nah|no wait)$/;
+const ASKED_POLITELY = /\b(?:can|could|would|will) you\b/;
 const BEFORE_NAME =
   /^(?:(?:stop|cancel|the|that|this|my|our|work|working|running|building|doing|on) )+/;
 // All that may follow a job in an order. Any other word means the sentence is about something else.
@@ -122,17 +125,20 @@ const JOB_TARGET =
   /^(?:(?:(?:that|this|the|my|our|last|current|whole|running) )*(?:job|task|worker|run|build|goal|work)|(?:that|this) one)\b ?(.*)$/;
 const DEICTIC_TARGET = /^(?:that|this|the last)\b/;
 
-/** The last cancel order heard, or null. A later correction stays part of what it points at. */
+/** The last cancel order heard, or null. A later correction stays part of the target. */
 function cancelOrder(utterance: string): { readonly verb: string; readonly target: string } | null {
-  const sentences = utterance.split(/(?<=[.?!|])\s+/).map(normalize);
+  const raw = utterance.split(/(?<=[.?!|])\s+/);
+  const sentences = raw.map(normalize);
   const at = sentences.findLastIndex((sentence) => CANCEL_ORDER.test(sentence));
   const match = sentences[at]?.match(CANCEL_ORDER);
   if (!match) return null;
+  // "Stop the docs job? Let me think." repeats the question, it does not order anything.
+  if (/\?\W*$/.test(raw[at] ?? "") && !ASKED_POLITELY.test(sentences[at] ?? "")) return null;
   const own = (match[2] ?? "").trim();
   const later = sentences.slice(at + 1).join(" ");
   if (TAKEN_BACK.test(`${own} ${later}`.trim())) return null;
   const target = CORRECTION.test(later) ? `${own} ${later}`.trim() : own;
-  return { verb: match[1] ?? "", target: lastCorrection(target) };
+  return { verb: match[1] ?? "", target };
 }
 
 /**
@@ -161,6 +167,23 @@ function jobsOrdered(
   if (parts.length === 1) return [];
   const named = parts.map((part) => jobsOrdered(part, jobs));
   return named.some((part) => part.length === 0) ? [] : [...new Set(named.flat())];
+}
+
+/** "That job" or "the last task", with nothing but a closing word after it. */
+function isGenericJob(target: string): boolean {
+  const after = target.match(JOB_TARGET)?.[1];
+  return after !== undefined && AFTER_JOB.test(after);
+}
+
+/**
+ * The target after a self-correction. It counts only when a job was ordered first: "stop docs,
+ * sorry, forecast" corrects the job, but "stop, I meant the forecast" corrects the talk.
+ */
+function correctedTarget(target: string, jobs: ReadonlyArray<VoiceJobView>): string {
+  const [before = "", ...corrections] = target.split(SELF_CORRECTION);
+  if (corrections.length === 0) return target;
+  const first = before.trim().replace(/(?: (?:no|oh|um|uh|or|actually)){1,3}$/, "");
+  return jobsOrdered(first, jobs).length > 0 || isGenericJob(first) ? lastCorrection(target) : "";
 }
 
 /**
@@ -195,18 +218,18 @@ export function classifyStopUtterance(
   if (state.speaking && BARGE_IN.test(text) && order === null) return { kind: "stop-speech" };
   if (order === null || NEGATED.test(text)) return { kind: "none" };
   if (classifyUtteranceMood(utterance) !== "command") return { kind: "none" };
-  const named = jobsOrdered(order.target, active);
+  const target = correctedTarget(order.target, state.jobs);
+  const named = jobsOrdered(target, active);
   if (named.length === 1 && named[0]) return { kind: "cancel-job", requestId: named[0].requestId };
   if (named.length > 1) {
     return { kind: "clarify-cancel", candidates: named.map((job) => job.requestId) };
   }
-  const afterJob = order.target.match(JOB_TARGET)?.[1];
-  if (afterJob === undefined || !AFTER_JOB.test(afterJob)) {
+  if (!isGenericJob(target)) {
     const silences = state.speaking && /^(?:stop|halt)$/.test(order.verb);
     return { kind: silences ? "stop-speech" : "none" };
   }
   const subject = active.find((job) => job.requestId === state.subjectRequestId);
-  if (subject && DEICTIC_TARGET.test(order.target))
+  if (subject && DEICTIC_TARGET.test(target))
     return { kind: "cancel-job", requestId: subject.requestId };
   if (active.length === 1 && active[0]) {
     return { kind: "cancel-job", requestId: active[0].requestId };
