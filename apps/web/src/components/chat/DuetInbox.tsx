@@ -1,31 +1,89 @@
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { useAtomValue } from "@effect/atom-react";
+import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { T, part, plural, useGT } from "gt-react";
 import { ChevronRightIcon, CircleCheckIcon } from "lucide-react";
 import { useState } from "react";
 import { useMarkThreadVisited } from "~/hooks/useThreadActions";
 import { cn } from "~/lib/utils";
+import { environmentPresentations } from "~/state/presentation";
+import { environmentThreadDetails } from "~/state/threads";
 import { EverythingNeeds, useEverythingNeeds } from "../everything-requests/EverythingRequests";
 import { Button } from "../ui/button";
 import { DuetRowActions } from "./DuetRowActions";
 import { DuetTaskRow, TaskStatus } from "./DuetTaskList";
-import type { deriveEverythingTasks, DuetJob, DuetTask } from "./duetTasksPanel.logic";
+import {
+  userSentence,
+  worthKnowingLine,
+  type deriveEverythingTasks,
+  type DuetJob,
+  type DuetTask,
+} from "./duetTasksPanel.logic";
 
 const heading = "flex h-7 items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground";
 const chevron = "size-3.5 transition-transform duration-150 motion-reduce:transition-none";
+
+/**
+ * A job's sentence from the final reply of the run that ended. Reading it subscribes to the job's
+ * thread, over this window's own connection to the job's environment.
+ */
+const reportAtom = Atom.family((key: string) => {
+  const [thread = "", runId] = key.split("\u0000");
+  const ref = parseScopedThreadKey(thread);
+  return Atom.make((get) => {
+    if (!ref) return { sentence: null, unreachable: false };
+    const reply = get(environmentThreadDetails.quietVisibleTurnItemsAtom(ref)).findLast(
+      ({ item }) =>
+        item.type === "assistant_message" && item.runId === runId && item.delivery !== "async",
+    );
+    const text =
+      reply && get(environmentThreadDetails.assistantMessageTextAtom(ref, reply.item.id));
+    // While the window first connects, or once the reply is here, the machine is not out of reach.
+    const phase = get(environmentPresentations.connectionPhaseAtom(ref.environmentId));
+    const unreachable = !reply && phase !== "connected" && phase !== "connecting";
+    return { sentence: userSentence(text), unreachable };
+  });
+});
+const reportsAtom = Atom.family((keys: string) =>
+  Atom.make((get) => (keys ? keys.split("\n").map((key) => get(reportAtom(key))) : [])),
+);
+
+function useWorthKnowing(updates: readonly DuetTask[]) {
+  const reports = useAtomValue(
+    reportsAtom(updates.map((task) => `${task.key}\u0000${task.runId ?? ""}`).join("\n")),
+  );
+  return updates.flatMap((task, index) => {
+    const report = reports[index];
+    const line = worthKnowingLine(task, report?.sentence ?? null, report?.unreachable ?? false);
+    return line ? [{ task, line }] : [];
+  });
+}
+type Known = ReturnType<typeof useWorthKnowing>[number];
 
 /**
  * What the Everything thread's tasks ask of the user, in three sections: what waits for them,
  * what is worth knowing, and the work under way, which stays folded. Only the first is counted.
  */
 export function DuetInbox({
+  tasks,
+  ...props
+}: Omit<Parameters<typeof InboxView>[0], "known" | "tasks"> & {
+  tasks: Pick<ReturnType<typeof deriveEverythingTasks>, "updates" | "working">;
+}) {
+  return <InboxView {...props} tasks={tasks} known={useWorthKnowing(tasks.updates)} />;
+}
+
+function InboxView({
   everything,
   tasks,
+  known,
   open,
   selected,
 }: {
   everything: ScopedThreadRef | null;
-  tasks: Pick<ReturnType<typeof deriveEverythingTasks>, "updates" | "working">;
+  tasks: Pick<ReturnType<typeof deriveEverythingTasks>, "working">;
+  known: Known[];
   open: (task: DuetTask) => void;
   selected?: string | undefined;
 }) {
@@ -41,7 +99,7 @@ export function DuetInbox({
     return self || helpers.length > 0 ? [{ ...job, self, helpers }] : [];
   });
 
-  if (needs.count === 0 && tasks.updates.length === 0 && working.length === 0) {
+  if (needs.count === 0 && known.length === 0 && working.length === 0) {
     return (
       <div className="flex flex-col items-center px-6 py-12 text-center">
         <CircleCheckIcon aria-hidden className="size-6 text-muted-foreground/60" />
@@ -75,20 +133,20 @@ export function DuetInbox({
           <T>Nothing needs you right now.</T>
         </p>
       )}
-      {tasks.updates.length > 0 && (
+      {known.length > 0 && (
         <>
           <h2 className={cn(heading, "mt-4")}>
-            <T>Findings and updates</T>
+            <T>Worth knowing</T>
             <span aria-hidden>·</span>
-            <span className="tabular-nums">{tasks.updates.length}</span>
+            <span className="tabular-nums">{known.length}</span>
           </h2>
           <ul className="flex flex-col gap-1">
-            {tasks.updates.map((task) => (
-              <UpdateRow
-                key={task.key}
-                task={task}
-                open={() => open(task)}
-                selected={selected === task.key}
+            {known.map((row) => (
+              <KnownRow
+                key={row.task.key}
+                {...row}
+                open={() => open(row.task)}
+                selected={selected === row.task.key}
               />
             ))}
           </ul>
@@ -123,45 +181,51 @@ export function DuetInbox({
   );
 }
 
-/** Work the user started leaves by Settle; a finished helper marked unread, by reading it. */
-function UpdateRow({
+/** One sentence worth knowing, the job's name under it. */
+function KnownRow({
   task,
+  line,
   open,
   selected,
-}: {
-  task: DuetTask;
+}: Known & {
   open: () => void;
   selected: boolean;
 }) {
   const gt = useGT();
   const markVisited = useMarkThreadVisited();
   const ref = task.context!.ref;
-  if (task.update !== "unread") {
-    return <DuetTaskRow task={task} actionRef={ref} open={open} selected={selected} />;
-  }
   const read = () => markVisited(ref, new Date().toISOString());
   return (
     <DuetTaskRow
       task={task}
       actionRef={ref}
       selected={selected}
-      label={gt`Done`}
+      label={task.title}
+      heading={
+        line.kind === "sentence"
+          ? line.text
+          : line.kind === "failed"
+            ? gt`Stopped with an error`
+            : gt`Finished`
+      }
       open={() => {
-        read();
+        if (task.clearsOnRead) read();
         open();
       }}
       action={
-        <DuetRowActions>
-          <Button variant="ghost" size="xs" onClick={read}>
-            <T>Mark as read</T>
-          </Button>
-        </DuetRowActions>
+        task.clearsOnRead ? (
+          <DuetRowActions>
+            <Button variant="ghost" size="xs" onClick={read}>
+              <T>Got it</T>
+            </Button>
+          </DuetRowActions>
+        ) : undefined
       }
     />
   );
 }
 
-/** One job: a task the user started, or an owner with its helpers folded inside. */
+/** One job of Everything, a task the user started, or another owner: helpers folded inside. */
 function JobRows({
   job,
   open,
@@ -187,7 +251,7 @@ function JobRows({
   );
   if (self && helpers.length === 0) return row(self, 0);
   const count = helpers.length;
-  const shown = new Set(helpers.map((task) => task.key));
+  const shown = new Set([...helpers, ...(self ? [self] : [])].map((task) => task.key));
   // A helper sits under the helper that started it only while that one is listed too.
   const depth = (task: DuetTask) =>
     1 + (task.context?.trail.filter((ancestor) => shown.has(ancestor)).length ?? 0);

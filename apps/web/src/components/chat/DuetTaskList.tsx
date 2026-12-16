@@ -157,6 +157,7 @@ export function DuetTaskRow({
   selected,
   indent = 0,
   label,
+  heading,
   action,
   children,
 }: {
@@ -167,6 +168,8 @@ export function DuetTaskRow({
   indent?: number;
   /** Replaces the status word, and shows a resolved task as news rather than as history. */
   label?: string | undefined;
+  /** Replaces the title as the main text, wrapped to three lines. */
+  heading?: string | undefined;
   action?: ReactNode;
   children?: ReactNode;
 }) {
@@ -200,9 +203,13 @@ export function DuetTaskRow({
             )}
             <span className="min-w-0 flex-1">
               <span
-                className={cn("block truncate text-sm", !done && "font-medium text-foreground")}
+                className={cn(
+                  "block text-sm",
+                  heading === undefined ? "truncate" : "line-clamp-3 break-words",
+                  !done && "font-medium text-foreground",
+                )}
               >
-                {task.title}
+                {heading ?? task.title}
               </span>
               {shown && (
                 <TaskStatus

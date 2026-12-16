@@ -4,6 +4,7 @@ import {
   MessageId,
   NodeId,
   ProviderDriverKind,
+  RunId,
   RuntimeRequestId,
   ThreadId,
   type OrchestrationV2Subagent,
@@ -33,6 +34,8 @@ import {
   familyOwners,
   familyLimit,
   extractDuetPreviewCard,
+  userSentence,
+  worthKnowingLine,
 } from "./duetTasksPanel.logic";
 
 function setDuet(duetWorkspaceEnabled: boolean) {
@@ -276,6 +279,26 @@ describe("Duet tasks", () => {
     );
     expect(card).toEqual({ heading: "Brief", lines: ["Orders", "Next", "a".repeat(41) + "…"] });
     expect(extractDuetPreviewCard("Report", "---\n\n```")).toBeNull();
+  });
+
+  it("reads only a first line the lead wrote for the user", () => {
+    expect(userSentence("**For the user:** The lamps are fixed.\nDetails")).toBe(
+      "The lamps are fixed.",
+    );
+    expect(userSentence("\n# for the USER : Garden beds are ready")).toBe("Garden beds are ready");
+    expect(userSentence("Done.\nFor the user: The weather page works.")).toBeNull();
+    expect(userSentence("For the user:  ")).toBeNull();
+    expect(userSentence(`For the user: ${"a".repeat(300)}`)).toBe("a".repeat(239) + "…");
+  });
+
+  it("says Finished for a job it cannot read, and nothing for a job that wrote no line", () => {
+    const line = (update: "done" | "failed" | "report", sentence: string | null, away = false) =>
+      worthKnowingLine({ update }, sentence, away)?.kind ?? null;
+    expect(line("report", null)).toBeNull();
+    expect(line("report", null, true)).toBe("finished");
+    expect(line("report", "Lamps")).toBe("sentence");
+    expect(line("failed", "Lamps")).toBe("failed");
+    expect(line("done", null)).toBe("finished");
   });
 });
 
@@ -694,7 +717,7 @@ describe("Everything queue", () => {
     };
   };
 
-  it("folds helpers under their owner, and tells the user only what they started or was marked", () => {
+  it("folds helpers under their owner, and tells the user only what they started", () => {
     const builder = helperOf("Builder", { status: "running" });
     const marked = {
       ...helperOf("Marked"),
@@ -726,7 +749,6 @@ describe("Everything queue", () => {
     expect([...important, ...resolved]).toHaveLength(7);
     expect(updates.map((task) => [task.title, task.update]).sort()).toEqual([
       ["Broken", "failed"],
-      ["Marked", "unread"],
       ["Mine", "done"],
     ]);
     expect(working.map((job) => [job.title, job.self])).toEqual([["Operations", null]]);
@@ -755,6 +777,45 @@ describe("Everything queue", () => {
         self: { threadId: mine.id, state: "working" },
         helpers: [{ title: "Worker" }],
       },
+    ]);
+  });
+
+  it("tells the user only about Everything's own jobs, unseen, and folds each job to one row", () => {
+    const everything = owner;
+    const ended = (status: string, lastVisitedAt?: string) => ({
+      latestRun: { status, completedAt: "2026-12-15T10:00:01.000Z" } as never,
+      ...(lastVisitedAt ? { lastVisitedAt } : {}),
+    });
+    const run = RunId.make("lamps-run");
+    const builder = helperOf("Builder", { status: "running" });
+    const library = makeThreadFixture({ id: ThreadId.make("library"), title: "Library" });
+    const { updates, working } = deriveEverythingTasks(
+      [
+        root,
+        { ...helperOf("Lamps", { latestRunId: run }), ...ended("completed") },
+        { ...helperOf("Garden"), ...ended("completed", "2026-12-15T10:00:02.000Z") },
+        { ...helperOf("Weather", { status: "failed" }), ...ended("failed") },
+        builder,
+        helperOf("Checker", { status: "running" }, builder.id),
+        { ...helperOf("Reviewer", {}, builder.id), ...ended("completed") },
+        library,
+        { ...helperOf("Shelves", {}, library.id), ...ended("completed") },
+        added("Mine"),
+        added("Broken", { status: "failed" }),
+      ],
+      everything,
+      "",
+    );
+    const told = updates.map((task) => [task.title, task.update, !!task.clearsOnRead]);
+    expect(told.sort()).toEqual([
+      ["Broken", "failed", false],
+      ["Lamps", "report", true],
+      ["Mine", "done", false],
+      ["Weather", "failed", true],
+    ]);
+    expect(updates.find((task) => task.title === "Lamps")?.runId).toBe(run);
+    expect(working).toMatchObject([
+      { title: "Builder", self: { title: "Builder" }, helpers: [{ title: "Checker" }] },
     ]);
   });
 
