@@ -12,6 +12,7 @@ import {
 import type {
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShell,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -35,8 +36,15 @@ export interface DuetTask {
   stop: ThreadSubagentOverviewRow["stopTarget"];
   /** Its run failed and it asks the user nothing. */
   failed: boolean;
-  /** Why the user is told about it: work they started ended, or a finished helper is unread. */
-  update?: "done" | "failed" | "unread";
+  /**
+   * Why it is worth knowing: work the user started ended, or a direct job of Everything failed or
+   * finished while unseen. A `report` shows only with its `For the user:` sentence.
+   */
+  update?: "done" | "failed" | "report";
+  /** The run whose final reply carries the sentence. */
+  runId?: RunId | null;
+  /** A job of Everything: Got it or opening it clears it. The user's own work leaves by Settle. */
+  clearsOnRead?: boolean;
   readPreview?: boolean;
   context?: {
     ref: ScopedThreadRef;
@@ -46,6 +54,8 @@ export interface DuetTask {
     at: string;
     /** Helper threads between the owner and this one, nearest the owner first. */
     trail: string[];
+    /** The job it folds into under Working: itself, Everything's direct job, or its owner. */
+    job: string;
   };
   preview: ReturnType<typeof extractDuetPreviewCard>;
 }
@@ -62,9 +72,9 @@ function clip(text: string, length: number) {
   return text.length > length ? text.slice(0, length - 1).trimEnd() + "…" : text;
 }
 
-export function extractDuetPreviewCard(title: string, rawText: string | null | undefined) {
-  if (!rawText?.trim()) return null;
-  const lines = rawText
+/** A reply's lines as plain text: no fences, tables, markdown marks, or empty lines. */
+function plainLines(rawText: string) {
+  return rawText
     .replace(/^Requested model [^;\n]+;\s*the provider reported running [^\n]+\n?/i, "")
     .split(/\r?\n/)
     .filter((line) => !/^\s*(?:```|~~~|[-| :]+$)/.test(line.trimStart()))
@@ -78,6 +88,35 @@ export function extractDuetPreviewCard(title: string, rawText: string | null | u
         .trim(),
     )
     .filter((line) => /[\p{L}\p{N}]/u.test(line));
+}
+
+/**
+ * The one sentence a job's lead wrote for the user on purpose: the reply's first line, when it
+ * starts with `For the user:`. Anything else is not for the user, so it gives null.
+ */
+export function userSentence(rawText: string | null | undefined) {
+  const first = rawText ? plainLines(rawText)[0] : undefined;
+  const sentence = first?.match(/^for the user\s*:\s*(.+)$/i)?.[1]?.trim();
+  return sentence ? clip(sentence, 240) : null;
+}
+
+/** What a Worth knowing row says, or null when the job left nothing worth knowing. */
+export function worthKnowingLine(
+  task: Pick<DuetTask, "update">,
+  sentence: string | null,
+  unreachable: boolean,
+): { kind: "sentence"; text: string } | { kind: "failed" | "finished" } | null {
+  if (task.update === "failed") return { kind: "failed" };
+  if (sentence) return { kind: "sentence", text: sentence };
+  // A job on a machine this window cannot reach now: say it ended rather than hide it.
+  return task.update === "done" || (task.update === "report" && unreachable)
+    ? { kind: "finished" }
+    : null;
+}
+
+export function extractDuetPreviewCard(title: string, rawText: string | null | undefined) {
+  if (!rawText?.trim()) return null;
+  const lines = plainLines(rawText);
   const first = lines[0];
   if (!first) return null;
   const heading = lines.length > 1 && first.length <= 60 ? (lines.shift() ?? title) : title;
@@ -384,53 +423,59 @@ export function deriveEverythingTasks(
     )
       continue;
     const entry = taskFromShell(source, undefined, key, id, resolve);
-    const at =
-      entry.task.state === "working" ? source.activityRunStartedAt : source.latestRunCompletedAt;
-    entry.task.context = {
+    const { task, helper } = entry;
+    const at = task.state === "working" ? source.activityRunStartedAt : source.latestRunCompletedAt;
+    const ofEverything =
+      everything !== null && scopedThreadKey(everything) === scopedThreadKey(owner);
+    task.context = {
       ref,
       owner,
       remote: !!delegatedFrom,
-      ownerTitle:
-        everything && scopedThreadKey(everything) === scopedThreadKey(owner)
-          ? resolve(msg("Everything"))
-          : (root?.title ?? null),
+      ownerTitle: ofEverything ? resolve(msg("Everything")) : (root?.title ?? null),
       at: at ? DateTime.formatIso(at) : child.updatedAt,
       trail,
+      job: !helper ? key : ofEverything ? (trail[0] ?? key) : scopedThreadKey(owner),
     };
-    if (entry.task.state === "ready") entry.task.update = "done";
-    else if (entry.task.failed && !entry.helper) entry.task.update = "failed";
-    // A helper nobody opened has no visit to compare: unread means opened before, or marked unread.
-    else if (entry.finishedHelper && hasUnseenCompletion(child)) entry.task.update = "unread";
+    if (!helper) {
+      if (task.state === "ready") task.update = "done";
+      else if (task.failed) task.update = "failed";
+    } else if (ofEverything && trail.length === 0 && unseen(child)) {
+      // Helpers of helpers report to the job that started them, never to the user.
+      if (task.failed) task.update = "failed";
+      else if (entry.finishedHelper) task.update = "report";
+      if (task.update) task.clearsOnRead = true;
+    }
+    if (task.update) task.runId = source.latestRunId;
     tasks.push(entry);
   }
   const lists = groupTasks(tasks, query);
   return { ...lists, ...groupInbox(tasks, resolve) };
 }
 
+const EPOCH = new Date(0).toISOString();
+/** Ended after the user last opened it; a thread never opened counts as unseen. */
+function unseen(thread: EnvironmentThreadShell) {
+  return hasUnseenCompletion({ ...thread, lastVisitedAt: thread.lastVisitedAt || EPOCH });
+}
+
 const trailOf = (task: DuetTask) => [...(task.context?.trail ?? []), task.key].join("\u0000");
 
-/** What the user is told, and the work under way folded to one job per owner. */
+/** What the user is told, and the work under way folded to one row per job. */
 function groupInbox(tasks: ReturnType<typeof taskFromShell>[], resolve: typeof m) {
   const updates: DuetTask[] = [];
   const jobs = new Map<string, DuetJob>();
-  const jobFor = (key: string, title: string) => {
-    const job: DuetJob = jobs.get(key) ?? { key, title, self: null, helpers: [] };
-    jobs.set(key, job);
-    return job;
-  };
-  for (const { task, helper } of tasks) {
+  const titles = new Map(tasks.map(({ task }) => [task.key, task.title]));
+  for (const { task } of tasks) {
     const context = task.context;
     if (!context) continue;
     if (task.update) updates.push(task);
     if (task.state !== "working" && (task.state !== "needs_input" || task.failed)) continue;
-    if (helper) {
-      const title = context.ownerTitle ?? resolve(msg("Task"));
-      jobFor(scopedThreadKey(context.owner), title).helpers.push(task);
-    } else {
-      const job = jobFor(scopedThreadKey(context.ref), task.title);
-      job.self = task;
-      job.title = task.title;
-    }
+    const key = context.job;
+    const title = titles.get(key) ?? context.ownerTitle ?? resolve(msg("Task"));
+    const job: DuetJob = jobs.get(key) ?? { key, title, self: null, helpers: [] };
+    jobs.set(key, job);
+    if (key === task.key) job.self = task;
+    else job.helpers.push(task);
   }
   const working = [...jobs.values()];
   // A helper sorts right after the helper that started it; code units keep the separator lowest.
