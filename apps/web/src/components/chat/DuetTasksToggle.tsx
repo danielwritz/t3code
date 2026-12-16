@@ -5,6 +5,8 @@ import { use } from "react";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Toggle } from "../ui/toggle";
+import { EverythingNeedsCount } from "../everything-requests/EverythingRequests";
+import { matchesEverything, useEverythingThread } from "./duetEverything";
 import { DuetTasksContext } from "./DuetTasksContext";
 import { useDuetTasks } from "./useDuetTasks";
 
@@ -33,11 +35,18 @@ export function DuetTasksToggle({ pressed, toggle }: DuetTasksToggleProps) {
             <span className="max-sm:hidden">
               <T>Tasks</T>
             </span>
+            <NeedsCount />
           </span>
         </Toggle>
       }
     />
   );
+}
+
+function NeedsCount() {
+  const ref = use(DuetTasksContext)?.threadRef ?? null;
+  const [saved] = useEverythingThread();
+  return ref && matchesEverything(saved, ref) ? <EverythingNeedsCount everything={ref} /> : null;
 }
 
 export function useDuetTasksMenu() {

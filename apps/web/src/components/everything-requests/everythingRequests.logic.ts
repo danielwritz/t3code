@@ -33,8 +33,6 @@ export interface RequestThread {
   readonly ref: ScopedThreadRef;
   readonly title: string;
   readonly owner: RequestOwner | null;
-  /** A direct child of Everything: its approvals already show in ChildThreadApprovals. */
-  readonly child: boolean;
 }
 
 export type RequestCard =
@@ -113,17 +111,15 @@ function helpsEverything(shell: Shell, top: ScopedThreadRef, everything: ScopedT
 const COORDINATOR_ANSWER_MS = 2 * 60_000;
 
 /**
- * Threads other than Everything that wait on a request with a card. A subagent's question that
- * its coordinator may answer is left to it for two minutes (by the clock of the environment that
- * asked), never under Everything, which never answers for the user; an unknown parent never hides.
+ * Threads other than Everything that wait on a request with a card. A helper's question its lead
+ * could answer waits two minutes by the asking machine's clock, whatever the lead does, so a card
+ * never leaves before its answer. Never under Everything; an unknown parent never hides.
  */
 export function everythingRequestThreads(
   shells: ReadonlyArray<Shell>,
   everything: ScopedThreadRef | null,
-  children: ReadonlyArray<Pick<Shell, "environmentId" | "id">>,
   serverNow: (environmentId: EnvironmentId) => number,
 ): RequestThread[] {
-  const childKeys = new Set(children.map((child) => key(child.environmentId, child.id)));
   let sources: Map<string, Shell["source"]> | undefined;
   return shells.flatMap((shell) => {
     if (!hasCard(shell) || !openElsewhere(shell, everything)) return [];
@@ -142,7 +138,7 @@ export function everythingRequestThreads(
       const askedAt = shell.source.pendingRuntimeRequest!.createdAt;
       if (
         parent !== undefined &&
-        !subagentRequestReachesUser(shell.source, parent) &&
+        !subagentRequestReachesUser(shell.source, undefined) &&
         serverNow(shell.environmentId) - DateTime.toEpochMillis(askedAt) < COORDINATOR_ANSWER_MS
       ) {
         return [];
@@ -153,7 +149,6 @@ export function everythingRequestThreads(
         ref: { environmentId: shell.environmentId, threadId: shell.id },
         title: shell.title,
         owner: ownerOf(shell, shells, top),
-        child: childKeys.has(key(shell.environmentId, shell.id)),
       },
     ];
   });
@@ -168,15 +163,13 @@ export function everythingRequestCards(
     const requests = details[index];
     if (!requests) return [];
     const { ref, title, owner } = thread;
-    const approvals: RequestCard[] = thread.child
-      ? []
-      : requests.approvals.map((approval) => ({
-          kind: "approval",
-          thread: ref,
-          title,
-          owner,
-          approval,
-        }));
+    const approvals: RequestCard[] = requests.approvals.map((approval) => ({
+      kind: "approval",
+      thread: ref,
+      title,
+      owner,
+      approval,
+    }));
     const oldestQuestion = requests.userInputs.toSorted((a, b) =>
       a.createdAt.localeCompare(b.createdAt),
     )[0];

@@ -4,6 +4,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   buildPendingUserInputAnswers,
+  setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
@@ -23,9 +24,11 @@ import {
   type RuntimeRequestId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages } from "gt-react";
+import { ChevronRightIcon } from "lucide-react";
 import { use, useRef, useState, type ReactNode } from "react";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { useDuetWorkspace } from "~/duetWorkspace";
@@ -40,6 +43,12 @@ import {
   usePendingUserInputAnswers,
   usePendingUserInputQuestionIndex,
 } from "~/questionAttachments";
+import { useRightPanelStore } from "~/rightPanelStore";
+import {
+  useAssistantMessageText,
+  useQuietThreadVisibleTurnItems,
+  useThreadStatus,
+} from "~/state/entities";
 import { useEnvironmentScope } from "~/state/session";
 import {
   environmentThreadDetails,
@@ -49,15 +58,15 @@ import {
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
+import ChatMarkdown from "../ChatMarkdown";
 import { ApprovalText } from "../chat/ApprovalText";
 import { BackgroundThreadContext } from "../chat/backgroundThread";
-import { ComposerBanner } from "../chat/ComposerBanner";
 import { ComposerPendingApprovalActions } from "../chat/ComposerPendingApprovalActions";
 import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputPanel";
 import { matchesEverything, useEverythingThread } from "../chat/duetEverything";
 import { PushHooksApprovalDetails } from "../chat/PushHooksApprovalDetails";
 import { Button, InlineButton } from "../ui/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { Textarea } from "../ui/textarea";
 import {
   everythingRequestCards,
   everythingRequestNotices,
@@ -70,7 +79,7 @@ import {
 
 const EMPTY_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
 
-// The shared minute tick, so the tray and Needs you age a helper's question by the same "now".
+// The shared minute tick, so every reader ages a helper's question by the same "now".
 const nowMinuteAtom = Atom.make((get) => {
   get.addFinalizer(minuteTick.subscribe(() => get.setSelf(minuteTick.getSnapshot())));
   return minuteTick.getSnapshot();
@@ -79,31 +88,7 @@ const nowMinuteAtom = Atom.make((get) => {
 const serverNowAt = (minute: string) => (environmentId: EnvironmentId) =>
   toServerClock(environmentId, Date.parse(`${minute}Z`));
 
-// One atom per Everything thread, like childThreadApprovalsAtom: it reads only waiting threads'
-// details, and drops a thread's detail subscription when that thread stops waiting.
-// The quiet shell list still updates when `source.pendingRuntimeRequest` changes.
-const requestCardsAtom = Atom.family((key: string) =>
-  Atom.make((get) => {
-    const everything = parseThreadKey(key);
-    const threads = everythingRequestThreads(
-      get(environmentThreadShells.quietThreadShellsAtom),
-      everything,
-      get(environmentThreadShells.childThreadInputsAtom(everything)),
-      serverNowAt(get(nowMinuteAtom)),
-    );
-    return everythingRequestCards(
-      threads,
-      threads.map((thread) => get(environmentThreadDetails.pendingRequestsAtom(thread.ref))),
-    );
-  }).pipe(
-    Atom.withEquality(sameRequestCards),
-    Atom.setIdleTTL(0),
-    Atom.withLabel(`everything-requests:${key}`),
-  ),
-);
-
-// The Tasks list has no ChildThreadApprovals beside it, so it names no children and shows every
-// approval. Without an Everything thread nothing is left out.
+// Without an Everything thread nothing is left out.
 const NO_EVERYTHING = "";
 const readEverything = (key: string) => (key === NO_EVERYTHING ? null : parseThreadKey(key));
 
@@ -112,7 +97,6 @@ const needsCardsAtom = Atom.family((key: string) =>
     const threads = everythingRequestThreads(
       get(environmentThreadShells.quietThreadShellsAtom),
       readEverything(key),
-      [],
       serverNowAt(get(nowMinuteAtom)),
     );
     return everythingRequestCards(
@@ -139,7 +123,7 @@ const noticesAtom = Atom.family((key: string) =>
   ),
 );
 
-/** What waits for the user outside Everything: the only count the Tasks list shows. */
+/** What waits for the user outside Everything: the quiet line, the Tasks count and Needs you. */
 export function useEverythingNeeds(everything: ScopedThreadRef | null) {
   const key = everything === null ? NO_EVERYTHING : threadKey(everything);
   const cards = useAtomValue(needsCardsAtom(key));
@@ -163,61 +147,59 @@ export function EverythingNeeds({ needs }: { needs: ReturnType<typeof useEveryth
   );
 }
 
-/**
- * Other threads' open requests, answered from the Everything thread. Only a click answers:
- * the cards sit in BackgroundThreadContext so the question card's digit shortcuts stand down.
- */
-export function EverythingRequests({ threadRef }: { threadRef: ScopedThreadRef | null }) {
+/** The header's Tasks count: the same number as the quiet line and Needs you. */
+export function EverythingNeedsCount({ everything }: { everything: ScopedThreadRef }) {
+  const { count } = useEverythingNeeds(everything);
+  if (count === 0) return null;
+  return (
+    <span className="flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-warning px-1 text-3xs font-semibold text-black tabular-nums">
+      {count}
+    </span>
+  );
+}
+
+/** One quiet line above Everything's chat box while something waits; the cards live in Tasks. */
+export function EverythingRequests({
+  threadRef,
+  tasksOpen,
+}: {
+  threadRef: ScopedThreadRef | null;
+  tasksOpen: boolean;
+}) {
   const duet = useDuetWorkspace();
   const [saved] = useEverythingThread();
   const background = use(BackgroundThreadContext);
-  if (!duet || background || threadRef === null || !matchesEverything(saved, threadRef)) {
-    return null;
-  }
-  return <Tray everything={threadRef} />;
+  if (!duet || background || tasksOpen || threadRef === null) return null;
+  if (!matchesEverything(saved, threadRef)) return null;
+  return <QuietLine everything={threadRef} />;
 }
 
-function Tray({ everything }: { everything: ScopedThreadRef }) {
-  const cards = useAtomValue(requestCardsAtom(threadKey(everything)));
-  const notices = useAtomValue(noticesAtom(threadKey(everything)));
-  const [open, setOpen] = useState(true);
-  const count = cards.length + notices.length;
+function QuietLine({ everything }: { everything: ScopedThreadRef }) {
+  const gt = useGT();
+  const { count } = useEverythingNeeds(everything);
   if (count === 0) return null;
   return (
-    <BackgroundThreadContext value>
-      <div
-        className="mb-2 rounded-lg border border-border bg-background text-xs"
-        data-everything-requests
-      >
-        <Collapsible open={open} onOpenChange={setOpen}>
-          <CollapsibleTrigger
-            render={<ComposerBanner.Row render={<button type="button" />} />}
-            className="px-3 py-1.5"
-          >
-            <ComposerBanner.Content>
-              <span className="font-medium">
-                <T>
-                  Waiting on you · <Var>{count}</Var>
-                </T>
-              </span>
-            </ComposerBanner.Content>
-            <ComposerBanner.Actions className="gap-0">
-              <ComposerBanner.ToggleIcon expanded={open} />
-            </ComposerBanner.Actions>
-          </CollapsibleTrigger>
-          <CollapsiblePanel>
-            <div className="flex max-h-96 flex-col gap-2 overflow-auto px-2 pb-2">
-              {cards.map((card) => (
-                <RequestCardView key={cardKey(card)} card={card} />
-              ))}
-              {notices.map((notice) => (
-                <NoticeCard key={noticeKey(notice)} notice={notice} />
-              ))}
-            </div>
-          </CollapsiblePanel>
-        </Collapsible>
-      </div>
-    </BackgroundThreadContext>
+    <button
+      type="button"
+      data-everything-requests
+      onClick={() => useRightPanelStore.getState().open(everything, "tasks")}
+      className="mb-1 flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-1.5 text-start text-sm text-muted-foreground outline-none hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+    >
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+      <span className="min-w-0 flex-1 truncate">
+        {gt`${plural(
+          { count },
+          {
+            one: part`${{ count }} thing waits for you`,
+            other: part`${{ count }} things wait for you`,
+          },
+        )}`}
+      </span>
+      <span className="flex shrink-0 items-center gap-1">
+        <T>Open Tasks</T>
+        <ChevronRightIcon aria-hidden className="size-3.5" />
+      </span>
+    </button>
   );
 }
 
@@ -382,9 +364,9 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
       return draft !== undefined && draft.images.length + draft.files.length > 0;
     }),
   );
-  // Typed text and attachments are written in the thread's own composer.
-  const needsThread =
-    progress.activeQuestion?.options.length === 0 || progress.usingCustomAnswer || hasAttachments;
+  // Files added to an answer are sent from the thread's own composer.
+  const needsThread = hasAttachments;
+  const question = progress.activeQuestion;
 
   const readProgress = () =>
     derivePendingUserInputProgress(
@@ -487,6 +469,22 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
     return true;
   };
 
+  // The same stored draft as the thread's own answer box, so either place can finish it.
+  const typeAnswer = (text: string) => {
+    if (!question || inFlight.current) return;
+    usePendingUserInputAnswers.setState((existing) => ({
+      ...existing,
+      [draftKey]: {
+        ...existing[draftKey],
+        [question.id]: setPendingUserInputCustomAnswer(
+          question,
+          existing[draftKey]?.[question.id],
+          text,
+        ),
+      },
+    }));
+  };
+
   const onDismiss = async (requestId: RuntimeRequestId) => {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -503,19 +501,17 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
     setResponding(false);
   };
 
-  const showStepButtons =
-    !needsThread && (progress.activeQuestion?.multiSelect === true || progress.questionIndex > 0);
+  const showSubmit = !needsThread && (question?.multiSelect === true || progress.usingCustomAnswer);
+  const showStepButtons = showSubmit || (!needsThread && progress.questionIndex > 0);
 
   return (
     <CardFrame card={card} label={gt`Question from ${{ title: card.title }}`}>
       {needsThread ? (
         <p className="px-3 pt-1 pb-2 text-muted-foreground">
-          {progress.activeQuestion?.question ? (
-            <span className="mb-1 block text-foreground/85">
-              {progress.activeQuestion.question}
-            </span>
+          {question?.question ? (
+            <span className="mb-1 block text-foreground/85">{question.question}</span>
           ) : null}
-          <T>Open thread to type your answer</T>
+          <T>Open thread to send your answer with its files</T>
         </p>
       ) : (
         <ComposerPendingUserInputPanel
@@ -531,6 +527,27 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
           onDismiss={(requestId) => void onDismiss(requestId)}
         />
       )}
+      <MessageBefore thread={thread} requestId={input.requestId} />
+      {!needsThread && question && question.allowCustomAnswer !== false ? (
+        <div className="px-3 pb-2">
+          <Textarea
+            size="sm"
+            rows={1}
+            value={progress.customAnswer}
+            placeholder={
+              question.options.length > 0 ? gt`Or type your answer` : gt`Type your answer`
+            }
+            aria-label={gt`Your answer`}
+            disabled={!canRespond || responding}
+            onChange={(event) => typeAnswer(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              advance();
+            }}
+          />
+        </div>
+      ) : null}
       {showStepButtons ? (
         <div className="flex flex-wrap gap-2 px-3 pb-2">
           {progress.questionIndex > 0 ? (
@@ -538,7 +555,7 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
               <T>Previous question</T>
             </Button>
           ) : null}
-          {progress.activeQuestion?.multiSelect ? (
+          {showSubmit ? (
             <Button
               size="xs"
               disabled={responding || !canRespond || !progress.canAdvance}
@@ -563,5 +580,65 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
         </p>
       ) : null}
     </CardFrame>
+  );
+}
+
+/** The asking thread's last reply before its question, read only once the user opens it. */
+function MessageBefore({
+  thread,
+  requestId,
+}: {
+  thread: ScopedThreadRef;
+  requestId: RuntimeRequestId;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="px-3 pb-2">
+      <InlineButton tone="muted" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? <T>Hide the message</T> : <T>See the message</T>}
+      </InlineButton>
+      {open ? <LastReply thread={thread} requestId={requestId} /> : null}
+    </div>
+  );
+}
+
+function LastReply({
+  thread,
+  requestId,
+}: {
+  thread: ScopedThreadRef;
+  requestId: RuntimeRequestId;
+}) {
+  const status = useThreadStatus(thread);
+  const items = useQuietThreadVisibleTurnItems(thread);
+  const asked = items.findIndex(
+    ({ item }) => item.type === "user_input_request" && item.requestId === requestId,
+  );
+  const reply = (asked === -1 ? items : items.slice(0, asked)).findLast(
+    ({ item }) => item.type === "assistant_message",
+  )?.item;
+  const text = useAssistantMessageText(thread, reply?.id);
+  if (reply?.type !== "assistant_message" || !text?.trim()) {
+    return (
+      <p className="mt-1 text-muted-foreground">
+        {status === "empty" || status === "synchronizing" ? (
+          <T>Loading the message…</T>
+        ) : (
+          <T>No message before this question.</T>
+        )}
+      </p>
+    );
+  }
+  return (
+    <div className="mt-1 max-h-72 overflow-auto rounded-md border border-border px-2.5 py-2">
+      <ChatMarkdown
+        text={text}
+        cwd={undefined}
+        threadRef={thread}
+        lineBreaks={shouldPreserveAssistantLineBreaks(text)}
+        mediaSizes={reply.mediaSizes}
+        className="text-foreground/85"
+      />
+    </div>
   );
 }
