@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { questionLooks } from "./pickALook.logic";
+import { notesAnswer, questionLooks } from "./pickALook.logic";
 
 const option = (label: string, preview?: string) => ({
   label,
@@ -55,5 +55,33 @@ describe("questionLooks", () => {
     ["more than one answer", [a, option("Lamp B", "![B](/tmp/b.png)")], true],
   ])("keeps today's card for %s", (_name, options, multiSelect) => {
     expect(questionLooks({ options, multiSelect })).toBeNull();
+  });
+});
+
+describe("notesAnswer", () => {
+  const looks = [
+    { value: "Lamp A (Recommended)", name: "Lamp A" },
+    { value: "Lamp B", name: "Lamp B" },
+  ];
+  const note = (look: string, x: number, y: number, text: string) => ({ look, x, y, text });
+
+  it("sends one line per note with words, under the line that says it is not a choice", () => {
+    expect(
+      notesAnswer(looks, [
+        note("Lamp B", 42.4, 18.6, "  Make the\n name   bigger "),
+        note("Lamp A (Recommended)", 50, 50, "   "),
+        note("Lamp A (Recommended)", 0, 100, "Softer glow"),
+      ]),
+    ).toBe(
+      [
+        "Notes only. This is not a choice. Make another round and ask again.",
+        "Lamp B, 42% across, 19% down: Make the name bigger",
+        "Lamp A, 0% across, 100% down: Softer glow",
+      ].join("\n"),
+    );
+  });
+
+  it("has nothing to send when no note has words", () => {
+    expect(notesAnswer(looks, [note("Lamp B", 10, 10, " ")])).toBeNull();
   });
 });
