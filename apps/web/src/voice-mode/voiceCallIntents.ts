@@ -104,7 +104,10 @@ const titleWords = (text: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim()} `;
 
-/** Threads whose whole title is the name; failing that, whose title holds the name as words. */
+/**
+ * Threads whose whole title is the name; failing that, whose title holds the name as words. One
+ * word must be the whole title: "move the call to the top" is about code, not a thread.
+ */
 function threadsNamed(
   name: string,
   threads: ReadonlyArray<VoiceCallTarget>,
@@ -112,9 +115,8 @@ function threadsNamed(
   const wanted = titleWords(name);
   if (wanted.trim().length === 0) return [];
   const exact = threads.filter((thread) => titleWords(thread.title) === wanted);
-  return exact.length > 0
-    ? exact
-    : threads.filter((thread) => titleWords(thread.title).includes(wanted));
+  if (exact.length > 0 || !wanted.trim().includes(" ")) return exact;
+  return threads.filter((thread) => titleWords(thread.title).includes(wanted));
 }
 
 /**

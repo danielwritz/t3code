@@ -14,7 +14,8 @@ const notes = thread("thread-notes", "Notes");
 const hub = thread("thread-hub", "Everything");
 const garden = thread("thread-garden", "Garden");
 const gardenLamps = thread("thread-garden-lamps", "Garden lamps");
-const kitchenLamps = thread("thread-kitchen-lamps", "Kitchen lamps");
+const kitchenLamps = thread("thread-kitchen-lamps", "Kitchen lamps on a timer");
+const hallLamps = thread("thread-hall-lamps", "Hall lamps on a timer");
 const library = thread("thread-library", "Library");
 const key = (target: { readonly threadRef: ScopedThreadRef }) => scopedThreadKey(target.threadRef);
 
@@ -22,7 +23,7 @@ function setup(everything: typeof hub | null = hub) {
   useVoiceModeStore.getState().resetAllForTests();
   const announce = vi.fn<SpokenMoveDeps["announce"]>();
   const deps: SpokenMoveDeps = {
-    threads: () => [notes, hub, garden, gardenLamps, kitchenLamps, library],
+    threads: () => [notes, hub, garden, gardenLamps, kitchenLamps, hallLamps, library],
     everything: () => everything,
     screenThread: () => library,
     announce,
@@ -64,6 +65,7 @@ describe("moveVoiceCallBySpeech", () => {
   it.each([
     { words: "Move this call to the garden thread.", movedTo: garden },
     { words: "Move this call to Garden lamps, please", movedTo: gardenLamps },
+    { words: "Move this call to kitchen lamps", movedTo: kitchenLamps },
     { words: "Back to Everything.", movedTo: hub },
     { words: "Okay, take me back to everything please", movedTo: hub },
     { words: "Move this call to Everything", movedTo: hub },
@@ -83,6 +85,7 @@ describe("moveVoiceCallBySpeech", () => {
   it.each([
     "Move this call to the weather thread",
     "Move this call to notes",
+    "Move the call to the timer",
     "Do we have a way to move this call yet?",
     "Don't move this call to Garden",
     "Move this call to Garden later",
@@ -99,12 +102,12 @@ describe("moveVoiceCallBySpeech", () => {
 
   it("never guesses between threads that share the name, and asks for the full name", () => {
     const { announce, deps, fromKey, store } = setup();
-    expect(moveVoiceCallBySpeech(fromKey, "Move this call to lamps", deps)).toBe(true);
+    expect(moveVoiceCallBySpeech(fromKey, "Move this call to lamps on a timer", deps)).toBe(true);
     expect(store().sessionOrder).toEqual([fromKey]);
     expect(store().transferredFrom).toEqual({});
     expect(announce).toHaveBeenCalledExactlyOnceWith(
       fromKey,
-      "More than one thread matches lamps. Say its full name.",
+      "More than one thread matches lamps on a timer. Say its full name.",
     );
   });
 
