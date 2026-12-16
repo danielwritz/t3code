@@ -8,10 +8,12 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import { expect } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -113,6 +115,19 @@ function withFakeClaudeEnv<A, E, R>(
     return yield* effectFn(textGeneration);
   }).pipe(Effect.scoped);
 }
+
+// Records its arguments, then answers each stream-json line until stdin closes.
+const FAKE_VOICE_CLAUDE = `
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+writeFileSync(process.env.T3_FAKE_VOICE_ARGS, JSON.stringify(process.argv.slice(2)));
+createInterface({ input: process.stdin })
+  .on("line", (line) => {
+    const content = JSON.parse(line).message.content;
+    process.stdout.write(JSON.stringify({ type: "result", result: "heard: " + content }) + "\\n");
+  })
+  .on("close", () => process.exit(0));
+`;
 
 const reviewGuideInput = {
   number: 12,
@@ -407,4 +422,57 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         }),
     );
   });
+
+  it.effect(
+    "starts a voice call's session as one lean stream-json process with the call's instructions",
+    () =>
+      Effect.gen(function* () {
+        // On Windows the fake CLI is a .cmd launcher, which a voice session refuses to start.
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-voice-" });
+        const binDir = path.join(dir, "bin");
+        const argsLog = path.join(dir, "args.json");
+        writeFakeCli({
+          directory: binDir,
+          name: "claude",
+          platform: yield* HostProcess.Platform,
+          source: FAKE_VOICE_CLAUDE,
+          env: { T3_FAKE_VOICE_ARGS: argsLog },
+        });
+        const hostEnv = yield* HostProcess.Environment;
+        const textGeneration = yield* makeClaudeTextGeneration(
+          decodeClaudeSettings({}),
+          { ...hostEnv, PATH: `${binDir}:${hostEnv.PATH ?? ""}` },
+          Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
+        );
+        const scope = yield* Scope.make();
+        const instructions = "Answer in one short line.\nNever start work.";
+        const session = yield* textGeneration.openVoiceSession({
+          instructions,
+          modelSelection: createModelSelection(
+            ProviderInstanceId.make("claudeAgent"),
+            SYNTHETIC_CLAUDE_STANDARD_MODEL,
+          ),
+          scope,
+        });
+        const reply = yield* session.reply("is it raining");
+        yield* Scope.close(scope, Exit.void);
+
+        expect(reply.text).toBe("heard: is it raining");
+        const args: string[] = JSON.parse(yield* fs.readFileString(argsLog));
+        const after = (flag: string) => args[args.indexOf(flag) + 1];
+        expect(after("--input-format")).toBe("stream-json");
+        expect(after("--output-format")).toBe("stream-json");
+        expect(after("--system-prompt")).toBe(instructions);
+        expect(after("--tools")).toBe("");
+        expect(after("--setting-sources")).toBe("");
+        expect(args).toContain("--no-chrome");
+        expect(JSON.parse(after("--settings") ?? "{}")).toMatchObject({
+          disableAllHooks: true,
+          alwaysThinkingEnabled: false,
+        });
+      }).pipe(Effect.scoped),
+  );
 });

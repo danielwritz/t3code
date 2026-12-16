@@ -80,13 +80,18 @@ export interface VoiceDispatchContext {
   /** Optional real-time WebSocket stream already fed with this utterance's audio. */
   readonly liveStream?: LiveSpeechStreamHandle | null;
   readonly onStatus?: (status: string) => void;
+  /**
+   * The call's fast conversation model, when it is on. It hears the transcript first; anything
+   * it hands back (work, a failure, an old server) goes to the thread as today.
+   */
+  readonly converse?: (transcript: string) => Promise<"answered" | "handoff" | "failed">;
   readonly signal?: AbortSignal;
   /** Tests swap the upload, the turn and the background transcriber here. */
   readonly drivers?: Partial<VoiceDispatchDrivers>;
 }
 
 export interface VoiceDispatchResult {
-  readonly route: "direct-audio" | "local-stt" | "cloud-stt";
+  readonly route: "direct-audio" | "local-stt" | "cloud-stt" | "conversation";
   readonly transcript: string | null;
   readonly routeLabel: string;
 }
@@ -323,8 +328,11 @@ export async function dispatchVoiceUtterance(
     providers: context.providers,
   });
 
+  // The conversation model reads words, so a call using it always transcribes.
   const useDirectAudio =
-    capability.supported && (context.inputMode === "direct-audio" || context.inputMode === "auto");
+    !context.converse &&
+    capability.supported &&
+    (context.inputMode === "direct-audio" || context.inputMode === "auto");
 
   const drivers: VoiceDispatchDrivers = context.drivers
     ? { ...DEFAULT_DISPATCH_DRIVERS, ...context.drivers }
@@ -429,6 +437,15 @@ export async function dispatchVoiceUtterance(
   }
 
   context.onStatus?.(transcribed.text);
+  const conversation = context.converse ? await context.converse(transcribed.text) : null;
+  if (conversation === "answered") {
+    return {
+      route: "conversation",
+      transcript: transcribed.text,
+      routeLabel: m(msg("Fast reply")),
+    };
+  }
+  if (context.signal?.aborted) return null;
   const textHint = voiceTextHintForStyle(replyStyle);
   const outgoingText = withScreenThreadNote(
     textHint ? `${transcribed.text}\n\n${textHint}` : transcribed.text,
@@ -458,6 +475,7 @@ export async function dispatchVoiceUtterance(
   return {
     route: transcribed.route,
     transcript: transcribed.text,
-    routeLabel: transcribed.label,
+    // Visible, so a fast reply that failed is never silent: the thread answers instead.
+    routeLabel: conversation === "failed" ? m(msg("Fast reply failed")) : transcribed.label,
   };
 }

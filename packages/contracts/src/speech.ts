@@ -398,6 +398,49 @@ export type EnvironmentSpeechPostProcessingRequest =
   typeof EnvironmentSpeechPostProcessingRequest.Type;
 export const EnvironmentSpeechPostProcessingResult = Schema.Struct({ text: Schema.String });
 
+/** One spoken turn for a call's fast conversation model. The client composes the call state. */
+/** One open call's model session; a new id per call, so two calls never share one. */
+const VoiceConverseSessionId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100));
+const VoiceConverseInstructions = Schema.String.check(Schema.isMaxLength(20_000));
+
+export const EnvironmentVoiceConverseRequest = Schema.Struct({
+  sessionId: VoiceConverseSessionId,
+  instructions: VoiceConverseInstructions,
+  context: Schema.String.check(Schema.isMaxLength(20_000)),
+  utterance: Schema.String.check(Schema.isMaxLength(4_000)),
+});
+export type EnvironmentVoiceConverseRequest = typeof EnvironmentVoiceConverseRequest.Type;
+
+export const EnvironmentVoiceConverseUsage = Schema.Struct({
+  model: Schema.String,
+  inputTokens: Schema.Number,
+  outputTokens: Schema.Number,
+  cacheReadTokens: Schema.Number,
+  cacheCreationTokens: Schema.Number,
+  /** The provider's API-price figure, not a charge: subscription sign-ins bill nothing extra. */
+  costUsd: Schema.NullOr(Schema.Number),
+  durationMs: Schema.Number,
+});
+export type EnvironmentVoiceConverseUsage = typeof EnvironmentVoiceConverseUsage.Type;
+
+export const EnvironmentVoiceConverseResult = Schema.Struct({
+  speech: Schema.String,
+  action: Schema.Literals(["none", "status", "handoff"]),
+  hold: Schema.Boolean,
+  usage: Schema.NullOr(EnvironmentVoiceConverseUsage),
+  /** False when the call's model had to start for this turn, which is slower. */
+  warm: Schema.Boolean,
+});
+export type EnvironmentVoiceConverseResult = typeof EnvironmentVoiceConverseResult.Type;
+
+/** Instructions start the session ahead of the first turn; null ends it when the call does. */
+export const EnvironmentVoiceConverseSessionRequest = Schema.Struct({
+  sessionId: VoiceConverseSessionId,
+  instructions: Schema.NullOr(VoiceConverseInstructions),
+});
+export type EnvironmentVoiceConverseSessionRequest =
+  typeof EnvironmentVoiceConverseSessionRequest.Type;
+
 export const DEFAULT_SPEECH_POST_PROCESSING_PROMPT = `Clean this speech-to-text transcript. Fix punctuation, capitalization, and obvious spelling errors. Convert spoken numbers and punctuation where appropriate. Remove hesitation sounds and filler words, except when they contribute to the speaker's meaning. For example, keep words such as "like" when they serve a purpose in the sentence, and keep repetition used for emphasis.
 
 Resolve clear spoken corrections. "Make it 42, sorry, 24" becomes "Make it 24". Keep contrasts such as "42, not 24".

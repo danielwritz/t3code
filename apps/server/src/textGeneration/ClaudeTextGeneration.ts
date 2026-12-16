@@ -13,6 +13,7 @@ import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { deepMerge } from "@t3tools/shared/Struct";
 
+import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   normalizeCliError,
@@ -41,6 +42,7 @@ import { readClaudeUserSettings } from "../provider/Drivers/ClaudeSkills.ts";
 import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import { openClaudeVoiceSession } from "./ClaudeVoiceSession.ts";
 
 const CLAUDE_TIMEOUT_MS = 180_000;
 /** `--tools` takes bare names; patterns go in the allow list. */
@@ -491,10 +493,98 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     );
   });
 
-  return TextGenerationOperations.fromRunner(
-    "ClaudeTextGeneration",
-    <S extends Schema.Top>(request: TextGenerationOperations.Request<S>) =>
-      Effect.scoped(runClaudeJson(request)),
-    { enforcesOutputSchema: true },
-  );
+  // A voice call skips Claude Code's own prompt, the user's settings files and the Chrome tools
+  // the CLI attaches by itself: they are thousands of tokens a spoken turn does not need.
+  const openVoiceSession: NonNullable<ProviderTextGeneration["openVoiceSession"]> = Effect.fn(
+    "ClaudeTextGeneration.openVoiceSession",
+  )(function* ({ instructions, modelSelection, scope }) {
+    const operation = "openVoiceSession";
+    const fail = (detail: string) => (cause: unknown) =>
+      new TextGenerationError({ operation, detail, cause });
+    // One fixed folder: Claude Code keeps a ~/.claude/projects entry for every cwd it runs in.
+    const cwd = path.join(serverConfig.providerStatusCacheDir, "claude-voice");
+    yield* fileSystem
+      .makeDirectory(cwd, { recursive: true })
+      .pipe(Effect.mapError(fail("Failed to create the voice session directory.")));
+    const catalog = yield* routeModelCatalog(yield* scopedModelCatalog, cwd);
+    const selection = {
+      ...modelSelection,
+      model: resolveClaudeModelSlug(catalog, modelSelection.model),
+    };
+    const effort = normalizeClaudeCatalogEffort(
+      catalog,
+      resolveClaudeCatalogEffort(
+        catalog,
+        selection.model,
+        getModelSelectionStringOptionValue(selection, "effort") ?? "low",
+      ),
+      selection.model,
+    );
+    const launchArgSettings = yield* readClaudeLaunchArgSettings({
+      settings: claudeSettings,
+      cwd,
+      fileSystem,
+      path,
+    }).pipe(Effect.mapError((cause) => fail(cause.message)(cause)));
+    const settings = yield* encodeJsonString({
+      ...launchArgSettings,
+      disableAllHooks: true,
+      alwaysThinkingEnabled: false,
+    }).pipe(Effect.mapError(fail("Failed to encode Claude CLI settings.")));
+    const managedMcpConfig = yield* hasClaudeManagedMcpConfig().pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+    );
+    const spawn = yield* resolveSpawnCommand(
+      claudeSettings.binaryPath || "claude",
+      [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        resolveClaudeCatalogApiModelId(catalog, selection),
+        ...(effort ? ["--effort", effort] : []),
+        "--settings",
+        settings,
+        "--tools",
+        "",
+        "--setting-sources",
+        "",
+        "--system-prompt",
+        instructions,
+        "--no-chrome",
+        "--disable-slash-commands",
+        NO_SESSION_PERSISTENCE,
+        ...(managedMcpConfig ? [] : ["--strict-mcp-config"]),
+        "--permission-mode",
+        "dontAsk",
+      ],
+      { env: claudeEnvironment, bypassNpmShim: true },
+    );
+    // Through a shell, a kill can miss the CLI and a multi-line prompt is unsafe to quote.
+    if (spawn.shell) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: "Voice calls need the Claude CLI as a program, not a shell script.",
+      });
+    }
+    return yield* openClaudeVoiceSession({
+      ...spawn,
+      cwd,
+      env: claudeEnvironment,
+      scope,
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner));
+  });
+
+  return {
+    ...TextGenerationOperations.fromRunner(
+      "ClaudeTextGeneration",
+      <S extends Schema.Top>(request: TextGenerationOperations.Request<S>) =>
+        Effect.scoped(runClaudeJson(request)),
+      { enforcesOutputSchema: true },
+    ),
+    openVoiceSession,
+  } satisfies ProviderTextGeneration;
 });

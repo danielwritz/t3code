@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
+import type * as Scope from "effect/Scope";
 
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
 import type { ChangeProducer, ThreadTitleForkSource } from "./textGenerationPrompts.ts";
@@ -121,7 +122,43 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+/** What one request cost, as the provider reported it. */
+export interface TextGenerationUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheCreationTokens: number;
+  /** The provider's own API-price figure; null when it reports none. */
+  readonly costUsd: number | null;
+  /** The model that answered, which a fallback may have changed. */
+  readonly model?: string;
+}
+
+export interface VoiceSessionInput {
+  /** Sent once, as the session's system prompt. */
+  readonly instructions: string;
+  readonly modelSelection: ModelSelection;
+  /** The session's process lives until this scope closes. */
+  readonly scope: Scope.Scope;
+}
+
+export interface VoiceSessionReply {
+  /** The model's raw text, tags included. */
+  readonly text: string;
+  readonly usage: TextGenerationUsage | undefined;
+}
+
+/** One warm model conversation for one voice call. Turns run one at a time. */
+export interface VoiceSession {
+  readonly reply: (message: string) => Effect.Effect<VoiceSessionReply, TextGenerationError>;
+}
+
 export interface ProviderTextGeneration {
+  /** Absent when the provider cannot hold a voice call; callers keep the normal voice path. */
+  readonly openVoiceSession?: (
+    input: VoiceSessionInput,
+  ) => Effect.Effect<VoiceSession, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

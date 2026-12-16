@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
+import { useServerConfigs } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
 import { usePreparedConnection } from "../../state/session";
 import {
@@ -26,6 +27,7 @@ import {
   type VoiceVadSensitivity,
 } from "../../voice-mode/voiceModeStore";
 import { KOKORO_VOICES, probeLocalKokoroTts } from "../../voice-mode/localKokoroTts";
+import { supportsFastConversation } from "../../voice-mode/assistant/voiceFastSupport";
 import { prefersLocalKokoro, voiceNarrationQueue } from "../../voice-mode/voiceNarrationQueue";
 import { ReadAloudKeyDialog } from "../settings/ReadAloudKeyDialog";
 import { Badge } from "../ui/badge";
@@ -69,6 +71,9 @@ export function VoiceSettingsPopover(props: {
   const readAloudProvider = useClientSettings((s) => s.readAloud.provider);
 
   const environment = useEnvironment(props.environmentId);
+  const fastConversationSupported = supportsFastConversation(
+    useServerConfigs().get(props.environmentId),
+  );
   const prepared = Option.getOrNull(usePreparedConnection(props.environmentId));
 
   // The same choice the narration queue makes, so the voices shown are the ones that will speak.
@@ -579,6 +584,14 @@ export function VoiceSettingsPopover(props: {
                   </SelectPopup>
                 </Select>
               </div>
+              {fastConversationSupported ? (
+                <ToggleRow
+                  label={gt`Fast conversation (beta)`}
+                  description={gt`Claude Haiku answers in the call with your Claude sign-in. Work still goes to the thread.`}
+                  checked={settings.fastConversation}
+                  onCheckedChange={(checked) => updateSettings({ fastConversation: checked })}
+                />
+              ) : null}
               <ToggleRow
                 label={gt`Spoken acknowledgments`}
                 description={gt`Plays a quick "on it" before tasks run`}

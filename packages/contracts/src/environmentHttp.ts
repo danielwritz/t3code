@@ -88,6 +88,9 @@ import {
   EnvironmentSpeechModelUnloadTimeoutRequest,
   EnvironmentSpeechPostProcessingRequest,
   EnvironmentSpeechPostProcessingResult,
+  EnvironmentVoiceConverseRequest,
+  EnvironmentVoiceConverseResult,
+  EnvironmentVoiceConverseSessionRequest,
   EnvironmentSpeechStatus,
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
@@ -1154,6 +1157,22 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
       headers: OptionalBearerHeaders,
       payload: EnvironmentSpeechPostProcessingRequest,
       success: EnvironmentSpeechPostProcessingResult,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("converse", "/api/voice/converse", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentVoiceConverseRequest,
+      success: EnvironmentVoiceConverseResult,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("converseSession", "/api/voice/converse/session", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentVoiceConverseSessionRequest,
+      success: Schema.Struct({}),
       error: EnvironmentScopedOperationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
