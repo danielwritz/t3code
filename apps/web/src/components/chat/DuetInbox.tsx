@@ -9,7 +9,11 @@ import { useMarkThreadVisited } from "~/hooks/useThreadActions";
 import { cn } from "~/lib/utils";
 import { environmentPresentations } from "~/state/presentation";
 import { environmentThreadDetails } from "~/state/threads";
-import { EverythingNeeds, useEverythingNeeds } from "../everything-requests/EverythingRequests";
+import {
+  EverythingNeeds,
+  EverythingSnoozed,
+  useEverythingNeeds,
+} from "../everything-requests/EverythingRequests";
 import { Button } from "../ui/button";
 import { DuetRowActions } from "./DuetRowActions";
 import { DuetTaskRow, TaskStatus } from "./DuetTaskList";
@@ -89,9 +93,11 @@ function InboxView({
 }) {
   const needs = useEverythingNeeds(everything);
   const [workingOpen, setWorkingOpen] = useState(false);
-  // A thread that waits for the user is shown under Needs you, not as work under way.
+  // A thread that waits for the user is shown under Needs you or Snoozed, not as work under way.
   const asking = new Set(
-    [...needs.cards, ...needs.notices].map((need) => scopedThreadKey(need.thread)),
+    [...needs.cards, ...needs.notices, ...needs.snoozed].map((need) =>
+      scopedThreadKey(need.thread),
+    ),
   );
   const working = tasks.working.flatMap((job): DuetJob[] => {
     const self = job.self && !asking.has(job.self.key) ? job.self : null;
@@ -99,7 +105,12 @@ function InboxView({
     return self || helpers.length > 0 ? [{ ...job, self, helpers }] : [];
   });
 
-  if (needs.count === 0 && known.length === 0 && working.length === 0) {
+  if (
+    needs.count === 0 &&
+    needs.snoozed.length === 0 &&
+    known.length === 0 &&
+    working.length === 0
+  ) {
     return (
       <div className="flex flex-col items-center px-6 py-12 text-center">
         <CircleCheckIcon aria-hidden className="size-6 text-muted-foreground/60" />
@@ -133,6 +144,7 @@ function InboxView({
           <T>Nothing needs you right now.</T>
         </p>
       )}
+      <EverythingSnoozed needs={needs} />
       {known.length > 0 && (
         <>
           <h2 className={cn(heading, "mt-4")}>

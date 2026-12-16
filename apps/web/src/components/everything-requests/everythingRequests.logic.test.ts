@@ -11,6 +11,7 @@ import {
   everythingRequestCards,
   everythingRequestNotices,
   everythingRequestThreads,
+  everythingSnoozed,
 } from "./everythingRequests.logic";
 
 const env = EnvironmentId.make("env");
@@ -311,11 +312,13 @@ describe("everythingRequestCards", () => {
         ref: { environmentId: env, threadId: ThreadId.make("a") },
         title: "A",
         owner,
+        snoozedUntil: null,
       },
       {
         ref: { environmentId: env, threadId: ThreadId.make("b") },
         title: "B",
         owner: null,
+        snoozedUntil: null,
       },
     ];
     const details = [
@@ -345,6 +348,7 @@ describe("everythingRequestCards", () => {
         ref: { environmentId: env, threadId: ThreadId.make("a") },
         title: "A",
         owner: null,
+        snoozedUntil: null,
       },
     ];
     expect(everythingRequestCards(threads, [null])).toEqual([]);
@@ -368,6 +372,7 @@ describe("everythingRequestNotices", () => {
         shell("quiet", null),
       ],
       everything,
+      early,
     );
     expect(
       notices.map((notice) => [
@@ -380,6 +385,65 @@ describe("everythingRequestNotices", () => {
       ["plan", "plan", null, null],
       ["guests", "guests", null, null],
       ["sign-in", "action", "Sign in to continue", "Thread plan"],
+    ]);
+  });
+});
+
+describe("a snoozed thread that waits for the user", () => {
+  const iso = (second: number) => new Date(second * 1000).toISOString();
+  // Asked at second 10, snoozed at 20 until 600.
+  const snoozed = <T extends ReturnType<typeof shell>>(thread: T, until = 600) => ({
+    ...thread,
+    snoozedAt: iso(20),
+    snoozedUntil: iso(until),
+  });
+  const helper = () =>
+    shell("helper", "user_input", { parent: "lead", source: { status: "running" } });
+  const lead = shell("lead", null, { source: { status: "running" } });
+  const wakes = (shells: ReadonlyArray<ReturnType<typeof shell>>, second: number) =>
+    everythingRequestThreads(shells, everything, clockAt(second)).map((thread) => [
+      thread.ref.threadId,
+      thread.snoozedUntil,
+    ]);
+
+  it("stays asleep with its open question, and comes back at its time", () => {
+    // A question asked while the thread still runs, as Claude asks, stays asleep too.
+    const asleep = snoozed(helper());
+    expect(wakes([lead, asleep], 300)).toEqual([["helper", iso(600)]]);
+    expect(wakes([lead, asleep], 600)).toEqual([["helper", null]]);
+  });
+
+  it("is not brought back by the two-minute rule, only by a new question", () => {
+    // Long past two minutes, the snooze still holds.
+    expect(wakes([lead, snoozed(helper())], 500)).toEqual([["helper", iso(600)]]);
+    const askedAgain = snoozed(helper());
+    const newQuestion = {
+      ...askedAgain,
+      source: {
+        ...askedAgain.source,
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("request-again"),
+          kind: "user_input",
+          createdAt: at(30),
+        } as never,
+      },
+    };
+    expect(wakes([lead, newQuestion], 300)).toEqual([["helper", null]]);
+  });
+
+  it("lists snoozed needs once per thread, soonest back first", () => {
+    const plan = snoozed(shell("plan", null, { source: { hasActionableProposedPlan: true } }), 900);
+    const threads = everythingRequestThreads(
+      [lead, snoozed(helper()), shell("awake", "user_input")],
+      everything,
+      clockAt(300),
+    );
+    const notices = everythingRequestNotices([plan], everything, clockAt(300));
+    expect(
+      everythingSnoozed(threads, notices).map((need) => [need.thread.threadId, need.snoozedUntil]),
+    ).toEqual([
+      ["helper", iso(600)],
+      ["plan", iso(900)],
     ]);
   });
 });
