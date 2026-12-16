@@ -15,9 +15,16 @@ const CONTEXT = "[Voice call context: what was said before.\nUser: will it rain]
 function send(
   words: string,
   outcome: "answered" | "handoff" | "failed" | null,
-): Promise<{ readonly sent: string[]; readonly taken: string[]; readonly result: unknown }> {
+  openThread?: (transcript: string) => boolean,
+): Promise<{
+  readonly sent: string[];
+  readonly taken: string[];
+  readonly asked: string[];
+  readonly result: unknown;
+}> {
   const sent: string[] = [];
   const taken: string[] = [];
+  const asked: string[] = [];
   const context: VoiceDispatchContext = {
     threadRef,
     modelSelection: null,
@@ -34,12 +41,16 @@ function send(
     ...(outcome === null
       ? {}
       : {
-          converse: async () => outcome,
+          converse: async (transcript: string) => {
+            asked.push(transcript);
+            return outcome;
+          },
           handoffContext: (transcript: string) => {
             taken.push(transcript);
             return CONTEXT;
           },
         }),
+    ...(openThread ? { openThread } : {}),
     drivers: {
       startTurn: async (input) => {
         sent.push(input.input.message.text);
@@ -50,6 +61,7 @@ function send(
   return dispatchVoiceUtterance(utterance as CapturedVoiceUtterance, context).then((result) => ({
     sent,
     taken,
+    asked,
     result,
   }));
 }
@@ -76,6 +88,21 @@ describe("voice turn dispatch with the fast helper", () => {
     const { sent, result } = await send("list the new library books", "failed");
     expect(sent[0]).toContain(CONTEXT);
     expect(result).toMatchObject({ handled: { to: "thread", fastFailed: true } });
+  });
+
+  it("opens a named thread before the fast helper hears the words, and sends nothing", async () => {
+    const opened: string[] = [];
+    const open = (transcript: string) => {
+      opened.push(transcript);
+      return transcript.startsWith("take me to");
+    };
+    const shown = await send("take me to garden lamps", "handoff", open);
+    expect(opened).toEqual(["take me to garden lamps"]);
+    expect(shown).toMatchObject({ asked: [], sent: [], taken: [], result: null });
+
+    const passed = await send("the porch lamp flickers", "handoff", open);
+    expect(passed.asked).toEqual(["the porch lamp flickers"]);
+    expect(passed.sent).toHaveLength(1);
   });
 
   it("sends a call without the fast helper exactly as before", async () => {

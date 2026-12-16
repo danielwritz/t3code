@@ -64,19 +64,35 @@ const VOICE_TEXT_HINTS: ReadonlyArray<string> = [
   ...LEGACY_VOICE_TEXT_HINTS,
 ];
 
-/** One line of a call's conversation that the thread has not seen yet. */
+/** One line of a call's conversation, as the user heard it. */
 export interface VoiceCallContextLine {
   readonly speaker: "user" | "helper";
   readonly text: string;
   /** The helper was cut off; `text` is only what played. */
   readonly cutOff?: boolean;
+  /** A request an earlier hand-off already sent to the thread. */
+  readonly sent?: boolean;
+}
+
+/** What a hand-off knows of the call before its request. */
+export interface VoiceCallHandoffContext {
+  readonly lines: ReadonlyArray<VoiceCallContextLine>;
+  /**
+   * When the fast helper began listening, if that was after the call began, so earlier lines
+   * never reached it; null when it has no record of the call at all.
+   */
+  readonly helperSince?: number | null;
 }
 
 const CALL_CONTEXT_OPEN = "[Voice call context:";
 const CALL_CONTEXT_HEAD = `${CALL_CONTEXT_OPEN} what was said on this call before the request above, oldest first. The fast helper is the call's quick assistant for small talk; it does no work. This is background only: act on the request above.`;
-const CALL_CONTEXT_MAX_LINES = 12;
-const CALL_CONTEXT_MAX_CHARS = 1_500;
+const CALL_CONTEXT_NONE = `${CALL_CONTEXT_OPEN} nothing was said on this call before the request above.]`;
+const CALL_CONTEXT_MAX_LINES = 20;
+const CALL_CONTEXT_MAX_CHARS = 2_400;
 const CALL_CONTEXT_LINE_CHARS = 300;
+
+const clockTime = (epochMs: number) =>
+  new Date(epochMs).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
 const oneLine = (text: string) => {
   const flat = text.replace(/\s+/g, " ").trim();
@@ -87,13 +103,15 @@ const oneLine = (text: string) => {
 
 /**
  * The call's earlier lines, sent after the request so the thread sees what it builds on. The
- * newest lines win the cap; older ones are dropped and counted.
+ * newest lines win the cap; older ones are dropped and counted. With no lines it says so, so the
+ * thread can tell "nothing was said" from "the history was lost".
  */
-export function voiceCallContextNote(lines: ReadonlyArray<VoiceCallContextLine>): string | null {
-  const rendered = lines.flatMap((line) => {
+export function voiceCallContextNote(context: VoiceCallHandoffContext): string {
+  const rendered = context.lines.flatMap((line) => {
     const text = oneLine(line.text);
     if (!text) return [];
-    const who = line.speaker === "user" ? "User" : "Fast helper";
+    const who =
+      line.speaker === "helper" ? "Fast helper" : line.sent ? "User (already sent)" : "User";
     return [`${who}${line.cutOff ? " (cut off)" : ""}: ${text}`];
   });
   const kept: string[] = [];
@@ -105,9 +123,19 @@ export function voiceCallContextNote(lines: ReadonlyArray<VoiceCallContextLine>)
     kept.unshift(line);
     chars += line.length;
   }
-  if (kept.length === 0) return null;
+  const gap =
+    context.helperSince === undefined
+      ? null
+      : context.helperSince === null
+        ? "(The fast helper has no record of this call, so its earlier lines are not available.)"
+        : `(The fast helper began listening at ${clockTime(context.helperSince)}; anything said before that is not listed.)`;
+  if (kept.length === 0 && gap === null) return CALL_CONTEXT_NONE;
   const dropped = rendered.length - kept.length;
-  const body = dropped > 0 ? [`(${dropped} earlier lines left out)`, ...kept] : kept;
+  const body = [
+    ...(gap === null ? [] : [gap]),
+    ...(dropped > 0 ? [`(${dropped} earlier lines left out)`] : []),
+    ...kept,
+  ];
   return `${CALL_CONTEXT_HEAD}\n${body.join("\n")}]`;
 }
 

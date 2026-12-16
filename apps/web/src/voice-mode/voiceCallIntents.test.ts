@@ -2,7 +2,13 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { moveVoiceCall, moveVoiceCallBySpeech, type SpokenMoveDeps } from "./voiceCallIntents";
+import {
+  moveVoiceCall,
+  moveVoiceCallBySpeech,
+  openVoiceThreadBySpeech,
+  type SpokenMoveDeps,
+  type SpokenOpenDeps,
+} from "./voiceCallIntents";
 import { useVoiceModeStore } from "./voiceModeStore";
 
 const envId = "env-local" as EnvironmentId;
@@ -125,5 +131,135 @@ describe("moveVoiceCallBySpeech", () => {
     expect(moveVoiceCallBySpeech(fromKey, "Move this call to Library", deps)).toBe(false);
     expect(store().sessionOrder).toEqual([key(garden)]);
     expect(announce).not.toHaveBeenCalled();
+  });
+});
+
+describe("openVoiceThreadBySpeech", () => {
+  const hallPlural = thread("thread-hall-lamps-2", "Hall lamps");
+  const hallLamp = thread("thread-hall-lamp", "Hall lamp");
+  const shelf = thread("thread-shelf", "Library shelf");
+  const station = {
+    threadRef: scopeThreadRef("env-remote" as EnvironmentId, "thread-station" as ThreadId),
+    title: "Weather station",
+  };
+
+  function openSetup(options: { readonly opens?: boolean; readonly shown?: typeof notes } = {}) {
+    useVoiceModeStore.getState().resetAllForTests();
+    const callKey = useVoiceModeStore.getState().joinThread(hub);
+    const announce = vi.fn<SpokenOpenDeps["announce"]>();
+    const opened: string[] = [];
+    let clock = Date.parse("2026-12-16T18:25:00.000Z");
+    const deps: SpokenOpenDeps = {
+      threads: () => [notes, hub, garden, gardenLamps, kitchenLamps, hallPlural, hallLamp, station],
+      archived: () => [shelf],
+      everything: () => hub,
+      screenThread: () => options.shown ?? notes,
+      open: async (ref) => {
+        opened.push(ref.threadId);
+        return options.opens ?? true;
+      },
+      announce,
+      now: () => clock,
+    };
+    const say = (words: string) => openVoiceThreadBySpeech(callKey, words, deps);
+    const wait = (ms: number) => {
+      clock += ms;
+    };
+    return { announce, opened, say, wait, callKey, store: () => useVoiceModeStore.getState() };
+  }
+
+  it("opens a misheard name that sounds like one thread, at once, and keeps the call where it is", async () => {
+    const { announce, opened, say, callKey, store } = openSetup();
+    expect(say("Take me to the Garden lambs thread.")).toBe(true);
+    expect(announce).toHaveBeenCalledExactlyOnceWith(callKey, "Opening Garden lamps.");
+    await vi.waitFor(() => expect(opened).toEqual(["thread-garden-lamps"]));
+    expect(store().sessionOrder).toEqual([callKey]);
+  });
+
+  it.each([
+    { words: "Open Garden lamps", to: "thread-garden-lamps" },
+    { words: "Can you show me kitchen lamps?", to: "thread-kitchen-lamps" },
+    { words: "Okay, go to the garden thread please", to: "thread-garden" },
+    { words: "Take me to the weather station", to: "thread-station" },
+    { words: "Take me to Everything", to: "thread-hub" },
+  ])("opens '$words'", async ({ words, to }) => {
+    const { opened, say } = openSetup();
+    expect(say(words)).toBe(true);
+    await vi.waitFor(() => expect(opened).toEqual([to]));
+  });
+
+  it("asks once between two names that both fit, then opens the one the user names", async () => {
+    const { announce, opened, say, callKey } = openSetup();
+    expect(say("Open hall lams")).toBe(true);
+    expect(announce).toHaveBeenCalledExactlyOnceWith(
+      callKey,
+      "Did you mean Hall lamps or Hall lamp?",
+    );
+    expect(opened).toEqual([]);
+    expect(say("Hall lamps")).toBe(true);
+    await vi.waitFor(() => expect(opened).toEqual(["thread-hall-lamps-2"]));
+
+    expect(say("Show me hall lams")).toBe(true);
+    expect(say("The second one")).toBe(true);
+    await vi.waitFor(() => expect(opened).toEqual(["thread-hall-lamps-2", "thread-hall-lamp"]));
+  });
+
+  it("forgets the question after a while, and after any other answer", () => {
+    const { announce, opened, say, wait } = openSetup();
+    say("Open hall lams");
+    wait(31_000);
+    expect(say("The first one")).toBe(false);
+    say("Open hall lams");
+    expect(say("Will it rain tonight?")).toBe(false);
+    expect(say("The first one")).toBe(false);
+    expect(opened).toEqual([]);
+    expect(announce).toHaveBeenCalledTimes(2);
+  });
+
+  it("says plainly when the thread is archived, already open, or will not open", async () => {
+    const archived = openSetup();
+    expect(archived.say("Take me to the library shelf")).toBe(true);
+    expect(archived.announce).toHaveBeenCalledExactlyOnceWith(
+      archived.callKey,
+      "Library shelf is archived, so I can't open it.",
+    );
+    expect(archived.opened).toEqual([]);
+
+    const shown = openSetup({ shown: gardenLamps });
+    expect(shown.say("Open garden lamps")).toBe(true);
+    expect(shown.announce).toHaveBeenCalledExactlyOnceWith(
+      shown.callKey,
+      "Garden lamps is already open.",
+    );
+    expect(shown.opened).toEqual([]);
+
+    const broken = openSetup({ opens: false });
+    expect(broken.say("Open garden lamps")).toBe(true);
+    await vi.waitFor(() =>
+      expect(broken.announce).toHaveBeenLastCalledWith(
+        broken.callKey,
+        "I couldn't open Garden lamps.",
+      ),
+    );
+    expect(broken.announce.mock.calls.map(([, text]) => text)).toEqual([
+      "Opening Garden lamps.",
+      "I couldn't open Garden lamps.",
+    ]);
+  });
+
+  it.each([
+    "Take me to the tulip bulbs",
+    "The garden lamps thread is done.",
+    "I'll open garden lamps later",
+    "Don't open garden lamps",
+    "Is it possible to open garden lamps?",
+    "Go to sleep",
+    "Move this call to Garden lamps",
+    "Open garden lamps and make the porch light warm white",
+  ])("leaves '%s' to the call", (words) => {
+    const { announce, opened, say } = openSetup();
+    expect(say(words)).toBe(false);
+    expect(announce).not.toHaveBeenCalled();
+    expect(opened).toEqual([]);
   });
 });

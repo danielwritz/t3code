@@ -92,6 +92,8 @@ export interface VoiceDispatchContext {
   readonly handoffContext?: (transcript: string) => string | null;
   /** A spoken "move this call…": true when the app acted on it, so no thread gets the words. */
   readonly moveCall?: (transcript: string) => boolean;
+  /** A spoken "take me to / open <thread>": true when the app opened it or asked which one. */
+  readonly openThread?: (transcript: string) => boolean;
   readonly signal?: AbortSignal;
   /** Tests swap the upload, the turn and the background transcriber here. */
   readonly drivers?: Partial<VoiceDispatchDrivers>;
@@ -447,7 +449,7 @@ export async function dispatchVoiceUtterance(
 
   context.onStatus?.(transcribed.text);
   // Nothing was sent, so no call waits for a reply.
-  if (context.moveCall?.(transcribed.text)) return null;
+  if (context.moveCall?.(transcribed.text) || context.openThread?.(transcribed.text)) return null;
   const conversation = context.converse ? await context.converse(transcribed.text) : null;
   if (conversation === "answered") {
     return {
