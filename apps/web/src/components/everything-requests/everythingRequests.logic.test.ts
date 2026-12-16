@@ -74,20 +74,17 @@ describe("everythingRequestThreads", () => {
         shell("tool", "dynamic_tool_call"),
         shell("waits-on-action", null),
         shell("archived", "user_input", { archived: true }),
-        shell("child", "command_execution_approval"),
       ],
       everything,
-      [{ environmentId: env, id: ThreadId.make("child") }],
       early,
     );
-    expect(threads.map((thread) => [thread.ref.threadId, thread.child, thread.owner])).toEqual([
-      ["question", false, null],
-      ["command", false, null],
-      ["child", true, null],
+    expect(threads.map((thread) => [thread.ref.threadId, thread.owner])).toEqual([
+      ["question", null],
+      ["command", null],
     ]);
   });
 
-  it("leaves a helper's question to a coordinator at work or about to wake, and names its owner", () => {
+  it("holds a helper's question its coordinator could answer, idle or not, and names its owner", () => {
     const asks = (id: string, parent: string, kind = "user_input", userOnly = false) =>
       shell(id, kind, {
         parent,
@@ -117,11 +114,9 @@ describe("everythingRequestThreads", () => {
         asks("orphan", "gone"),
       ],
       everything,
-      [],
       early,
     );
     expect(threads.map((thread) => [thread.ref.threadId, thread.owner?.title ?? null])).toEqual([
-      ["needs-user", "Thread idle"],
       ["approval", "Thread busy"],
       ["user-only", "Thread busy"],
       // Two levels down, it still names the listed thread at the top.
@@ -177,7 +172,6 @@ describe("everythingRequestThreads", () => {
         helper("fork-helper", "fork", "everything", true),
       ],
       everything,
-      [],
       early,
     );
     expect(threads.map((thread) => [thread.ref.threadId, thread.owner?.title ?? null])).toEqual([
@@ -201,7 +195,7 @@ describe("a helper's question its lead has not answered in two minutes", () => {
     clock: ReturnType<typeof clockAt>,
     asking = true,
   ) =>
-    everythingRequestThreads([lead(leadSource), helper(asking)], everything, [], clock).map(
+    everythingRequestThreads([lead(leadSource), helper(asking)], everything, clock).map(
       (thread) => thread.ref.threadId,
     );
   // Shaped as the server sends them. A wake run takes the earlier work's start as its
@@ -231,9 +225,41 @@ describe("a helper's question its lead has not answered in two minutes", () => {
     latestRunCompletedAt: at(100),
   } as const;
 
-  it("leaves the question to a busy lead for its first two minutes", () => {
-    expect(shown(wakeQueued, clockAt(70))).toEqual([]);
-    expect(shown(wakeLive, clockAt(70))).toEqual([]);
+  it("replays a lead that starts and stops: hidden for two minutes, then shown until answered", () => {
+    const run = (start: number) => ({ ...wakeLive, latestRunStartedAt: at(start) });
+    const ended = (start: number, end: number) => ({
+      ...wakeEnded,
+      latestRunStartedAt: at(start),
+      latestRunCompletedAt: at(end),
+    });
+    // Asked at second 10; the lead works 10-26, 29-46 and 71-80, idle in between.
+    const steps: ReadonlyArray<[Partial<OrchestrationV2ThreadShell>, number, boolean]> = [
+      [wakeQueued, 10, false],
+      [run(10), 20, false],
+      [ended(10, 26), 27, false],
+      [run(29), 30, false],
+      [ended(29, 46), 50, false],
+      [run(71), 75, false],
+      [ended(71, 80), 129, false],
+      [ended(71, 80), 130, true],
+      [run(140), 145, true],
+      [ended(140, 150), 160, true],
+      [run(200), 240, true],
+    ];
+    for (const [state, second, visible] of steps) {
+      expect(shown(state, clockAt(second))).toEqual(visible ? ["helper"] : []);
+    }
+    expect(shown(ended(200, 250), clockAt(260), false)).toEqual([]);
+  });
+
+  it("does not wait for a lead that can no longer answer", () => {
+    const archived = { ...lead(wakeEnded), archivedAt: "2026-12-15T00:00:00.000Z" };
+    const ask = (shells: ReadonlyArray<ReturnType<typeof shell>>, second: number) =>
+      everythingRequestThreads(shells, everything, clockAt(second)).map((t) => t.ref.threadId);
+    expect(ask([archived, helper()], 70)).toEqual([]);
+    expect(ask([archived, helper()], 130)).toEqual(["helper"]);
+    // A lead that is gone from the list never holds the question.
+    expect(ask([helper()], 20)).toEqual(["helper"]);
   });
 
   it("shows it from two minutes on, whatever the lead's runs do, until it is answered", () => {
@@ -266,12 +292,9 @@ describe("a helper's question its lead has not answered in two minutes", () => {
     const boat = EnvironmentId.make("boat");
     const onBoat = (thread: ReturnType<typeof shell>) => ({ ...thread, environmentId: boat });
     const threads = (clock: ReturnType<typeof clockAt>) =>
-      everythingRequestThreads(
-        [onBoat(lead(wakeLive)), onBoat(helper())],
-        everything,
-        [],
-        clock,
-      ).map((thread) => thread.ref.threadId);
+      everythingRequestThreads([onBoat(lead(wakeLive)), onBoat(helper())], everything, clock).map(
+        (thread) => thread.ref.threadId,
+      );
     // Asked at Boat's second 10. Boat runs five minutes ahead: 2.5 minutes later this
     // window reads second -140, and Boat reads 160.
     expect(threads(clockAt(-140, { boat: 300 }))).toEqual(["helper"]);
@@ -282,19 +305,17 @@ describe("a helper's question its lead has not answered in two minutes", () => {
 
 describe("everythingRequestCards", () => {
   const owner = { ref: { environmentId: env, threadId: ThreadId.make("lead") }, title: "Lead" };
-  it("skips a child's approvals but keeps its question, oldest request first", () => {
+  it("lists every approval and each thread's oldest question, oldest request first", () => {
     const threads = [
       {
         ref: { environmentId: env, threadId: ThreadId.make("a") },
         title: "A",
         owner,
-        child: false,
       },
       {
         ref: { environmentId: env, threadId: ThreadId.make("b") },
         title: "B",
         owner: null,
-        child: true,
       },
     ];
     const details = [
@@ -312,6 +333,7 @@ describe("everythingRequestCards", () => {
         card.owner?.title ?? null,
       ]),
     ).toEqual([
+      ["B", "approval", "2026-12-15T10:00:00Z", null],
       ["B", "question", "2026-12-15T10:01:00Z", null],
       ["A", "approval", "2026-12-15T10:03:00Z", "Lead"],
     ]);
@@ -323,7 +345,6 @@ describe("everythingRequestCards", () => {
         ref: { environmentId: env, threadId: ThreadId.make("a") },
         title: "A",
         owner: null,
-        child: false,
       },
     ];
     expect(everythingRequestCards(threads, [null])).toEqual([]);

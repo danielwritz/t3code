@@ -4341,7 +4341,10 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
-                    <EverythingRequests threadRef={activeThreadRef} />
+                    <EverythingRequests
+                      threadRef={activeThreadRef}
+                      tasksOpen={rightPanelOpen && activeRightPanelSurface?.kind === "tasks"}
+                    />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
