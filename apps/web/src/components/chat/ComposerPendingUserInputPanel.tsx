@@ -26,6 +26,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
 import ChatMarkdown from "../ChatMarkdown";
+import { RestoredQuestionNotice } from "~/restoredQuestions/RestoredQuestionNotice";
 
 interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];
@@ -314,6 +315,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       <CollapsiblePanel>
         <ComposerBanner.Scroll>
           <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
+            <RestoredQuestionNotice prompt={prompt} />
             <div id={questionTextId}>
               <ChatMarkdown
                 text={activeQuestion.question}

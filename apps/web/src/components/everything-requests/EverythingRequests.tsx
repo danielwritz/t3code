@@ -59,11 +59,7 @@ import {
   useThreadStatus,
 } from "~/state/entities";
 import { useEnvironmentScope, useEnvironmentScopeDenied } from "~/state/session";
-import {
-  environmentThreadDetails,
-  environmentThreadShells,
-  threadEnvironment,
-} from "~/state/threads";
+import { environmentThreadShells, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -72,6 +68,10 @@ import { ApprovalText } from "../chat/ApprovalText";
 import { BackgroundThreadContext } from "../chat/backgroundThread";
 import { ComposerPendingApprovalActions } from "../chat/ComposerPendingApprovalActions";
 import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputPanel";
+import { isRestoredQuestion } from "~/restoredQuestions/restoredQuestionRule";
+import { pendingRequestsWithRestored } from "~/restoredQuestions/restoredQuestionRequests";
+import { rememberDismissedQuestion } from "~/restoredQuestions/restoredQuestions";
+import { useRestoredQuestionAnswer } from "~/restoredQuestions/useRestoredQuestion";
 import { matchesEverything, useEverythingThread } from "../chat/duetEverything";
 import { PushHooksApprovalDetails } from "../chat/PushHooksApprovalDetails";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
@@ -125,7 +125,7 @@ const needsCardsAtom = Atom.family((key: string) =>
     const threads = get(requestThreadsAtom(key)).filter((thread) => thread.snoozedUntil === null);
     return everythingRequestCards(
       threads,
-      threads.map((thread) => get(environmentThreadDetails.pendingRequestsAtom(thread.ref))),
+      threads.map((thread) => pendingRequestsWithRestored(get, thread.ref)),
     );
   }).pipe(
     Atom.withEquality(sameRequestCards),
@@ -517,6 +517,7 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
     reportFailure: false,
   });
   const dismiss = useAtomCommand(threadEnvironment.dismissUserInput, { reportFailure: false });
+  const answerRestored = useRestoredQuestionAnswer();
   const inFlight = useRef(false);
   const [responding, setResponding] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -578,11 +579,13 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
         ),
       ]),
     );
-    const result = await respond({
-      environmentId,
-      input: { threadId, requestId: input.requestId, answers: answersForProvider },
-    });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+    const result = isRestoredQuestion(input)
+      ? await answerRestored(input, answersForProvider, thread, (_, error) => setError(error))
+      : await respond({
+          environmentId,
+          input: { threadId, requestId: input.requestId, answers: answersForProvider },
+        });
+    if (result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       setError(
         thrownErrorMessage(squashAtomCommandFailure(result), m) ??
           m(msg("Failed to submit user input.")),
@@ -658,6 +661,8 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
 
   const onDismiss = async (requestId: RuntimeRequestId) => {
     if (inFlight.current) return;
+    rememberDismissedQuestion(requestId);
+    if (isRestoredQuestion(input)) return;
     inFlight.current = true;
     setResponding(true);
     setError(null);
