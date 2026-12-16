@@ -449,7 +449,13 @@ export function deriveEverythingTasks(
     tasks.push(entry);
   }
   const lists = groupTasks(tasks, query);
-  return { ...lists, ...groupInbox(tasks, resolve) };
+  // Which job each thread works for, so a message it sends finds that job's row.
+  const jobs = new Map(
+    tasks.flatMap(({ task }): Array<[string, string]> =>
+      task.context ? [[task.key, task.context.job]] : [],
+    ),
+  );
+  return { ...lists, ...groupInbox(tasks, resolve), jobs };
 }
 
 const EPOCH = new Date(0).toISOString();
