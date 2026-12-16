@@ -221,7 +221,7 @@ export function VoiceSettingsPopover(props: {
     `${(settings.silenceMs / 1000).toFixed(2)}s`;
   const activeVoiceLabel = settings.ttsVoice
     ? (availableVoices.find((v) => v.id === settings.ttsVoice)?.name ?? settings.ttsVoice)
-    : gt`Default voice`;
+    : gt`Auto: a new voice for each call`;
   const currentThreadVoiceLabel =
     currentThreadVoice === "__default__"
       ? gt`Use default voice`
@@ -494,7 +494,7 @@ export function VoiceSettingsPopover(props: {
                     <SelectValue>{activeVoiceLabel}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
-                    <SelectItem value="__auto__">{gt`Default voice`}</SelectItem>
+                    <SelectItem value="__auto__">{gt`Auto: a new voice for each call`}</SelectItem>
                     {availableVoices.slice(0, 40).map((voice) => (
                       <SelectItem key={voice.id} value={voice.id}>
                         {voice.name}

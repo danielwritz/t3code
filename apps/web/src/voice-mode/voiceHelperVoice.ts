@@ -1,7 +1,7 @@
-// Fork-only (#43): the fast helper speaks in its own voice, so the ear can tell it from the thread.
+// Fork-only: each call, and the fast helper on it, speaks in a voice of its own.
 import type { SpeechSynthesisCatalog } from "@t3tools/contracts";
 
-import { DEFAULT_KOKORO_VOICE, KOKORO_VOICES, isKokoroVoiceId } from "./localKokoroTts";
+import { DEFAULT_KOKORO_VOICE, KOKORO_VOICES } from "./localKokoroTts";
 import type { ResolvedTtsBackend } from "./voiceNarrationQueue";
 
 /** Preferred order only; a voice is used when the provider's own list has it. */
@@ -69,6 +69,48 @@ function spokenVoice(thread: ResolvedTtsBackend, sources: HelperVoiceSources): s
   );
 }
 
+/** The voices the backend's engine offers, and the one it would use now. Null with no list. */
+function voiceChoices(
+  backend: ResolvedTtsBackend,
+  sources: HelperVoiceSources,
+): {
+  readonly engine: string;
+  readonly available: ReadonlyArray<string>;
+  readonly current: string;
+} | null {
+  if (takesKokoroVoices(backend)) {
+    return {
+      engine: "kokoro",
+      available: KOKORO_VOICES.map((voice) => voice.id),
+      current: spokenVoice(backend, sources) || DEFAULT_KOKORO_VOICE,
+    };
+  }
+  if (backend.provider === "elevenlabs" || backend.provider === "local") {
+    const available = catalogVoices(sources.catalogs[backend.provider], backend.model);
+    return available
+      ? {
+          engine: `${backend.provider}:${backend.model}`,
+          available,
+          current: spokenVoice(backend, sources),
+        }
+      : null;
+  }
+  const voices = sources.systemVoices();
+  const current =
+    voices.find((v) => v.voiceURI === backend.voice || v.name === backend.voice) ??
+    voices.find((v) => v.default) ??
+    voices[0];
+  if (!current) return null;
+  const language = current.lang.slice(0, 2).toLowerCase();
+  return {
+    engine: `system:${language}`,
+    available: voices
+      .filter((v) => v.lang.slice(0, 2).toLowerCase() === language)
+      .map((v) => v.voiceURI),
+    current: current.voiceURI,
+  };
+}
+
 /**
  * The thread's backend with the helper's voice, taken from the provider's own list. With no list,
  * or no other voice in it, the helper keeps the thread's voice and only the screen tells them apart.
@@ -78,46 +120,46 @@ export function fastHelperBackend(
   chosen: string,
   sources: HelperVoiceSources,
 ): ResolvedTtsBackend {
-  const withVoice = (voice: string | null) => (voice ? { ...thread, voice } : thread);
+  const choices = voiceChoices(thread, sources);
+  if (!choices) return thread;
+  const voice = pickDistinctVoice({
+    available: choices.available,
+    avoid: [choices.current],
+    preferred:
+      choices.engine === "kokoro"
+        ? PREFERRED_HELPER_VOICES.kokoro
+        : thread.provider === "elevenlabs"
+          ? PREFERRED_HELPER_VOICES.elevenlabs
+          : [],
+    chosen,
+  });
+  return voice ? { ...thread, voice } : thread;
+}
 
-  if (takesKokoroVoices(thread)) {
-    return withVoice(
-      pickDistinctVoice({
-        available: KOKORO_VOICES.map((voice) => voice.id),
-        avoid: [spokenVoice(thread, sources) || DEFAULT_KOKORO_VOICE],
-        preferred: PREFERRED_HELPER_VOICES.kokoro,
-        ...(isKokoroVoiceId(chosen) ? { chosen } : {}),
-      }),
-    );
-  }
-  if (thread.provider === "elevenlabs" || thread.provider === "local") {
-    const available = catalogVoices(sources.catalogs[thread.provider], thread.model);
-    if (!available) return thread;
-    return withVoice(
-      pickDistinctVoice({
-        available,
-        avoid: [spokenVoice(thread, sources)],
-        ...(thread.provider === "elevenlabs"
-          ? { preferred: PREFERRED_HELPER_VOICES.elevenlabs }
-          : {}),
-        chosen,
-      }),
-    );
-  }
-  const voices = sources.systemVoices();
-  const threadVoice =
-    voices.find((v) => v.voiceURI === thread.voice || v.name === thread.voice) ??
-    voices.find((v) => v.default) ??
-    voices[0];
-  if (!threadVoice) return thread;
-  const language = threadVoice.lang.slice(0, 2).toLowerCase();
-  return withVoice(
-    pickDistinctVoice({
-      available: voices
-        .filter((v) => v.lang.slice(0, 2).toLowerCase() === language)
-        .map((v) => v.voiceURI),
-      avoid: [threadVoice.voiceURI],
-      chosen,
-    }),
-  );
+/** A call's automatic voice, tied to the engine it came from. */
+export interface CallVoice {
+  readonly engine: string;
+  readonly id: string;
+}
+
+/**
+ * The thread's backend with the call's own automatic voice: the one it already has on this engine,
+ * else the next voice in the provider's list from the call's place in line that no other open call
+ * uses. With no list the call speaks as before.
+ */
+export function callVoiceBackend(
+  thread: ResolvedTtsBackend,
+  call: { readonly seq: number; readonly voice?: CallVoice; readonly avoid: ReadonlyArray<string> },
+  sources: HelperVoiceSources,
+): { readonly backend: ResolvedTtsBackend; readonly voice: CallVoice | null } {
+  const choices = voiceChoices(thread, sources);
+  if (!choices || choices.available.length === 0) return { backend: thread, voice: null };
+  const kept =
+    call.voice?.engine === choices.engine && choices.available.includes(call.voice.id)
+      ? call.voice.id
+      : null;
+  const from = call.seq % choices.available.length;
+  const inLine = [...choices.available.slice(from), ...choices.available.slice(0, from)];
+  const id = kept ?? pickDistinctVoice({ available: inLine, avoid: call.avoid }) ?? inLine[0]!;
+  return { backend: { ...thread, voice: id }, voice: { engine: choices.engine, id } };
 }

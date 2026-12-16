@@ -335,6 +335,30 @@ describe("VoiceNarrationQueue", () => {
       await vi.waitFor(() => expect(kokoroCalls).toEqual(["bf_emma"]));
     });
 
+    it("gives each open call its own Kokoro voice and keeps it for the whole call", async () => {
+      const keyA = useVoiceModeStore
+        .getState()
+        .joinThread({ threadRef: refA, title: "Garden lamps" });
+      const keyB = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "local" });
+      const kokoroCalls: string[] = [];
+      const queue = new VoiceNarrationQueue({
+        resolveConnection: () => null,
+        synthesizeLocalKokoro: async (payload) => {
+          kokoroCalls.push(payload.voice);
+          return { url: "blob:x" };
+        },
+        createStreamPlayer: () => ({ kind: "stream", play: async () => {}, stop: () => {} }),
+      });
+      queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
+      say(queue, keyB, "The library opens at nine.");
+      say(queue, keyA, "The garden lamps are on.");
+      say(queue, keyB, "Bring the lamp book back.");
+      await vi.waitFor(() => expect(kokoroCalls).toHaveLength(3));
+      // Second in line takes the second voice; the first call takes the first, which is free.
+      expect(kokoroCalls).toEqual(["af_heart", "am_eric", "af_heart"]);
+    });
+
     it("frees the clip on stop and when a prefetched clip is dropped before it plays", async () => {
       const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
       useVoiceModeStore.getState().updateSettings({ ttsProvider: "auto" });

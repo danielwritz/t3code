@@ -274,9 +274,8 @@ function VoiceThreadWatcher({
         elevenLabsKeyAvailable,
         localCatalog,
       });
-      // The fast helper's automatic voice is picked from the account's own voice list.
-      if (!elevenLabsKeyAvailable || !useVoiceModeStore.getState().settings.fastConversation)
-        return;
+      // Each call's automatic voice, and the fast helper's, come from the account's own voice list.
+      if (!elevenLabsKeyAvailable) return;
       void runEnvironmentSpeech(getSpeechSynthesisModels(prepared, "elevenlabs"), {
         signal: abort.signal,
       }).then(

@@ -421,6 +421,32 @@ describe("voice orb palettes", () => {
     );
   });
 
+  it("gives a call its place in line's look, the next call the next one, never one on screen", () => {
+    const call = (key: string, order: number) => ({ key, seed: key, order });
+    expect(assignThreadOrbAppearance([call("a", 0)]).a).toEqual({
+      palette: "amber",
+      shape: "hexagon",
+    });
+    expect(assignThreadOrbAppearance([call("a", 1)]).a).toEqual({
+      palette: "cyan",
+      shape: "squircle",
+    });
+    expect(assignThreadOrbAppearance([call("a", 9)]).a).toEqual({
+      palette: "mint",
+      shape: ORB_SHAPES.mint,
+    });
+    // A later call that would land on a colour already showing steps past it.
+    const looks = assignThreadOrbAppearance([call("a", 7), call("b", 1)]);
+    expect(looks.a?.palette).toBe("cyan");
+    expect(looks.b?.palette).not.toBe("cyan");
+    expect(looks.b?.shape).not.toBe(looks.a?.shape);
+    // The user's own pick still wins.
+    expect(
+      assignThreadOrbAppearance([call("a", 1)], { overrides: { a: { palette: "rose" } } }).a
+        ?.palette,
+    ).toBe("rose");
+  });
+
   it("applies thread defaults and per-thread picks over auto", () => {
     const seeds = [
       { key: "a", seed: "voice-a" },

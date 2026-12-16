@@ -11,6 +11,7 @@ import {
   type VoiceOrbPalette,
   type VoiceOrbShape,
 } from "./voiceOrbAppearance";
+import type { CallVoice } from "./voiceHelperVoice";
 
 export type VoiceInputMode = "auto" | "direct-audio" | "stt";
 export type VoiceCaptureMode = "hands-free" | "push-to-talk";
@@ -91,7 +92,19 @@ export interface VoiceThreadSession {
   readonly fastUsage?: VoiceFastUsage;
   /** Where the last words went when the fast conversation model heard them first. */
   readonly wordsHandled?: VoiceWordsHandled;
+  /** This call's own automatic look and voice; it stays with the call when the call moves. */
+  readonly look?: VoiceCallLook;
 }
+
+/** Each call opens next in line, so it gets a new colour, shape and voice. */
+export interface VoiceCallLook {
+  readonly seq: number;
+  /** Picked from the provider's list at the call's first spoken line. */
+  readonly voice?: CallVoice;
+}
+
+// A random start, so the first call of the day is not always the same look.
+let nextCallSeq = Math.floor(Math.random() * 720);
 
 /** The fast helper is deciding, the words stayed in the call, or they went on to the thread. */
 export type VoiceWordsHandled =
@@ -208,6 +221,7 @@ export interface VoiceModeState {
         | "directAudioSupported"
         | "fastUsage"
         | "wordsHandled"
+        | "look"
       >
     >,
   ) => void;
@@ -498,6 +512,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
             lastError: null,
             inputRouteLabel: null,
             directAudioSupported: false,
+            look: { seq: nextCallSeq++ },
           };
       const nextOrder = state.sessionOrder.includes(key)
         ? state.sessionOrder
@@ -604,6 +619,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
       lastError: null,
       inputRouteLabel: null,
       directAudioSupported: false,
+      ...(from.look ? { look: from.look } : {}),
     };
     const nextTransferredFrom: Record<string, VoiceTransferredCall> = {};
     for (const [key, entry] of Object.entries(state.transferredFrom)) {
@@ -766,7 +782,8 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
         updated.inputRouteLabel === current.inputRouteLabel &&
         updated.directAudioSupported === current.directAudioSupported &&
         updated.fastUsage === current.fastUsage &&
-        updated.wordsHandled === current.wordsHandled
+        updated.wordsHandled === current.wordsHandled &&
+        updated.look === current.look
       ) {
         return state;
       }
@@ -820,6 +837,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
   },
 
   resetAllForTests: () => {
+    nextCallSeq = 0;
     set(() => ({
       settings: DEFAULT_VOICE_MODE_SETTINGS,
       ...createInitialRuntimeState(),

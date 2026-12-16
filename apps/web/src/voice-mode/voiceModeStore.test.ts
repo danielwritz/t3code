@@ -28,6 +28,27 @@ describe("useVoiceModeStore", () => {
     useVoiceModeStore.getState().resetAllForTests();
   });
 
+  it("gives each new call the next look, and a moved call keeps its own", () => {
+    const store = () => useVoiceModeStore.getState();
+    const keyA = store().joinThread({ threadRef: refA, title: "Garden lamps" });
+    const keyB = store().joinThread({ threadRef: refB, title: "Library" });
+    expect(store().sessions[keyA]?.look).toEqual({ seq: 0 });
+    expect(store().sessions[keyB]?.look).toEqual({ seq: 1 });
+    store().patchSession(keyA, { look: { seq: 0, voice: { engine: "kokoro", id: "am_eric" } } });
+    // Joining again keeps the call; leaving and opening it again makes a new one.
+    store().joinThread({ threadRef: refA, title: "Garden lamps" });
+    expect(store().sessions[keyA]?.look?.seq).toBe(0);
+    const keyC = scopedThreadKey(refC);
+    store().transferCall(keyA, { threadRef: refC, title: "Weather" });
+    expect(store().sessions[keyC]?.look).toEqual({
+      seq: 0,
+      voice: { engine: "kokoro", id: "am_eric" },
+    });
+    store().leaveThread(keyB);
+    store().joinThread({ threadRef: refB, title: "Library" });
+    expect(store().sessions[keyB]?.look).toEqual({ seq: 2 });
+  });
+
   it("supports multiple concurrent voice threads and cleanly shifts mic target", () => {
     const store = useVoiceModeStore.getState();
     const keyA = store.joinThread({ threadRef: refA, title: "Everything Hub" });

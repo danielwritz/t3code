@@ -2,6 +2,7 @@ import type { SpeechSynthesisCatalog } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  callVoiceBackend,
   fastHelperBackend,
   pickDistinctVoice,
   type HelperVoiceSources,
@@ -118,5 +119,39 @@ describe("the fast helper's own voice", () => {
     const thread = backend("elevenlabs", ERIC, "eleven_v4_turbo");
     const list = sources({ catalogs: { elevenlabs: catalog([ERIC, SARAH]) } });
     expect(fastHelperBackend(thread, "", list)).toEqual({ ...thread, voice: SARAH });
+  });
+});
+
+describe("each call's own voice", () => {
+  const thread = backend("elevenlabs", ERIC, "eleven_v4_turbo");
+  const list = sources({ catalogs: { elevenlabs: catalog([ERIC, SARAH, ALICE, "fern"]) } });
+
+  it("takes the next voice in the list for each new call, past voices other calls use", () => {
+    const voiceFor = (seq: number, avoid: ReadonlyArray<string> = []) =>
+      callVoiceBackend(thread, { seq, avoid }, list).voice?.id;
+    expect([0, 1, 2, 3, 4].map((seq) => voiceFor(seq))).toEqual([ERIC, SARAH, ALICE, "fern", ERIC]);
+    expect(voiceFor(1, [SARAH])).toBe(ALICE);
+    // With every voice in use, calls share rather than go silent.
+    expect(voiceFor(1, [ERIC, SARAH, ALICE, "fern"])).toBe(SARAH);
+  });
+
+  it("keeps its voice for the whole call, and picks again only on another engine", () => {
+    const kept = { engine: "elevenlabs:eleven_v4_turbo", id: ALICE };
+    expect(callVoiceBackend(thread, { seq: 0, voice: kept, avoid: [ALICE] }, list).voice).toEqual(
+      kept,
+    );
+    const kokoro = callVoiceBackend(
+      backend("local-kokoro", ""),
+      { seq: 1, voice: kept, avoid: [] },
+      list,
+    );
+    expect(kokoro.voice).toEqual({ engine: "kokoro", id: "af_heart" });
+  });
+
+  it("speaks as before with no voice list", () => {
+    expect(callVoiceBackend(thread, { seq: 3, avoid: [] }, sources())).toEqual({
+      backend: thread,
+      voice: null,
+    });
   });
 });
