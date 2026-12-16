@@ -87,7 +87,14 @@ export interface VoiceThreadSession {
   readonly directAudioSupported: boolean;
   /** What this call's fast conversation model used so far. Absent until its first reply. */
   readonly fastUsage?: VoiceFastUsage;
+  /** Where the last words went when the fast conversation model heard them first. */
+  readonly wordsHandled?: VoiceWordsHandled;
 }
+
+/** The words stayed in the call (the fast helper answered), or went on to the thread. */
+export type VoiceWordsHandled =
+  | { readonly to: "call" }
+  | { readonly to: "thread"; readonly fastFailed: boolean };
 
 export interface VoiceFastUsage {
   readonly model: string;
@@ -190,6 +197,7 @@ export interface VoiceModeState {
         | "inputRouteLabel"
         | "directAudioSupported"
         | "fastUsage"
+        | "wordsHandled"
       >
     >,
   ) => void;
@@ -742,7 +750,8 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
         updated.lastError === current.lastError &&
         updated.inputRouteLabel === current.inputRouteLabel &&
         updated.directAudioSupported === current.directAudioSupported &&
-        updated.fastUsage === current.fastUsage
+        updated.fastUsage === current.fastUsage &&
+        updated.wordsHandled === current.wordsHandled
       ) {
         return state;
       }

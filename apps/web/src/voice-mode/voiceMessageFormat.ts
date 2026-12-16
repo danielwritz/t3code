@@ -64,6 +64,62 @@ const VOICE_TEXT_HINTS: ReadonlyArray<string> = [
   ...LEGACY_VOICE_TEXT_HINTS,
 ];
 
+/** One line of a call's conversation that the thread has not seen yet. */
+export interface VoiceCallContextLine {
+  readonly speaker: "user" | "helper";
+  readonly text: string;
+  /** The helper was cut off; `text` is only what played. */
+  readonly cutOff?: boolean;
+}
+
+const CALL_CONTEXT_OPEN = "[Voice call context:";
+const CALL_CONTEXT_HEAD = `${CALL_CONTEXT_OPEN} what was said on this call before the request above, oldest first. The fast helper is the call's quick assistant for small talk; it does no work. This is background only: act on the request above.`;
+const CALL_CONTEXT_MAX_LINES = 12;
+const CALL_CONTEXT_MAX_CHARS = 1_500;
+const CALL_CONTEXT_LINE_CHARS = 300;
+
+const oneLine = (text: string) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > CALL_CONTEXT_LINE_CHARS
+    ? `${flat.slice(0, CALL_CONTEXT_LINE_CHARS - 1).trimEnd()}…`
+    : flat;
+};
+
+/**
+ * The call's earlier lines, sent after the request so the thread sees what it builds on. The
+ * newest lines win the cap; older ones are dropped and counted.
+ */
+export function voiceCallContextNote(lines: ReadonlyArray<VoiceCallContextLine>): string | null {
+  const rendered = lines.flatMap((line) => {
+    const text = oneLine(line.text);
+    if (!text) return [];
+    const who = line.speaker === "user" ? "User" : "Fast helper";
+    return [`${who}${line.cutOff ? " (cut off)" : ""}: ${text}`];
+  });
+  const kept: string[] = [];
+  let chars = 0;
+  for (let index = rendered.length - 1; index >= 0; index -= 1) {
+    const line = rendered[index]!;
+    if (kept.length >= CALL_CONTEXT_MAX_LINES || chars + line.length > CALL_CONTEXT_MAX_CHARS)
+      break;
+    kept.unshift(line);
+    chars += line.length;
+  }
+  if (kept.length === 0) return null;
+  const dropped = rendered.length - kept.length;
+  const body = dropped > 0 ? [`(${dropped} earlier lines left out)`, ...kept] : kept;
+  return `${CALL_CONTEXT_HEAD}\n${body.join("\n")}]`;
+}
+
+/** The text before a trailing call-context note, or null when the text does not end in one. */
+function withoutCallContext(text: string): string | null {
+  if (!text.endsWith("]")) return null;
+  // The note starts a line; the same words quoted inside a line are not its start.
+  let at = text.lastIndexOf(CALL_CONTEXT_OPEN);
+  while (at > 0 && text[at - 1] !== "\n") at = text.lastIndexOf(CALL_CONTEXT_OPEN, at - 1);
+  return at >= 0 ? text.slice(0, at).trimEnd() : null;
+}
+
 const VOICE_CLIP_NAME = /^voice-[a-z0-9]+\.wav$/i;
 const WAV_HEADER_BYTES = 44;
 const WAV_BYTES_PER_SECOND = 16_000 * 2;
@@ -104,8 +160,14 @@ export function stripVoiceConciseHint(text: string): {
       continue;
     }
     const hint = VOICE_TEXT_HINTS.find((candidate) => rest.endsWith(candidate));
-    if (hint === undefined) break;
-    rest = rest.slice(0, rest.length - hint.length).trimEnd();
+    if (hint !== undefined) {
+      rest = rest.slice(0, rest.length - hint.length).trimEnd();
+      stripped = true;
+      continue;
+    }
+    const beforeContext = withoutCallContext(rest);
+    if (beforeContext === null) break;
+    rest = beforeContext;
     stripped = true;
   }
   return stripped ? { stripped, text: rest } : { stripped, text };

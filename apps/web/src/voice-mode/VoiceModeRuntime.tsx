@@ -45,6 +45,7 @@ import {
 } from "./assistant/voiceEndpointing";
 import { moveVoiceCallBySpeech } from "./voiceCallIntents";
 import { createVoiceToneTracker } from "./voiceTone";
+import { voiceCallContextNote } from "./voiceMessageFormat";
 import { dispatchVoiceUtterance } from "./voiceTurnDispatch";
 
 export interface VoiceRuntimeDrivers {
@@ -86,7 +87,7 @@ export interface VoiceRuntimeDrivers {
   /** Opt-in per-call conversation model (Settings: fast conversation). */
   readonly createFastConversation: (
     queue: VoiceRuntimeDrivers["narrationQueue"],
-  ) => Pick<FastConversation, "sync" | "converse" | "dispose" | "has">;
+  ) => Pick<FastConversation, "sync" | "converse" | "dispose" | "has" | "takeHandoffContext">;
 }
 
 const DEFAULT_RUNTIME_DRIVERS: VoiceRuntimeDrivers = {
@@ -589,7 +590,10 @@ interface VoiceRuntimeRefs {
   readonly resumingHeld: { current: boolean };
   /** Present only while the fast conversation setting is on. */
   readonly fastConversation: {
-    current: Pick<FastConversation, "sync" | "converse" | "dispose" | "has"> | null;
+    current: Pick<
+      FastConversation,
+      "sync" | "converse" | "dispose" | "has" | "takeHandoffContext"
+    > | null;
   };
 }
 
@@ -680,6 +684,11 @@ function createVoiceUtteranceQueue(initial: {
                   converse: (transcript: string) =>
                     refs.fastConversation.current?.converse(threadKey, transcript) ??
                     Promise.resolve("handoff" as const),
+                  handoffContext: (transcript: string) =>
+                    voiceCallContextNote(
+                      refs.fastConversation.current?.takeHandoffContext(threadKey, transcript) ??
+                        [],
+                    ),
                 }
               : {}),
             onStatus: (status) => {
@@ -709,6 +718,7 @@ function createVoiceUtteranceQueue(initial: {
             latestStore.patchSession(threadKey, {
               ...(capturingSameThread ? {} : { phase: "thinking" }),
               inputRouteLabel: result.routeLabel,
+              ...(result.handled ? { wordsHandled: result.handled } : {}),
               lastError: null,
             });
             if (!capturingNow) {
