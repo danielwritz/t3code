@@ -374,8 +374,8 @@ const OPEN_THREAD =
 /**
  * The thread name in a spoken "take me to / open / show me <name>", which changes the screen only.
  * The whole sentence must be the request: a sentence that only mentions a thread opens nothing.
- * `partOfTitle`: the name may be part of a longer title. "Show me the porch light" asks about a
- * thing, not a thread, unless the user says "thread", or "take me to" or "go to".
+ * `partOfTitle`: part of a longer title counts only after "take me to" or with "thread": "show me
+ * the porch light" and "go to the next step" ask about a thing, not a thread.
  */
 export function openThreadTarget(
   utterance: string,
@@ -399,7 +399,7 @@ export function openThreadTarget(
   const match = OPEN_THREAD.exec(text);
   if (!match) return null;
   const rest = text.slice(match[0].length);
-  const partOfTitle = /^(?:take|go)\b/.test(match[1] ?? "") || /\b(?:thread|chat)\b/.test(rest);
+  const partOfTitle = /^take\b/.test(match[1] ?? "") || /\b(?:thread|chat)\b/.test(rest);
   const name = rest
     .trim()
     .replace(/^(?:the|my|our)\b/, "")

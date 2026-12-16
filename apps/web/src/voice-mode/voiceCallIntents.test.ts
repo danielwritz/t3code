@@ -139,6 +139,7 @@ describe("openVoiceThreadBySpeech", () => {
   const hallLamp = thread("thread-hall-lamp", "Hall lamp");
   const shelf = thread("thread-shelf", "Library shelf");
   const porch = thread("thread-porch", "Make the porch light warm white");
+  const steps = thread("thread-steps", "Porch planters next steps");
   const station = {
     threadRef: scopeThreadRef("env-remote" as EnvironmentId, "thread-station" as ThreadId),
     title: "Weather station",
@@ -160,6 +161,7 @@ describe("openVoiceThreadBySpeech", () => {
         hallPlural,
         hallLamp,
         porch,
+        steps,
         station,
       ],
       archived: () => [shelf],
@@ -269,6 +271,7 @@ describe("openVoiceThreadBySpeech", () => {
     "Don't open garden lamps",
     "Is it possible to open garden lamps?",
     "Go to sleep",
+    "Go to the next step",
     "Move this call to Garden lamps",
     "Open garden lamps and make the porch light warm white",
   ])("leaves '%s' to the call", (words) => {
