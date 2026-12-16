@@ -7,7 +7,7 @@ import type {
   OrchestrationV2ShellThreadStatus,
 } from "@t3tools/contracts";
 
-import type { VoiceCallContextLine } from "../voiceMessageFormat";
+import type { VoiceCallContextLine, VoiceCallHandoffContext } from "../voiceMessageFormat";
 import type { VoiceFastUsage } from "../voiceModeStore";
 import type { CallOrigin, VoiceActionReceipt } from "./actionContract";
 import type { VoiceCallMemorySnapshot, VoiceExchange } from "./voiceCallMemory";
@@ -33,7 +33,19 @@ Reply with the words to say aloud, as plain sentences. Start with one tag only w
 - [status] only when the user asks how this thread's work is going; you will hear the answer. You may add one short line to say while you check.
 - [hold] when the user asked you to wait quietly. Write nothing after it.
 - [silent] when nothing should be said, for example "stop talking" or a bare "stop".
-Answer without a tag only for small talk, greetings and thanks, "say that again", and questions the call state above already answers. On this call a note, a wish or feedback is passed on with [handoff]; the thread keeps it. When unsure, use [handoff]: an extra message costs little, a lost one costs a lot.`;
+Answer without a tag only for small talk, greetings and thanks, "say that again", and questions the call state above already answers. On this call a note, a wish or feedback is passed on with [handoff]; the thread keeps it. When unsure, use [handoff]: an extra message costs little, a lost one costs a lot.
+
+What the app does before you hear the words
+- Opens a thread on screen: "take me to", "open", "show me" a thread. It matches names that sound close and asks when two fit.
+- Moves this call: "move this call to" a thread, "back to Everything".
+If such a request still reaches you, use [handoff], so the thread can find it. Never say you cannot do something; use [handoff] instead.`;
+
+/** Said by the helper at every hand-off, so passing words on is never silent. */
+export const HANDOFF_LINE = "I'll pass that on.";
+/** Past this, a helper reply counts as failed and the words go to the thread at once. */
+export const HELPER_REPLY_LIMIT_MS = 8_000;
+/** A helper that starts listening this long after the call began missed the call's first lines. */
+const HELPER_LATE_MS = 10_000;
 
 export function fastConversationInstructions(scope: VoiceCallScope): string {
   return `${voiceInstructionText(scope)}\n\n${REPLY_FORMAT}`;
@@ -117,6 +129,8 @@ export interface FastConversationCall {
   readonly environmentId: string;
   readonly threadId: string;
   readonly title: string;
+  /** Wall-clock time the call began. */
+  readonly joinedAt?: number;
 }
 
 type StatusLookup = Parameters<typeof createVoiceStatusPort>[1];
@@ -155,8 +169,10 @@ interface OpenCall extends FastConversationCall {
   readonly instructions: string;
   usage: VoiceFastUsage | null;
   outcome: FastConversationOutcome | null;
-  /** How many of the call's lines the thread already has, through a hand-off or a fallback. */
-  passedOn: number;
+  /** Wall-clock time this memory began. */
+  readonly openedAt: number;
+  /** Transcript positions of requests already sent to the thread. */
+  readonly sent: Set<number>;
 }
 
 /** A line as the user heard it: an unplayed helper line was never said. */
@@ -210,6 +226,30 @@ export function createFastConversation(deps: FastConversationDeps) {
       .setSession(call.environmentId, { sessionId: call.sessionId, instructions: null })
       .catch(() => {});
 
+  /** The model's reply, or a failure once `HELPER_REPLY_LIMIT_MS` passes. */
+  const askInTime = (
+    call: OpenCall,
+    payload: EnvironmentVoiceConverseRequest,
+    signal: AbortSignal,
+  ) => {
+    const limit = new AbortController();
+    const stop = () => limit.abort();
+    signal.addEventListener("abort", stop, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        limit.abort();
+        reject(new Error("The fast helper took too long."));
+      }, HELPER_REPLY_LIMIT_MS);
+    });
+    return Promise.race([deps.converse(call.environmentId, payload, limit.signal), late]).finally(
+      () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", stop);
+      },
+    );
+  };
+
   const model: VoiceConversationModel = {
     respond: async ({ callId, utterance, memory, signal }) => {
       const call = calls.get(callId);
@@ -218,23 +258,28 @@ export function createFastConversation(deps: FastConversationDeps) {
       const { context } = composeVoiceTurnContext(
         toVoiceCallSnapshot({ callId, scope, memory, nowMs: now(), toIso, timeZone }),
       );
-      const reply = await deps.converse(
-        call.environmentId,
-        {
-          sessionId: call.sessionId,
-          instructions: call.instructions,
-          context,
-          utterance,
-        },
-        signal,
-      );
+      let reply: EnvironmentVoiceConverseResult;
+      try {
+        reply = await askInTime(
+          call,
+          { sessionId: call.sessionId, instructions: call.instructions, context, utterance },
+          signal,
+        );
+      } catch (error) {
+        // A merged utterance or a closed call says nothing; anything else is passed on aloud.
+        if (signal.aborted || calls.get(callId) !== call) throw error;
+        call.outcome = "failed";
+        deps.onError?.(callId, error instanceof Error ? error.message : String(error));
+        return { speech: HANDOFF_LINE, intent: null };
+      }
       if (reply.usage && calls.get(callId) === call) {
         call.usage = addUsage(call.usage, reply.usage, reply.warm);
         deps.onUsage?.(callId, call.usage);
       }
       if (reply.action === "handoff") {
         call.outcome = "handoff";
-        return { speech: "", intent: null };
+        // The server drops any words after [handoff]; the user still hears that it went on.
+        return { speech: HANDOFF_LINE, intent: null };
       }
       call.outcome = "answered";
       return {
@@ -302,9 +347,11 @@ export function createFastConversation(deps: FastConversationDeps) {
             environmentId: call.environmentId,
             threadId: call.threadId,
             title: call.title,
+            ...(call.joinedAt === undefined ? {} : { joinedAt: call.joinedAt }),
             usage: null,
             outcome: null,
-            passedOn: 0,
+            openedAt: wallClock(),
+            sent: new Set(),
           };
           calls.set(call.callId, opened);
           void deps
@@ -349,19 +396,26 @@ export function createFastConversation(deps: FastConversationDeps) {
     memory: (callId: string) => runtime.memory(callId),
 
     /**
-     * The call's lines the thread has not seen, said before `request`, oldest first. Marks them and
-     * the request as passed on, so the next hand-off never repeats them.
+     * Everything the user heard on the call before `request`, both sides, oldest first. Requests
+     * an earlier hand-off sent are kept and marked, so the thread sees the whole recent talk.
      */
-    takeHandoffContext(callId: string, request: string): ReadonlyArray<VoiceCallContextLine> {
+    takeHandoffContext(callId: string, request: string): VoiceCallHandoffContext {
       const call = calls.get(callId);
       const transcript = runtime.memory(callId)?.transcript;
-      if (!call || !transcript) return [];
-      const fresh = transcript.slice(Math.min(call.passedOn, transcript.length));
-      call.passedOn = transcript.length;
+      if (!call || !transcript) return { lines: [], helperSince: null };
       const words = request.trim();
-      const at = fresh.findLastIndex((entry) => entry.role === "user");
-      const isRequest = at >= 0 && words !== "" && fresh[at]!.text.trim().endsWith(words);
-      return (isRequest ? fresh.slice(0, at) : fresh).flatMap((entry) => heardLine(entry) ?? []);
+      const at = transcript.findLastIndex((entry) => entry.role === "user");
+      const isRequest = at >= 0 && words !== "" && transcript[at]!.text.trim().endsWith(words);
+      const lines = (isRequest ? transcript.slice(0, at) : transcript).flatMap(
+        (entry, index): VoiceCallContextLine[] => {
+          const line = heardLine(entry);
+          if (!line) return [];
+          return [call.sent.has(index) ? { ...line, sent: true } : line];
+        },
+      );
+      if (isRequest) call.sent.add(at);
+      const late = call.joinedAt !== undefined && call.openedAt - call.joinedAt > HELPER_LATE_MS;
+      return late ? { lines, helperSince: call.openedAt } : { lines };
     },
 
     /** Whether `callId` is answered here; other calls take today's path untouched. */

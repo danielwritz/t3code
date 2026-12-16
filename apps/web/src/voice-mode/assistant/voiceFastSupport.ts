@@ -10,6 +10,7 @@ interface FastConversationSession {
   readonly threadRef: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
   readonly title: string;
   readonly muted: boolean;
+  readonly joinedAt?: number;
 }
 
 export function supportsFastConversation(config: FastConversationConfig | null | undefined) {
@@ -32,6 +33,7 @@ export function fastConversationCalls(input: {
             threadId: session.threadRef.threadId,
             title: session.title,
             muted: session.muted,
+            ...(session.joinedAt === undefined ? {} : { joinedAt: session.joinedAt }),
           },
         ]
       : [];

@@ -19,10 +19,12 @@ import {
 
 describe("voiceMessageFormat", () => {
   it("sends the call's earlier lines after the request, and the bubble shows only the request", () => {
-    const note = voiceCallContextNote([
-      { speaker: "user", text: "will it rain" },
-      { speaker: "helper", text: "Rain after\n9 PM, so bring the lamps in.", cutOff: true },
-    ]);
+    const note = voiceCallContextNote({
+      lines: [
+        { speaker: "user", text: "will it rain" },
+        { speaker: "helper", text: "Rain after\n9 PM, so bring the lamps in.", cutOff: true },
+      ],
+    });
     expect(note).toBe(
       "[Voice call context: what was said on this call before the request above, oldest first. The fast helper is the call's quick assistant for small talk; it does no work. This is background only: act on the request above.\nUser: will it rain\nFast helper (cut off): Rain after 9 PM, so bring the lamps in.]",
     );
@@ -31,26 +33,50 @@ describe("voiceMessageFormat", () => {
       stripped: true,
       text: "keep the porch lamp off tonight",
     });
-    expect(withoutVoiceCallNotes(`${note}`)).toBe("");
-    expect(voiceCallContextNote([])).toBeNull();
-    expect(voiceCallContextNote([{ speaker: "user", text: "  " }])).toBeNull();
+    expect(withoutVoiceCallNotes(note)).toBe("");
+  });
+
+  it("says plainly when nothing was said before, and when the helper's record is incomplete", () => {
+    const none = voiceCallContextNote({ lines: [{ speaker: "user", text: "  " }] });
+    expect(none).toBe(
+      "[Voice call context: nothing was said on this call before the request above.]",
+    );
+    expect(stripVoiceConciseHint(`dim the lamps\n\n${none}\n\n${BRIEF_VOICE_TEXT_HINT}`)).toEqual({
+      stripped: true,
+      text: "dim the lamps",
+    });
+
+    const late = voiceCallContextNote({
+      lines: [{ speaker: "user", text: "water the ferns", sent: true }],
+      helperSince: Date.parse("2026-12-15T21:14:00.000Z"),
+    });
+    expect(late).toMatch(
+      /\n\(The fast helper began listening at \d{1,2}:\d{2} [AP]M; anything said before that is not listed\.\)\nUser \(already sent\): water the ferns\]$/,
+    );
+    expect(voiceCallContextNote({ lines: [], helperSince: null })).toContain(
+      "(The fast helper has no record of this call, so its earlier lines are not available.)]",
+    );
+    expect(withoutVoiceCallNotes(`dim the lamps\n\n${late}`)).toBe("dim the lamps");
   });
 
   it("keeps the newest lines under the cap and counts the ones left out", () => {
-    const lines = Array.from({ length: 20 }, (_, index) => ({
+    const lines = Array.from({ length: 28 }, (_, index) => ({
       speaker: index % 2 === 0 ? ("user" as const) : ("helper" as const),
       text: `garden line ${index + 1}`,
     }));
-    const note = voiceCallContextNote(lines) ?? "";
+    const note = voiceCallContextNote({ lines });
     expect(note).toContain("(8 earlier lines left out)");
     expect(note).not.toContain("garden line 8\n");
     expect(note).toContain("User: garden line 9");
-    expect(note.endsWith("Fast helper: garden line 20]")).toBe(true);
+    expect(note.endsWith("Fast helper: garden line 28]")).toBe(true);
 
-    const long = voiceCallContextNote(
-      Array.from({ length: 10 }, () => ({ speaker: "user" as const, text: "lamp ".repeat(100) })),
-    );
-    expect(long?.length).toBeLessThan(2_000);
+    const long = voiceCallContextNote({
+      lines: Array.from({ length: 12 }, () => ({
+        speaker: "user" as const,
+        text: "lamp ".repeat(100),
+      })),
+    });
+    expect(long.length).toBeLessThan(3_000);
     expect(long).toContain("earlier lines left out");
   });
 

@@ -368,6 +368,49 @@ export function callMoveTarget(utterance: string): VoiceCallMoveTarget | null {
   return SCREEN_TARGET.test(target) ? { kind: "screen" } : { kind: "named", name: target };
 }
 
+const OPEN_THREAD =
+  /^(?:(?:ok|okay|so|and|now|hey|please|can you|could you|would you|will you|let's|lets|i want to|i'd like to|i wanna) )*(take me (?:over |back )?to|go (?:over |back )?to|show me|open(?: up)?|bring up|pull up|jump to)\b/;
+
+/**
+ * The thread name in a spoken "take me to / open / show me <name>", which changes the screen only.
+ * The whole sentence must be the request: a sentence that only mentions a thread opens nothing.
+ * `partOfTitle`: part of a longer title counts only after "take me to" or with "thread": "show me
+ * the porch light" and "go to the next step" ask about a thing, not a thread.
+ */
+export function openThreadTarget(
+  utterance: string,
+): { readonly name: string; readonly partOfTitle: boolean } | null {
+  if (isHoldOrUnfinished(utterance)) return null;
+  const normalized = normalize(utterance);
+  const text = CORRECTION.test(normalized)
+    ? (normalized.split(CORRECTION).pop()?.trim() ?? "")
+    : normalized;
+  if (
+    text.length === 0 ||
+    NEGATED_CONTROL.test(text) ||
+    CANCELLED.test(text) ||
+    NOT_A_REQUEST.test(text) ||
+    CAPABILITY.test(text)
+  ) {
+    return null;
+  }
+  const control = matchCallControl(text);
+  if (control !== null && control !== "navigate") return null;
+  const match = OPEN_THREAD.exec(text);
+  if (!match) return null;
+  const rest = text.slice(match[0].length);
+  const partOfTitle = /^take\b/.test(match[1] ?? "") || /\b(?:thread|chat)\b/.test(rest);
+  const name = rest
+    .trim()
+    .replace(/^(?:the|my|our)\b/, "")
+    .trim()
+    .replace(/\b(?:please|now|right now|for me|thanks|thank you)$/, "")
+    .trim()
+    .replace(/\b(?:thread|chat)$/, "")
+    .trim();
+  return name.length > 0 ? { name, partOfTitle } : null;
+}
+
 export interface VoiceControlPort {
   readonly apply: (control: VoiceCallControl) => void;
 }

@@ -6,15 +6,18 @@ import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { getCloudSpeechKeys, getSpeechSynthesisModels } from "@t3tools/client-runtime/voice-input";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import { useNavigate } from "@tanstack/react-router";
 import { mSource as m, msg } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentProviders } from "../state/environments";
-import { useServerConfigs, useThreadShell } from "../state/entities";
+import { readThreadShell, useServerConfigs, useThreadShell } from "../state/entities";
 import { readPreparedConnection } from "../state/session";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
+import { buildThreadRouteParams } from "../threadRoutes";
+import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { useVoiceTranscriptionDestination } from "../speech/useEnvironmentSpeechInput";
 import { loopbackOrigin } from "./recording/playbackReference";
 import { observeTranscript, traceCall } from "./recording/evaluation";
@@ -43,7 +46,7 @@ import {
   createVoiceEndpointCoordinator,
   type VoiceUtteranceRef,
 } from "./assistant/voiceEndpointing";
-import { moveVoiceCallBySpeech } from "./voiceCallIntents";
+import { moveVoiceCallBySpeech, openAppVoiceThreadBySpeech } from "./voiceCallIntents";
 import { createVoiceToneTracker } from "./voiceTone";
 import { voiceCallContextNote } from "./voiceMessageFormat";
 import { dispatchVoiceUtterance } from "./voiceTurnDispatch";
@@ -69,6 +72,12 @@ export interface VoiceRuntimeDrivers {
   readonly dispatchUtterance: typeof dispatchVoiceUtterance;
   /** A spoken "move this call to …" or "back to Everything" on the call `fromKey`. */
   readonly moveCallBySpeech: (fromKey: string, words: string) => boolean;
+  /** A spoken "take me to <thread>" on the call `callKey`; `open` shows a thread on screen. */
+  readonly openThreadBySpeech: (
+    callKey: string,
+    words: string,
+    open: (threadRef: VoiceThreadSession["threadRef"]) => Promise<boolean>,
+  ) => boolean;
   readonly narrationQueue: Pick<
     VoiceNarrationQueue,
     | "setEnvironmentCapabilities"
@@ -98,6 +107,7 @@ const DEFAULT_RUNTIME_DRIVERS: VoiceRuntimeDrivers = {
   prewarmSpeech: prewarmVoiceSpeech,
   dispatchUtterance: dispatchVoiceUtterance,
   moveCallBySpeech: moveVoiceCallBySpeech,
+  openThreadBySpeech: openAppVoiceThreadBySpeech,
   narrationQueue: voiceNarrationQueue,
   playChime: playSoftVoiceChime,
   probeLocalKokoro: probeLocalKokoroTts,
@@ -601,6 +611,10 @@ interface VoiceRuntimeRefs {
   readonly held: { current: HeldVoiceStitch | null };
   /** True while the user speaks again on top of a held clip, feeding the same live stream. */
   readonly resumingHeld: { current: boolean };
+  /** Shows a thread on the main screen through the window's router. */
+  readonly openThreadOnScreen: {
+    current: (threadRef: VoiceThreadSession["threadRef"]) => Promise<boolean>;
+  };
   /** Present only while the fast conversation setting is on. */
   readonly fastConversation: {
     current: Pick<
@@ -642,6 +656,7 @@ function createVoiceUtteranceQueue(initial: {
     draining: { current: false },
     held: { current: null },
     resumingHeld: { current: false },
+    openThreadOnScreen: { current: async () => false },
     fastConversation: { current: null },
   };
   const drain = async () => {
@@ -692,6 +707,8 @@ function createVoiceUtteranceQueue(initial: {
             ...(dest.cloudModel ? { cloudSpeechModel: dest.cloudModel } : {}),
             ...(next.liveStream ? { liveStream: next.liveStream } : {}),
             moveCall: (words) => drivers.moveCallBySpeech(threadKey, words),
+            openThread: (words) =>
+              drivers.openThreadBySpeech(threadKey, words, refs.openThreadOnScreen.current),
             ...(store.settings.fastConversation && refs.fastConversation.current?.has(threadKey)
               ? {
                   converse: (transcript: string) => {
@@ -705,8 +722,10 @@ function createVoiceUtteranceQueue(initial: {
                   },
                   handoffContext: (transcript: string) =>
                     voiceCallContextNote(
-                      refs.fastConversation.current?.takeHandoffContext(threadKey, transcript) ??
-                        [],
+                      refs.fastConversation.current?.takeHandoffContext(threadKey, transcript) ?? {
+                        lines: [],
+                        helperSince: null,
+                      },
                     ),
                 }
               : {}),
@@ -1017,8 +1036,10 @@ export function VoiceModeRuntime(
     activeDispatch: activeDispatchRef,
     held: heldStitchRef,
     resumingHeld: resumingHeldRef,
+    openThreadOnScreen: openThreadOnScreenRef,
     fastConversation: fastConversationRef,
   } = queue.refs;
+  const navigate = useNavigate();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps imperative mic callback refs synchronized with live atoms
   useEffect(() => {
@@ -1026,9 +1047,21 @@ export function VoiceModeRuntime(
     providersRef.current = providersByEnv;
     targetShellRef.current = targetShell;
     speechDestRef.current = speechDestination;
+    openThreadOnScreenRef.current = (threadRef) =>
+      navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(
+          resolveThreadOpenRoute(threadRef, readThreadShell(threadRef), false),
+        ),
+      }).then(
+        () => true,
+        () => false,
+      );
   }, [
     drivers,
     driversRef,
+    navigate,
+    openThreadOnScreenRef,
     providersByEnv,
     providersRef,
     speechDestination,

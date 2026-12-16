@@ -1,7 +1,12 @@
 import type { EnvironmentVoiceConverseResult } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { createFastConversation, fastConversationInstructions } from "./voiceFastConversation";
+import {
+  createFastConversation,
+  fastConversationInstructions,
+  HANDOFF_LINE,
+  HELPER_REPLY_LIMIT_MS,
+} from "./voiceFastConversation";
 
 const usage = {
   model: "claude-haiku-5-5",
@@ -14,7 +19,7 @@ const usage = {
 };
 
 function setup(
-  replies: Record<string, EnvironmentVoiceConverseResult | Error>,
+  replies: Record<string, EnvironmentVoiceConverseResult | Error | "no answer">,
   status: "running" | null = "running",
 ) {
   const spoken: Array<readonly [string, string]> = [];
@@ -33,6 +38,7 @@ function setup(
       instructions.push(payload.instructions);
       const reply = replies[payload.utterance];
       if (!reply) return Promise.reject(new Error("no reply"));
+      if (reply === "no answer") return new Promise<never>(() => {});
       return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply);
     },
     setSession: (_environmentId, payload) => {
@@ -100,7 +106,12 @@ describe("fast conversation", () => {
     expect(await fast.converse("forecast", "what is on the reading list")).toBe("failed");
     expect(await fast.converse("closed-call", "will it rain")).toBe("handoff");
 
-    expect(spoken).toEqual([["forecast", "Rain after 9 PM."]]);
+    // A hand-off and a failure each say one short line, so passing words on is never silent.
+    expect(spoken).toEqual([
+      ["forecast", "Rain after 9 PM."],
+      ["forecast", HANDOFF_LINE],
+      ["forecast", HANDOFF_LINE],
+    ]);
     expect(totals).toEqual([
       ["forecast", 1, 1, 0.001],
       ["forecast", 2, 1, 0.002],
@@ -202,31 +213,67 @@ describe("fast conversation", () => {
     expect(instructions.at(-1)).toBe(opened);
   });
 
-  it("passes the call's unseen lines on with each hand-off, once and in order", async () => {
+  it("says it is passing words on when the helper is too slow, and only once", async () => {
+    vi.useFakeTimers();
+    using _clock = { [Symbol.dispose]: () => void vi.useRealTimers() };
+    const { fast, spoken } = setup({ "is the greenhouse warm": "no answer" });
+
+    const outcome = fast.converse("forecast", "is the greenhouse warm");
+    await vi.advanceTimersByTimeAsync(HELPER_REPLY_LIMIT_MS - 1);
+    expect(spoken).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toBe("failed");
+    expect(spoken).toEqual([["forecast", HANDOFF_LINE]]);
+  });
+
+  it("passes the call's recent talk, both sides, with every hand-off, earlier requests included", async () => {
     const { fast } = setup({
       "will it rain": answer("Rain after 9 PM."),
       "the porch lamp feels too bright": answer("", "handoff"),
       "say that again": answer("Rain after 9 PM."),
       "keep the garden lamp on a timer": answer("", "handoff"),
     });
-    const lines = (request: string) => fast.takeHandoffContext("forecast", request);
+    const take = (request: string) => fast.takeHandoffContext("forecast", request);
 
     await fast.converse("forecast", "will it rain");
     expect(await fast.converse("forecast", "the porch lamp feels too bright")).toBe("handoff");
-    expect(lines("the porch lamp feels too bright")).toEqual([
-      { speaker: "user", text: "will it rain" },
-      { speaker: "helper", text: "Rain after 9 PM." },
-    ]);
+    expect(take("the porch lamp feels too bright")).toEqual({
+      lines: [
+        { speaker: "user", text: "will it rain" },
+        { speaker: "helper", text: "Rain after 9 PM." },
+      ],
+    });
 
     await fast.converse("forecast", "say that again");
     await fast.converse("forecast", "keep the garden lamp on a timer");
-    // Lines an earlier hand-off sent, and that request itself, are never sent again.
-    expect(lines("keep the garden lamp on a timer")).toEqual([
-      { speaker: "user", text: "say that again" },
-      { speaker: "helper", text: "Rain after 9 PM." },
-    ]);
-    expect(lines("anything else")).toEqual([]);
-    expect(fast.takeHandoffContext("closed-call", "will it rain")).toEqual([]);
+    expect(take("keep the garden lamp on a timer")).toEqual({
+      lines: [
+        { speaker: "user", text: "will it rain" },
+        { speaker: "helper", text: "Rain after 9 PM." },
+        { speaker: "user", text: "the porch lamp feels too bright", sent: true },
+        { speaker: "helper", text: HANDOFF_LINE },
+        { speaker: "user", text: "say that again" },
+        { speaker: "helper", text: "Rain after 9 PM." },
+      ],
+    });
+  });
+
+  it("says when the helper missed the call's start or has no record of the call", async () => {
+    const { fast, call } = setup({ "dim the lamps": answer("", "handoff") });
+    const begun = Date.parse("2026-12-15T21:14:00.000Z");
+    fast.sync({
+      calls: [{ ...call("forecast"), callId: "garden", joinedAt: begun - 60_000 }],
+      micCallId: "garden",
+    });
+    await fast.converse("garden", "dim the lamps");
+    expect(fast.takeHandoffContext("garden", "dim the lamps")).toEqual({
+      lines: [],
+      helperSince: begun,
+    });
+    expect(fast.takeHandoffContext("closed-call", "will it rain")).toEqual({
+      lines: [],
+      helperSince: null,
+    });
   });
 
   it("sends the same context when the fast reply fails and the thread answers instead", async () => {
@@ -236,10 +283,12 @@ describe("fast conversation", () => {
     });
     await fast.converse("forecast", "which shelf holds the atlas");
     expect(await fast.converse("forecast", "list the new library books")).toBe("failed");
-    expect(fast.takeHandoffContext("forecast", "list the new library books")).toEqual([
-      { speaker: "user", text: "which shelf holds the atlas" },
-      { speaker: "helper", text: "Shelf four." },
-    ]);
+    expect(fast.takeHandoffContext("forecast", "list the new library books")).toEqual({
+      lines: [
+        { speaker: "user", text: "which shelf holds the atlas" },
+        { speaker: "helper", text: "Shelf four." },
+      ],
+    });
   });
 
   it("leaves out helper lines the user never heard", async () => {
@@ -253,9 +302,9 @@ describe("fast conversation", () => {
     });
     await fast.converse("forecast", "will it rain");
     await fast.converse("forecast", "move the lamp job to Friday");
-    expect(fast.takeHandoffContext("forecast", "move the lamp job to Friday")).toEqual([
-      { speaker: "user", text: "will it rain" },
-    ]);
+    expect(fast.takeHandoffContext("forecast", "move the lamp job to Friday")).toEqual({
+      lines: [{ speaker: "user", text: "will it rain" }],
+    });
   });
 
   it("tells the model to pass on feedback, decisions and doubt, and keep only small talk", () => {
