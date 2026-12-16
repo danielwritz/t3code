@@ -4,10 +4,11 @@ import type {
   EnvironmentVoiceConverseRequest,
   EnvironmentVoiceConverseResult,
   EnvironmentVoiceConverseSessionRequest,
+  OrchestrationV2ShellThreadStatus,
 } from "@t3tools/contracts";
 
 import type { VoiceFastUsage } from "../voiceModeStore";
-import type { CallOrigin } from "./actionContract";
+import type { CallOrigin, VoiceActionReceipt } from "./actionContract";
 import type { VoiceCallMemorySnapshot } from "./voiceCallMemory";
 import {
   createVoiceCallRuntime,
@@ -34,6 +35,28 @@ Reply with the words to say aloud, as plain sentences. Start with one tag only w
 
 export function fastConversationInstructions(scope: VoiceCallScope): string {
   return `${voiceInstructionText(scope)}\n\n${REPLY_FORMAT}`;
+}
+
+const STATUS_LINES: Readonly<Record<OrchestrationV2ShellThreadStatus, string>> = {
+  idle: "is not working on anything right now",
+  preparing: "is about to start",
+  queued: "is about to start",
+  starting: "is about to start",
+  running: "is working right now",
+  waiting: "is waiting before it can go on",
+  completed: "has finished its last work",
+  interrupted: "was stopped",
+  cancelled: "was stopped",
+  rolled_back: "was stopped",
+  failed: "stopped because of an error",
+};
+
+/** What the call says after a status check. */
+function statusLine(receipt: VoiceActionReceipt, title: string): string {
+  const line = STATUS_LINES[receipt.summary as OrchestrationV2ShellThreadStatus];
+  if (receipt.state === "complete" && line) return `${title} ${line}.`;
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- spoken in English, like the call runtime's other lines
+  return `I could not check on ${title} just now. Ask me again, or open the thread to see it.`;
 }
 
 /** The #43 → #44 mapping: one call's memory as the context composer's snapshot. */
@@ -66,7 +89,10 @@ export function toVoiceCallSnapshot(input: {
     jobs: memory.jobs.map((job) => ({
       requestId: job.requestId,
       label: job.label,
-      sourceTitle: job.threadId,
+      sourceTitle:
+        input.scope.kind === "thread" && job.threadId === input.scope.threadId
+          ? input.scope.threadTitle
+          : job.threadId,
       ownerCallId: callId,
       state: job.state,
       receipt: null,
@@ -217,6 +243,12 @@ export function createFastConversation(deps: FastConversationDeps) {
     model,
     speaker: deps.speaker,
     newId: deps.newId,
+    nameThread: (callId, threadId) => {
+      const call = calls.get(callId);
+      return call?.threadId === threadId ? call.title : "that thread";
+    },
+    describeReceipt: (receipt) =>
+      statusLine(receipt, calls.get(receipt.callId)?.title ?? "that thread"),
     now,
     hooks: {
       onFirstPhrase: (callId) => deps.onFirstPhrase?.(callId),

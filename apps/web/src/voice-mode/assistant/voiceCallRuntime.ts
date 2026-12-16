@@ -97,6 +97,8 @@ export interface VoiceCallRuntimeDeps {
   readonly speaker: VoiceSpeakerPort;
   readonly newId: () => string;
   readonly describeReceipt?: (receipt: VoiceActionReceipt, topic: string) => string;
+  /** The title to say and show for a thread; the raw id when the host has none. */
+  readonly nameThread?: (callId: string, threadId: string) => string;
   readonly now?: () => number;
   readonly hooks?: VoiceCallHooks;
 }
@@ -163,6 +165,7 @@ function attempt<A>(run: () => Promise<A>): Promise<A> {
 export function createVoiceCallRuntime(deps: VoiceCallRuntimeDeps) {
   const { createPort, model, speaker, newId, hooks = {} } = deps;
   const describeReceipt = deps.describeReceipt ?? describeReceiptDefault;
+  const nameThread = deps.nameThread ?? ((_callId, threadId) => threadId);
   const now = deps.now ?? (() => performance.now());
   const calls = new Map<string, CallState>();
   const captures = new Map<string, CaptureState>();
@@ -294,7 +297,7 @@ export function createVoiceCallRuntime(deps: VoiceCallRuntimeDeps) {
 
   const submit = (callId: string, call: CallState, threadId: string) => {
     const requestId = newId();
-    const label = `status of ${threadId}`;
+    const label = `status of ${nameThread(callId, threadId)}`;
     const action: VoiceStatusIntent = { kind: "status", threadId };
     const abort = new AbortController();
     call.requests.set(requestId, abort);
@@ -332,7 +335,7 @@ export function createVoiceCallRuntime(deps: VoiceCallRuntimeDeps) {
         const requestId = submit(callId, call, resolved.threadId);
         call.memory.setSubject({ kind: "job", requestId });
         if (resolved.threadId !== intent.action.threadId)
-          speech = `Checking status of ${resolved.threadId}.`;
+          speech = `Checking status of ${nameThread(callId, resolved.threadId)}.`;
       }
     }
     if (speech) reply(callId, call, speech);

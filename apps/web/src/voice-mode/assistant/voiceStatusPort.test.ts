@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { CallOrigin, VoiceActionReceipt, VoiceActionRequest } from "./actionContract";
-import { createVoiceStatusPort } from "./voiceStatusPort";
+import { createVoiceStatusPort, withCurrentGroup } from "./voiceStatusPort";
 
 const origin: CallOrigin = {
   callId: "local-call",
@@ -102,6 +102,32 @@ describe("call-bound status lookup", () => {
       ["failed", undefined],
       ["failed", undefined],
     ]);
+  });
+
+  it("asks with the thread's group as it is now, and answers under the call's own origin", async () => {
+    const ungrouped = { ...origin, groupId: null };
+    let group: string | null = "garden beds";
+    // Like the server: no answer unless the request names the thread's own group.
+    const server = vi.fn(async (input: VoiceActionRequest) =>
+      input.origin.groupId === group
+        ? { ...reply(input.requestId), origin: { ...input.origin } }
+        : null,
+    );
+    const port = createVoiceStatusPort(
+      ungrouped,
+      withCurrentGroup(server, () => group),
+    );
+    const states: string[] = [];
+    port.subscribe((receipt) => states.push(receipt.state));
+    const ask = async (requestId: string) => {
+      await port.submit({ ...request(requestId), origin: ungrouped }, new AbortController().signal);
+      await vi.waitFor(() => expect(states.length).toBe(server.mock.calls.length));
+    };
+    await ask("grouped");
+    group = null;
+    await ask("moved out");
+    expect(states).toEqual(["complete", "complete"]);
+    expect(server.mock.calls.map(([input]) => input.origin.groupId)).toEqual(["garden beds", null]);
   });
 
   it("refuses every action but a status read, so a model cannot approve or launch here", async () => {

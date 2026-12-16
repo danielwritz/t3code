@@ -1,5 +1,5 @@
 import type { EnvironmentVoiceConverseResult } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createFastConversation } from "./voiceFastConversation";
 
@@ -13,7 +13,10 @@ const usage = {
   durationMs: 900,
 };
 
-function setup(replies: Record<string, EnvironmentVoiceConverseResult | Error>) {
+function setup(
+  replies: Record<string, EnvironmentVoiceConverseResult | Error>,
+  status: "running" | null = "running",
+) {
   const spoken: Array<readonly [string, string]> = [];
   const contexts: Array<readonly [string, string]> = [];
   const lookups: string[] = [];
@@ -39,12 +42,14 @@ function setup(replies: Record<string, EnvironmentVoiceConverseResult | Error>) 
     },
     bindStatus: () => async (request) => {
       lookups.push(`${request.origin.callId}:${request.action.threadId}`);
-      return {
-        requestId: request.requestId,
-        origin: request.origin,
-        threadId: request.action.threadId,
-        status: "running",
-      };
+      return (
+        status && {
+          requestId: request.requestId,
+          origin: request.origin,
+          threadId: request.action.threadId,
+          status,
+        }
+      );
     },
     speaker: {
       speak: (callId, text) => {
@@ -123,6 +128,24 @@ describe("fast conversation", () => {
       "which shelf holds the atlas",
       "Shelf four.",
     ]);
+  });
+
+  it.each([
+    ["running", "Forecast job is working right now."],
+    [
+      null,
+      "I could not check on Forecast job just now. Ask me again, or open the thread to see it.",
+    ],
+  ] as const)("says a %s status with the thread's name, never its id", async (status, line) => {
+    const { fast, spoken, contexts } = setup(
+      { "how is it going": answer("", "status"), "will it rain": answer("Rain after 9 PM.") },
+      status,
+    );
+    await fast.converse("forecast", "how is it going");
+    await vi.waitFor(() => expect(spoken).toEqual([["forecast", line]]));
+    await fast.converse("forecast", "will it rain");
+    expect(contexts.at(-1)?.[1]).toContain("status of Forecast job");
+    expect(contexts.at(-1)?.[1]).not.toContain("thread-forecast");
   });
 
   it("gives each call its own model session and ends it with the call", async () => {
