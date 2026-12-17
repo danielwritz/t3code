@@ -812,6 +812,18 @@ describe("Everything queue", () => {
     ]);
   });
 
+  it("shows a thread the user stopped as Stopped, and keeps a stopped helper out of its tile", () => {
+    const mine = added("Mine", { status: "interrupted" });
+    const { tiles } = deriveEverythingTasks(
+      [root, mine, helperOf("Worker", { status: "interrupted" }, mine.id)],
+      owner,
+      "",
+    );
+    expect(tiles).toMatchObject([
+      { task: { threadId: mine.id, mark: "failed", failed: false }, helpers: [] },
+    ]);
+  });
+
   it("tells the user only about Everything's own jobs, unseen, and folds each job to one row", () => {
     const everything = owner;
     const ended = (status: string, lastVisitedAt?: string) => ({

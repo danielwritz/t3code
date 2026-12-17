@@ -149,7 +149,7 @@ function useTileLine() {
   const words = useMarkWords();
   return (task: DuetTask) => {
     if (task.mark === "unknown") return gt`State not known: its machine is out of reach`;
-    if (task.mark === "failed") return gt`Stopped with an error`;
+    if (task.mark === "failed") return task.failed ? gt`Stopped with an error` : gt`Stopped`;
     const line = task.line;
     if (line === null) return words[task.mark];
     if (line.kind === "said") return line.text;
@@ -197,7 +197,7 @@ function MapTile({
   const [all, setAll] = useState(false);
   const { task, helpers } = tile;
   const asks = task.mark === "needs";
-  const failed = task.mark === "failed";
+  const failed = task.mark === "failed" && task.failed;
   const more = helpers.length - helperLimit;
   return (
     <li

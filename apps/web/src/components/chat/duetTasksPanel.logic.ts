@@ -309,7 +309,10 @@ function taskFromShell(
     row?.completedAt ?? shell?.latestRunCompletedAt ?? shell?.updatedAt ?? row?.updatedAt;
   const directStop = !row && shell && shell.status !== "queued" && !shell.latestRunStopRequested;
   const output = agent?.result ?? (last?.role === "assistant" ? last.text : null);
-  const mark = markOf(state, failed, status, shell);
+  // Stop or a restart interrupts a run: its own tile says Stopped, never Done like a finished one.
+  const stopped =
+    !helper && state === "resolved" && (status === "interrupted" || status === "cancelled");
+  const mark = stopped ? "failed" : markOf(state, failed, status, shell);
   const task: DuetTask = {
     key,
     threadId,
