@@ -133,6 +133,7 @@ describe("call helper", () => {
     const call = setup([
       '{work new "tide table"} On it.',
       "{told R1} Low tide is at 6:12 tomorrow.",
+      "Low tide is at 6:12 tomorrow.",
     ]);
     await call.say("Find the tide table");
     await vi.runAllTicks();
@@ -146,6 +147,8 @@ describe("call helper", () => {
       'R1 "tide table" in "Tide table": done: "Low tide is at 6:12 tomorrow."',
     );
     expect(call.helper.requests()[0]).toMatchObject({ told: "yes", state: "done" });
+    // A bare reaction whose reply only repeats it says nothing and sends nothing.
+    expect(await call.say("Useful.")).toEqual({ speech: "", hold: false, handoff: false });
   });
 
   it("says the thread's own line when the helper changes a number", async () => {

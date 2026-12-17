@@ -663,7 +663,6 @@ export function createCallHelper(deps: CallHelperDeps) {
     speech = `${speech}${waitLine(started)}`.trim();
     const told = items.filter((n) => n.state === "told").map((n) => n.req);
     const line = [speech, ...reads].filter(Boolean).join(" ");
-    if (!line && !tags.length) return handOff(words);
     if (line) lineJobs.set(line, told);
     return { speech: line, hold: false, handoff: false };
   };
