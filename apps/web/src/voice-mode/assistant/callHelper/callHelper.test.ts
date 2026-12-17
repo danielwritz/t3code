@@ -215,6 +215,22 @@ describe("call helper", () => {
     expect(reply.speech).toBe("Green it is.");
   });
 
+  it("an answer sent to the thread that asked is never also handed to the call thread", async () => {
+    const call = setup([
+      '{work new "fence paint"} On it.',
+      "{ask R1} The fence paint asks: green or blue?",
+      '{answer R1 "green"} The user picked green.',
+    ]);
+    await call.say("Paint the fence");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", { kind: "done", text: "Question: Green or blue?" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    const reply = await call.say("Green.");
+    await vi.runAllTicks();
+    expect(reply.handoff).toBe(false);
+    expect(call.sent.map((x) => x.threadId)).toEqual(["thread-1"]);
+  });
+
   it("sends a short answer to every part when the user says it is for all of them", async () => {
     const call = setup([
       '{work new "lamps"} On it.',

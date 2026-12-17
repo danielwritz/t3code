@@ -2,7 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { EnvironmentId, MessageId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
-import { boardThreads, createStopper, sendTurnInput } from "./callHelperHost";
+import { boardThreads, createStopper, sendPlan, sendTurnInput } from "./callHelperHost";
 
 it("sends the helper's words in the target thread's own mode", () => {
   const shell = {
@@ -88,4 +88,20 @@ it("stops with a note when the words joined a running turn, and interrupts only 
   stopper.sent("mulch", false);
   await stopper.stop("mulch", "order mulch");
   expect(interrupted).toEqual(["mulch"]);
+});
+
+it("steers words into a busy thread's running turn and queues them in an idle one", () => {
+  const latestRun = { runId: "run-7" } as EnvironmentThreadShell["latestRun"];
+  const idle = { runtime: null, latestRun, hasPendingApprovals: false, hasPendingUserInput: false };
+  const busy = { ...idle, runtime: { status: "running" } as EnvironmentThreadShell["runtime"] };
+  expect(sendPlan(busy)).toEqual({
+    dispatchMode: "steer",
+    joinsRunningTurn: true,
+    baselineRunId: null,
+  });
+  expect(sendPlan(idle)).toEqual({
+    dispatchMode: "queue",
+    joinsRunningTurn: false,
+    baselineRunId: "run-7",
+  });
 });

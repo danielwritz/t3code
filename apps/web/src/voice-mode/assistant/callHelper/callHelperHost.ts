@@ -38,7 +38,9 @@ import type { ThreadSettled } from "./callHelper";
 /** A finished turn's reply may still be loading; past this the helper hears what is there. */
 const REPLY_WAIT_MS = 10_000;
 const BUSY = new Set(["preparing", "queued", "starting", "running"]);
-const stateOf = (shell: EnvironmentThreadShell) =>
+const stateOf = (
+  shell: Pick<EnvironmentThreadShell, "runtime" | "hasPendingApprovals" | "hasPendingUserInput">,
+) =>
   shell.hasPendingApprovals || shell.hasPendingUserInput
     ? "waiting"
     : (shell.runtime?.status ?? "idle");
@@ -147,6 +149,24 @@ export function createStopper(io: {
         `The user cancelled this on the call: "${topic}". Drop only that and go on with your other work.`,
       );
     },
+  };
+}
+
+/**
+ * How words reach an existing thread, like today's voice: a busy thread takes them into the turn
+ * it is running, so they are part of that turn; an idle thread starts a turn of their own.
+ */
+export function sendPlan(
+  shell: Pick<
+    EnvironmentThreadShell,
+    "runtime" | "latestRun" | "hasPendingApprovals" | "hasPendingUserInput"
+  >,
+) {
+  const busy = BUSY.has(stateOf(shell));
+  return {
+    dispatchMode: busy ? ("steer" as const) : ("queue" as const),
+    joinsRunningTurn: busy,
+    baselineRunId: busy ? null : (shell.latestRun?.runId ?? null),
   };
 }
 
@@ -311,11 +331,15 @@ export const appCallHelperHost =
         const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
         const shell = readThreadShell(ref);
         if (!shell) throw new Error("That thread is not loaded.");
-        stopper.sent(threadId, BUSY.has(stateOf(shell)));
-        watch(ref, shell.latestRun?.runId ?? null);
+        const plan = sendPlan(shell);
+        stopper.sent(threadId, plan.joinsRunningTurn);
+        watch(ref, plan.baselineRunId);
         await run(threadEnvironment.startTurn, {
           environmentId,
-          input: sendTurnInput(shell, text, newMessageId(), new Date().toISOString()),
+          input: {
+            ...sendTurnInput(shell, text, newMessageId(), new Date().toISOString()),
+            dispatchMode: plan.dispatchMode,
+          },
         });
       },
       stop: (threadId, topic) => stopper.stop(threadId, topic),

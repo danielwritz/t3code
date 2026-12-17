@@ -584,7 +584,12 @@ export function createCallHelper(deps: CallHelperDeps) {
     let tags = read.tags;
     let speech = read.speech;
     // No words and no known tag (empty, unknown or cut off): the call thread gets the words.
-    if (read.guard === "tag spoken as words" || (!read.tags.length && !read.speech.trim()))
+    // An answer sent to the thread that asked is work done, even with nothing to say.
+    const answers = () => readNewsTags(raw).answers.length > 0;
+    if (
+      read.guard === "tag spoken as words" ||
+      (!read.tags.length && !read.speech.trim() && !answers())
+    )
       return handOff(words);
     if (read.guard === "too long") {
       if (!tags.length) return { speech: LOST_LINE, hold: false, handoff: false };
@@ -674,7 +679,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     const told = items.filter((n) => n.state === "told").map((n) => n.req);
     const line = [speech, ...reads].filter(Boolean).join(" ");
     // Nothing to say and nothing done hands off, unless the repeat filter emptied it on purpose.
-    if (!line && !tags.length && !unfiltered.trim()) return handOff(words);
+    if (!line && !tags.length && !unfiltered.trim() && !answers()) return handOff(words);
     if (line) lineJobs.set(line, told);
     return { speech: line, hold: false, handoff: false };
   };
