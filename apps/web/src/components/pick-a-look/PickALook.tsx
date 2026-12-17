@@ -17,6 +17,7 @@ import { useAssetUrlState } from "~/assets/assetUrls";
 import { observeResize } from "~/lib/observeResize";
 import { cn, randomUUID } from "~/lib/utils";
 import { ZoomableImage, type ZoomableImageHandle } from "../chat/ZoomableImage";
+import { resolveProtocolRelativeMediaUrl } from "../media/mediaContent";
 import { Button } from "../ui/button";
 import { usePortalContainer } from "../ui/portal-container";
 import { Textarea } from "../ui/textarea";
@@ -128,18 +129,20 @@ function LookName({ look }: { look: Look }) {
   );
 }
 
+type Picture = Pick<Look, "alt" | "source">;
+
 /** A local picture loads through the asking thread's machine, as chat pictures do. */
 function LookSrc({
   look,
   thread,
   children,
 }: {
-  look: Look;
+  look: Picture;
   thread: ScopedThreadRef;
   children: (src: string | null) => ReactNode;
 }) {
   return look.source._tag === "Direct" ? (
-    children(look.source.uri)
+    children(resolveProtocolRelativeMediaUrl(look.source.uri))
   ) : (
     <HostLookSrc path={look.source.path} thread={thread}>
       {children}
@@ -164,12 +167,12 @@ function HostLookSrc({
   return children(state._tag === "Success" ? state.url : null);
 }
 
-function LookPicture({
+export function LookPicture({
   look,
   thread,
   className,
 }: {
-  look: Look;
+  look: Picture;
   thread: ScopedThreadRef;
   className: string;
 }) {
@@ -209,7 +212,7 @@ function chatSpace(from: HTMLElement) {
   return `${Math.round(panel.top)},${Math.round(view.innerWidth - panel.left)}`;
 }
 
-function useChatSpace(from: HTMLElement) {
+export function useChatSpace(from: HTMLElement) {
   const space = useSyncExternalStore(
     (onChange) => {
       const view = from.ownerDocument.defaultView;
@@ -238,7 +241,7 @@ const ARROWS: Record<string, readonly [number, number]> = {
 
 const clamp = (value: number) => Math.min(100, Math.max(0, value));
 
-function LookBigView({
+export function LookBigView({
   looks,
   question,
   thread,
@@ -249,11 +252,19 @@ function LookBigView({
   onSendNotes,
   start,
   from,
+  anchor = from,
   onClose,
-}: LookProps & { start: number; from: HTMLElement; onClose: () => void }) {
+}: LookProps & {
+  start: number;
+  /** Gets focus back when the view closes. */
+  from: HTMLElement;
+  /** Inside the Tasks panel, so the view fills the chat space beside it. */
+  anchor?: HTMLElement;
+  onClose: () => void;
+}) {
   const gt = useGT();
   const container = usePortalContainer();
-  const space = useChatSpace(from);
+  const space = useChatSpace(anchor);
   const noteFieldId = useId();
   const draftKey = userInputDraftKey(thread.environmentId, thread.threadId, requestId);
   const notes = useLookNotes(draftKey, questionId);
@@ -279,7 +290,7 @@ function LookBigView({
     setZoom(1);
   };
   const choose = () => {
-    if (done || disabled) return;
+    if (done || disabled || look.loose) return;
     setDone(true);
     onChoose(look.value);
     setOpen(false);
@@ -632,11 +643,13 @@ function LookBigView({
             )}
           </div>
           <div className="mt-3 flex shrink-0 flex-col gap-2 border-t border-border px-4 py-3 sm:flex-row sm:items-center">
-            <Button disabled={disabled || done} onClick={choose}>
-              <T>
-                Choose <Var>{look.name}</Var>
-              </T>
-            </Button>
+            {look.loose ? null : (
+              <Button disabled={disabled || done} onClick={choose}>
+                <T>
+                  Choose <Var>{look.name}</Var>
+                </T>
+              </Button>
+            )}
             <Button
               variant="outline"
               disabled={disabled || done || count === 0}

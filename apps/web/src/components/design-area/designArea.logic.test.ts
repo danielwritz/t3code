@@ -1,0 +1,267 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { designModel, turnBefore } from "./designArea.logic";
+
+const question = (labels: string[], header = "Lamp") => ({
+  header,
+  question: "Which lamp suits the garden path?",
+  options: labels.map((label) => ({ label, description: `About ${label}` })),
+});
+
+const pictureNames = (texts: string[], labels: string[], header?: string, inSet = false) => {
+  const model = designModel(question(labels, header), texts, inSet);
+  return {
+    options: model.options.map((option) => option.picture?.alt ?? null),
+    shown: model.shown.map((picture) => picture.alt),
+  };
+};
+
+describe("turnBefore", () => {
+  const row = (item: {
+    type: string;
+    id: string;
+    runId: string | null;
+    status?: string;
+    requestId?: string;
+    toolName?: string;
+    output?: unknown;
+  }) => ({ item });
+  const sent = (id: string, runId: string, text: string) =>
+    row({
+      type: "dynamic_tool",
+      id,
+      runId,
+      status: "completed",
+      toolName: "t3-code.send_to_user",
+      output: { sentMessage: text },
+    });
+  const reply = (id: string, runId: string) => row({ type: "assistant_message", id, runId });
+  const asked = row({ type: "user_input_request", id: "q", runId: "run-2", requestId: "ask" });
+  const texts: Record<string, string> = {
+    old: "From the morning turn",
+    early: "Looking at the lamps",
+    late: "After the question",
+  };
+  const textOf = (id: string) => texts[id] ?? null;
+
+  it("reads replies and send_to_user texts of the question's turn, oldest first", () => {
+    expect(
+      turnBefore(
+        [
+          reply("old", "run-1"),
+          sent("old-sent", "run-1", "Yesterday's lamps"),
+          reply("early", "run-2"),
+          sent("shown", "run-2", "![Lamp A](https://example.com/a.png)"),
+          asked,
+          reply("late", "run-2"),
+        ],
+        "ask",
+        textOf,
+      ),
+    ).toEqual([
+      { kind: "text", text: "Looking at the lamps" },
+      { kind: "text", text: "![Lamp A](https://example.com/a.png)" },
+    ]);
+  });
+
+  it("finds a page shown inline or in the browser", () => {
+    expect(
+      turnBefore(
+        [
+          row({
+            type: "dynamic_tool",
+            id: "page",
+            runId: "run-2",
+            status: "completed",
+            toolName: "t3-code.html_render",
+            output: { htmlRender: { attachmentId: "lamps-page", title: "Lamps", height: 400 } },
+          }),
+          row({
+            type: "dynamic_tool",
+            id: "tab",
+            runId: "run-2",
+            status: "completed",
+            toolName: "t3-code.preview_open",
+            output: {},
+          }),
+          asked,
+        ],
+        "ask",
+        textOf,
+      ),
+    ).toEqual([
+      { kind: "page", page: { attachmentId: "lamps-page", title: "Lamps", height: 400 } },
+      { kind: "browser" },
+    ]);
+  });
+
+  it("has nothing when the question is not in the thread", () => {
+    expect(turnBefore([reply("early", "run-2")], "ask", textOf)).toEqual([]);
+  });
+});
+
+describe("pictures for options", () => {
+  const image = (alt: string, file: string) => `![${alt}](https://example.com/${file}.png)`;
+
+  it.each([
+    ["the alt text equals the label", [image("Lamp A", "a"), image("Lamp B", "b")]],
+    [
+      "the alt text ends with the label",
+      [image("Brass garden Lamp A", "a"), image("Green garden Lamp B", "b")],
+    ],
+    [
+      "a heading above starts with the label",
+      [`## Lamp A, brass\n${image("brass", "a")}`, `**Lamp B** in green\n\n${image("green", "b")}`],
+    ],
+  ])("pairs each option when %s", (_name, parts) => {
+    const named = pictureNames([parts.join("\n\n")], ["Lamp A (Recommended)", "Lamp B"]);
+    expect(named.options.every((alt) => alt !== null)).toBe(true);
+    expect(named.shown).toEqual([]);
+  });
+
+  it("matches a one-letter label only as a whole word", () => {
+    const alts = [image("Path lamp A", "a"), image("Path lamp B", "b"), image("Path lamp Ab", "c")];
+    expect(pictureNames([alts.join("\n")], ["A", "B"])).toEqual({
+      options: ["Path lamp A", "Path lamp B"],
+      shown: ["Path lamp Ab"],
+    });
+    const headings = `### A: brass\n${image("one", "a")}\n### Option B\n${image("two", "b")}`;
+    expect(pictureNames([headings], ["A", "B"])).toEqual({
+      options: ["one", null],
+      shown: ["two"],
+    });
+  });
+
+  it.each([
+    [
+      "an option names two pictures",
+      ["Lamp A", "Lamp B"],
+      [image("Lamp A", "a"), image("Closer Lamp A", "a2"), image("Lamp B", "b")],
+    ],
+    [
+      "two options name one picture",
+      ["Lamp A", "Garden Lamp A"],
+      [image("Garden Lamp A", "a"), image("Lamp B", "b")],
+    ],
+  ])("attaches none when %s", (_name, labels, parts) => {
+    const named = pictureNames([parts.join("\n")], labels);
+    expect(named.options).toEqual([null, null]);
+    expect(named.shown).toHaveLength(parts.length);
+  });
+
+  it("keeps pictures that name no option together, with their alt texts", () => {
+    const text = [image("Morning light", "m"), image("Evening light", "e")].join("\n");
+    expect(pictureNames([text], ["Warm", "Cool"])).toEqual({
+      options: [null, null],
+      shown: ["Morning light", "Evening light"],
+    });
+  });
+
+  it("reads pictures inside a fenced block as code, not pictures", () => {
+    const text = ["```", image("Lamp A", "a"), "```"].join("\n");
+    expect(pictureNames([text], ["Lamp A"]).shown).toEqual([]);
+  });
+
+  it("uses the option's own picture first", () => {
+    const model = designModel(
+      {
+        ...question(["Lamp A"]),
+        options: [
+          { label: "Lamp A", description: "Brass", preview: image("Own lamp", "own") },
+          { label: "Lamp B", description: "Green" },
+        ],
+      },
+      [[image("Lamp A", "a"), image("Lamp B", "b")].join("\n")],
+      false,
+    );
+    expect(model.options.map((option) => option.picture?.alt)).toEqual(["Own lamp", "Lamp B"]);
+    expect(model.shown.map((picture) => picture.alt)).toEqual(["Lamp A"]);
+  });
+
+  it("in a set of questions, uses only the pictures under the matching heading", () => {
+    const text = [
+      `## Lamp`,
+      image("Lamp A", "a"),
+      image("Bench A", "x"),
+      `## Bench`,
+      image("Bench A", "bench-a"),
+      image("Bench B", "bench-b"),
+    ].join("\n");
+    expect(pictureNames([text], ["Bench A", "Bench B"], "Bench", true)).toEqual({
+      options: ["Bench A", "Bench B"],
+      shown: [],
+    });
+    expect(pictureNames([text], ["Lamp A"], "Lamp", true)).toEqual({
+      options: ["Lamp A"],
+      shown: ["Bench A"],
+    });
+  });
+});
+
+describe("the text the model reads", () => {
+  it("takes the newest text with pictures or a draft, else the newest text", () => {
+    const withPicture = "![Lamp A](https://example.com/a.png)";
+    expect(designModel(question(["Lamp A"]), [withPicture, "Pick one below."], false).message).toBe(
+      withPicture,
+    );
+    expect(designModel(question(["Lamp A"]), ["First note", "Second note"], false).message).toBe(
+      "Second note",
+    );
+    expect(designModel(question(["Lamp A"]), [], false).message).toBeNull();
+  });
+
+  it("reads the last quote followed by a plain fenced block as what came in and the draft", () => {
+    const text = [
+      "The library wrote:",
+      "> Can the reading lamps stay on",
+      "> until nine?",
+      "",
+      "My draft:",
+      "```text",
+      "Yes, they stay on until nine.",
+      "```",
+    ].join("\n");
+    const model = designModel(question(["Send", "Hold"]), [text], false);
+    expect(model.received).toBe("Can the reading lamps stay on\nuntil nine?");
+    expect(model.draft).toBe("Yes, they stay on until nine.");
+    expect(model.options.map((option) => option.text)).toEqual([null, null]);
+  });
+
+  it.each([
+    ["a fence with a language", "> Weather today?\n```js\nsunny()\n```"],
+    ["a quote with no fence after it", "```\nDraft first\n```\n> Then the quote"],
+  ])("finds no draft in %s", (_name, text) => {
+    const model = designModel(question(["Send"]), [text], false);
+    expect([model.received, model.draft]).toEqual([null, null]);
+    expect(model.message).toBe(text);
+  });
+
+  it("keeps an option's text preview on that option, beside its picture", () => {
+    const model = designModel(
+      {
+        ...question([]),
+        options: [
+          { label: "Short reply", description: "Short reply", preview: "Thanks, see you at nine." },
+          {
+            label: "Warm lamp",
+            description: "Brass",
+            preview: "![Brass lamp](https://example.com/a.png)\nSoft light.",
+          },
+        ],
+      },
+      [],
+      false,
+    );
+    expect(model.options).toEqual([
+      expect.objectContaining({
+        description: null,
+        picture: null,
+        text: "Thanks, see you at nine.",
+      }),
+      expect.objectContaining({
+        picture: expect.objectContaining({ alt: "Brass lamp" }),
+        text: "Soft light.",
+      }),
+    ]);
+  });
+});

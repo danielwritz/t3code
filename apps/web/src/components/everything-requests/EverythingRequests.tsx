@@ -30,11 +30,12 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, ClockIcon } from "lucide-react";
-import { use, useRef, useState, type ReactNode } from "react";
+import { use, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { cn } from "~/lib/utils";
 import { useThreadActions } from "~/hooks/useThreadActions";
@@ -75,6 +76,7 @@ import { useRestoredQuestionAnswer } from "~/restoredQuestions/useRestoredQuesti
 import { matchesEverything, useEverythingThread } from "../chat/duetEverything";
 import { PushHooksApprovalDetails } from "../chat/PushHooksApprovalDetails";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
+import { ApprovalDesignArea, QuestionDesignArea } from "../design-area/DesignArea";
 import { PickALookChoices } from "../pick-a-look/PickALook";
 import { questionLooks } from "../pick-a-look/pickALook.logic";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
@@ -237,12 +239,25 @@ function SnoozedRow({ need }: { need: SnoozedNeed }) {
 
 /** The cards behind `useEverythingNeeds`, each answered in the thread that asked. */
 export function EverythingNeeds({ needs }: { needs: ReturnType<typeof useEverythingNeeds> }) {
+  // One card at a time opens big in the chat space; opening another switches to it.
+  const [open, setOpen] = useState<{ key: string; from: HTMLElement } | null>(null);
   return (
     <BackgroundThreadContext value>
       <div className="flex flex-col gap-2 text-xs" data-everything-needs>
-        {needs.cards.map((card) => (
-          <RequestCardView key={cardKey(card)} card={card} />
-        ))}
+        {needs.cards.map((card) => {
+          const key = cardKey(card);
+          return (
+            <RequestCardView
+              key={key}
+              card={card}
+              design={{
+                open: open?.key === key ? open.from : null,
+                onOpen: (from) => setOpen({ key, from }),
+                onClose: () => setOpen(null),
+              }}
+            />
+          );
+        })}
         {needs.notices.map((notice) => (
           <NoticeCard key={noticeKey(notice)} notice={notice} />
         ))}
@@ -333,26 +348,63 @@ function NoticeCard({ notice }: { notice: RequestNotice }) {
   );
 }
 
-function RequestCardView({ card }: { card: RequestCard }) {
-  return card.kind === "approval" ? <ApprovalCard card={card} /> : <QuestionCard card={card} />;
+/** Where a card's design area is: open beside the panel, or closed. */
+interface DesignHandle {
+  /** The card's title while its area is open. */
+  readonly open: HTMLElement | null;
+  readonly onOpen: (from: HTMLElement) => void;
+  readonly onClose: () => void;
 }
+
+function RequestCardView({ card, design }: { card: RequestCard; design: DesignHandle }) {
+  return card.kind === "approval" ? (
+    <ApprovalCard card={card} design={design} />
+  ) : (
+    <QuestionCard card={card} design={design} />
+  );
+}
+
+const INTERACTIVE = "button, a, input, textarea, select, label, [role=button], [contenteditable]";
 
 function CardFrame({
   card,
   label,
+  design,
   children,
 }: {
   card: Pick<RequestCard, "thread" | "title" | "owner">;
   label: string;
+  design?: DesignHandle;
   children: ReactNode;
 }) {
   const navigate = useNavigate();
+  const title = useRef<HTMLButtonElement>(null);
+  const name = card.owner ? `${card.owner.title} · ${card.title}` : card.title;
+  // A click on the card's text opens it big; its buttons, fields and links keep their own jobs.
+  const openFromBody = (event: MouseEvent<HTMLDivElement>) => {
+    const target = event.target as Element;
+    if (!design || event.defaultPrevented || !title.current) return;
+    if (!event.currentTarget.contains(target) || target.closest(INTERACTIVE)) return;
+    if (target.ownerDocument.getSelection()?.toString()) return;
+    design.onOpen(title.current);
+  };
   return (
     <section aria-label={label} className="rounded-lg border border-border bg-background">
       <div className="flex items-center gap-2 px-3 pt-2">
-        <p className="min-w-0 flex-1 truncate font-medium">
-          {card.owner ? `${card.owner.title} · ${card.title}` : card.title}
-        </p>
+        {design ? (
+          <button
+            ref={title}
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded={design.open !== null}
+            className="min-w-0 flex-1 cursor-pointer truncate rounded-sm text-start font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+            onClick={(event) => design.onOpen(event.currentTarget)}
+          >
+            {name}
+          </button>
+        ) : (
+          <p className="min-w-0 flex-1 truncate font-medium">{name}</p>
+        )}
         <SnoozeMenu thread={card.thread} />
         <InlineButton
           tone="muted"
@@ -366,7 +418,13 @@ function CardFrame({
           <T>Open thread</T>
         </InlineButton>
       </div>
-      {children}
+      {design ? (
+        <div className="cursor-pointer" onClick={openFromBody}>
+          {children}
+        </div>
+      ) : (
+        children
+      )}
     </section>
   );
 }
@@ -437,7 +495,13 @@ function SnoozeMenu({ thread }: { thread: ScopedThreadRef }) {
   );
 }
 
-function ApprovalCard({ card }: { card: Extract<RequestCard, { kind: "approval" }> }) {
+function ApprovalCard({
+  card,
+  design,
+}: {
+  card: Extract<RequestCard, { kind: "approval" }>;
+  design: DesignHandle;
+}) {
   const canRespond = useEnvironmentScope(card.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const gt = useGT();
@@ -445,69 +509,89 @@ function ApprovalCard({ card }: { card: Extract<RequestCard, { kind: "approval" 
   const [responding, setResponding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { approval } = card;
-  return (
-    <CardFrame card={card} label={gt`Approval from ${{ title: card.title }}`}>
-      <div className="p-3 pt-1">
-        {approval.pushHooks ? (
-          <>
-            <p className="mb-1">{messages(PUSH_HOOKS_APPROVAL_QUESTION)}</p>
-            <PushHooksApprovalDetails pushHooks={approval.pushHooks} />
-          </>
-        ) : (
-          <ApprovalText text={approval.detail || approval.requestKind} />
-        )}
-        {approval.appName ? <p className="mt-2 text-muted-foreground">{approval.appName}</p> : null}
-        {approval.responseCapability !== "live" ? (
-          <p className="mt-2 text-warning">
-            <T>Provider process is gone. Interrupt or restart the child thread to respond.</T>
-          </p>
-        ) : null}
-        {approval.reason ? <p className="mt-2 text-muted-foreground">{approval.reason}</p> : null}
-        {approval.fullAccessOverride ? (
-          <p className="mt-2 text-muted-foreground">
-            {fullAccessOverrideExplanation(approval.fullAccessOverride, messages)}
-          </p>
-        ) : null}
-        <div className="mt-2 flex flex-wrap gap-2">
-          <ComposerPendingApprovalActions
-            environmentId={card.thread.environmentId}
-            requestId={approval.requestId}
-            isResponding={responding}
-            canRespond={approval.responseCapability === "live"}
-            disabled={!canRespond}
-            options={approval.options}
-            onRespondToApproval={async (requestId, decision) => {
-              if (!canRespond || responding) return;
-              setResponding(true);
-              setError(null);
-              const result = await respond({
-                environmentId: card.thread.environmentId,
-                input: { threadId: card.thread.threadId, requestId, decision },
-              });
-              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-                const failure = squashAtomCommandFailure(result);
-                setError(
-                  failure instanceof Error
-                    ? failure.message
-                    : gt`Failed to submit approval decision.`,
-                );
-              }
-              setResponding(false);
-              return result;
-            }}
-          />
-        </div>
-        {error !== null ? (
-          <p role="alert" className="mt-2 text-destructive">
-            {error}
-          </p>
-        ) : null}
+  // The same body, and so the same buttons, in the card and in the design area.
+  const body = (
+    <div className="p-3 pt-1">
+      {approval.pushHooks ? (
+        <>
+          <p className="mb-1">{messages(PUSH_HOOKS_APPROVAL_QUESTION)}</p>
+          <PushHooksApprovalDetails pushHooks={approval.pushHooks} />
+        </>
+      ) : (
+        <ApprovalText text={approval.detail || approval.requestKind} />
+      )}
+      {approval.appName ? <p className="mt-2 text-muted-foreground">{approval.appName}</p> : null}
+      {approval.responseCapability !== "live" ? (
+        <p className="mt-2 text-warning">
+          <T>Provider process is gone. Interrupt or restart the child thread to respond.</T>
+        </p>
+      ) : null}
+      {approval.reason ? <p className="mt-2 text-muted-foreground">{approval.reason}</p> : null}
+      {approval.fullAccessOverride ? (
+        <p className="mt-2 text-muted-foreground">
+          {fullAccessOverrideExplanation(approval.fullAccessOverride, messages)}
+        </p>
+      ) : null}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <ComposerPendingApprovalActions
+          environmentId={card.thread.environmentId}
+          requestId={approval.requestId}
+          isResponding={responding}
+          canRespond={approval.responseCapability === "live"}
+          disabled={!canRespond}
+          options={approval.options}
+          onRespondToApproval={async (requestId, decision) => {
+            if (!canRespond || responding) return;
+            setResponding(true);
+            setError(null);
+            const result = await respond({
+              environmentId: card.thread.environmentId,
+              input: { threadId: card.thread.threadId, requestId, decision },
+            });
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const failure = squashAtomCommandFailure(result);
+              setError(
+                failure instanceof Error
+                  ? failure.message
+                  : gt`Failed to submit approval decision.`,
+              );
+            }
+            setResponding(false);
+            return result;
+          }}
+        />
       </div>
+      {error !== null ? (
+        <p role="alert" className="mt-2 text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+  return (
+    <CardFrame card={card} label={gt`Approval from ${{ title: card.title }}`} design={design}>
+      {body}
+      {design.open ? (
+        <ApprovalDesignArea
+          thread={card.thread}
+          from={design.open}
+          onClose={design.onClose}
+          title={card.owner ? `${card.owner.title} · ${card.title}` : card.title}
+        >
+          {body}
+        </ApprovalDesignArea>
+      ) : null}
     </CardFrame>
   );
 }
 
-function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" }> }) {
+function QuestionCard({
+  card,
+  design,
+}: {
+  card: Extract<RequestCard, { kind: "question" }>;
+  design: DesignHandle;
+}) {
   const { thread, input } = card;
   const { environmentId, threadId } = thread;
   const gt = useGT();
@@ -682,7 +766,7 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
   const showStepButtons = showSubmit || (!needsThread && progress.questionIndex > 0);
 
   return (
-    <CardFrame card={card} label={gt`Question from ${{ title: card.title }}`}>
+    <CardFrame card={card} label={gt`Question from ${{ title: card.title }}`} design={design}>
       {needsThread ? (
         <p className="px-3 pt-1 pb-2 text-muted-foreground">
           {question?.question ? (
@@ -772,6 +856,36 @@ function QuestionCard({ card }: { card: Extract<RequestCard, { kind: "question" 
           {error}
         </p>
       ) : null}
+      {design.open && question ? (
+        <QuestionDesignArea
+          asker={card.owner ? `${card.owner.title} · ${card.title}` : card.title}
+          thread={thread}
+          from={design.open}
+          onClose={design.onClose}
+          requestId={input.requestId}
+          questions={input.questions}
+          index={progress.questionIndex}
+          selected={progress.usingCustomAnswer ? [] : progress.selectedOptionValues}
+          typed={progress.customAnswer}
+          canAdvance={progress.canAdvance}
+          isLast={progress.isLastQuestion}
+          disabled={
+            needsThread || !canRespond || responding || input.responseCapability === "not_resumable"
+          }
+          error={needsThread ? gt`Open the thread to send your answer with its files.` : error}
+          onPick={(value) => {
+            if (toggleOption(question.id, value) && !question.multiSelect) advance();
+          }}
+          onNext={advance}
+          onBack={back}
+          onType={typeAnswer}
+          onSendNotes={(text) => {
+            typeAnswer(text);
+            advance();
+          }}
+          onDismiss={input.dismissible ? () => void onDismiss(input.requestId) : undefined}
+        />
+      ) : null}
     </CardFrame>
   );
 }
@@ -807,11 +921,21 @@ function LastReply({
   const asked = items.findIndex(
     ({ item }) => item.type === "user_input_request" && item.requestId === requestId,
   );
+  // Text shown with send_to_user is a tool item, and often the message that matters.
   const reply = (asked === -1 ? items : items.slice(0, asked)).findLast(
-    ({ item }) => item.type === "assistant_message",
+    ({ item }) =>
+      item.type === "assistant_message" ||
+      (item.type === "dynamic_tool" &&
+        item.status === "completed" &&
+        sentMessageFromToolItem(item) !== undefined),
   )?.item;
-  const text = useAssistantMessageText(thread, reply?.id);
-  if (reply?.type !== "assistant_message" || !text?.trim()) {
+  const replyText = useAssistantMessageText(
+    thread,
+    reply?.type === "assistant_message" ? reply.id : undefined,
+  );
+  const text =
+    reply?.type === "dynamic_tool" ? (sentMessageFromToolItem(reply) ?? null) : replyText;
+  if (!reply || !text?.trim()) {
     return (
       <p className="mt-1 text-muted-foreground">
         {status === "empty" || status === "synchronizing" ? (
@@ -829,7 +953,7 @@ function LastReply({
         cwd={undefined}
         threadRef={thread}
         lineBreaks={shouldPreserveAssistantLineBreaks(text)}
-        mediaSizes={reply.mediaSizes}
+        mediaSizes={reply.type === "assistant_message" ? reply.mediaSizes : undefined}
         className="text-foreground/85"
       />
     </div>

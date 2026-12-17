@@ -10,6 +10,8 @@ export interface Look {
   readonly suggested: boolean;
   readonly alt: string;
   readonly source: Exclude<MarkdownImageSource, { readonly _tag: "Blocked" }>;
+  /** A picture shown beside the options that is not one of them, so it cannot be chosen. */
+  readonly loose?: true;
 }
 
 /** A pinned note: a point on one look, in percent across and down. */
