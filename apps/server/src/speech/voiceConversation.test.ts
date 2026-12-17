@@ -21,6 +21,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
   layer as voiceConversationLayer,
   parseVoiceReply,
+  VOICE_CALL_HELPER_MODEL,
   VOICE_SESSION_MAX_TURNS,
   VoiceConversation,
   voiceConversationModelSelection,
@@ -63,6 +64,15 @@ describe("voiceConversationModelSelection", () => {
     expect(voiceConversationModelSelection(DEFAULT_SERVER_SETTINGS, [claude("unavailable")])).toBe(
       DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
     );
+  });
+
+  it("answers the call helper on Sonnet, on the same Claude instance", () => {
+    expect(
+      voiceConversationModelSelection(DEFAULT_SERVER_SETTINGS, [claude("available")], "call"),
+    ).toEqual({ instanceId: "claudeAgent", model: VOICE_CALL_HELPER_MODEL });
+    expect(
+      voiceConversationModelSelection(DEFAULT_SERVER_SETTINGS, [claude("unavailable")], "call"),
+    ).toBe(DEFAULT_SERVER_SETTINGS.textGenerationModelSelection);
   });
 });
 
@@ -132,6 +142,7 @@ describe("parseVoiceReply", () => {
 interface FakeSessions {
   readonly events: Array<string>;
   failNext: boolean;
+  readonly models?: Array<string>;
 }
 
 /** Each opened session answers with its own number, so a crossed reply would show. */
@@ -141,10 +152,11 @@ function fakeTextGeneration(fake: FakeSessions) {
     ...TextGenerationOperations.fromRunner("Test", (request) =>
       Effect.fail(new TextGenerationError({ operation: request.operation, detail: "unused" })),
     ),
-    openVoiceSession: ({ instructions, scope }) =>
+    openVoiceSession: ({ instructions, modelSelection, scope }) =>
       Effect.gen(function* () {
         const id = ++opened;
         fake.events.push(`open ${id} ${instructions}`);
+        fake.models?.push(modelSelection.model);
         yield* Scope.addFinalizer(
           scope,
           Effect.sync(() => fake.events.push(`close ${id}`)),
@@ -166,9 +178,19 @@ function fakeTextGeneration(fake: FakeSessions) {
   });
 }
 
+const registryWith = (providers: ReadonlyArray<ServerProvider>) =>
+  Layer.effect(
+    ProviderRegistry.ProviderRegistry,
+    Effect.gen(function* () {
+      const empty = yield* ProviderRegistry.ProviderRegistry;
+      return { ...empty, getProviders: Effect.succeed(providers) };
+    }),
+  ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
+
 function withVoiceConversation<A, E>(
   fake: FakeSessions,
   body: (service: VoiceConversation["Service"]) => Effect.Effect<A, E>,
+  providers?: ReadonlyArray<ServerProvider>,
 ) {
   return Effect.gen(function* () {
     const scope = yield* Scope.make();
@@ -176,7 +198,7 @@ function withVoiceConversation<A, E>(
       voiceConversationLayer.pipe(
         Layer.provide(Layer.succeed(TextGeneration.TextGeneration, fakeTextGeneration(fake))),
         Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(ProviderRegistry.layerEmpty),
+        Layer.provide(providers ? registryWith(providers) : ProviderRegistry.layerEmpty),
       ),
       scope,
     );
@@ -251,6 +273,36 @@ describe("VoiceConversation", () => {
           expect(fake.events).toEqual(["open 1 call a", "close 1", "open 2 call a"]);
         }),
       );
+    }),
+  );
+
+  it.effect("gives the call helper its own model and hands back the reply's own text", () =>
+    Effect.gen(function* () {
+      const fake: FakeSessions = { events: [], failNext: false, models: [] };
+      yield* withVoiceConversation(fake, (voice) =>
+        Effect.gen(function* () {
+          yield* voice.session({ sessionId: "a", instructions: "call a", helper: "call" });
+          const helper = yield* voice.converse({
+            ...turn("a", "[handoff] {start: kites}"),
+            helper: "call",
+          });
+          // Tags stay in the text for the client; nothing is spoken or handed off here.
+          expect(helper).toMatchObject({
+            speech: "",
+            action: "none",
+            hold: false,
+            text: "session 1: [handoff] {start: kites}",
+            warm: true,
+          });
+          // The same call without the helper is a different session on the fast model.
+          const fast = yield* voice.converse(turn("a", "[handoff]"));
+          expect(fast).toMatchObject({ speech: "", action: "handoff", warm: false });
+          expect(fast).not.toHaveProperty("text");
+          expect(fake.events).toEqual(["open 1 call a", "close 1", "open 2 call a"]);
+        }),
+        [claude("available")],
+      );
+      expect(fake.models).toEqual([VOICE_CALL_HELPER_MODEL, "claude-haiku-5-5"]);
     }),
   );
 });

@@ -402,12 +402,19 @@ export const EnvironmentSpeechPostProcessingResult = Schema.Struct({ text: Schem
 /** One open call's model session; a new id per call, so two calls never share one. */
 const VoiceConverseSessionId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100));
 const VoiceConverseInstructions = Schema.String.check(Schema.isMaxLength(20_000));
+/**
+ * "call" runs the call helper: a stronger model whose raw reply comes back as `text` for the
+ * client to read. Without it, a call answers on the fast model with square tags, as before.
+ */
+export const VoiceConverseHelper = Schema.Literals(["call"]);
+export type VoiceConverseHelper = typeof VoiceConverseHelper.Type;
 
 export const EnvironmentVoiceConverseRequest = Schema.Struct({
   sessionId: VoiceConverseSessionId,
   instructions: VoiceConverseInstructions,
   context: Schema.String.check(Schema.isMaxLength(20_000)),
   utterance: Schema.String.check(Schema.isMaxLength(4_000)),
+  helper: Schema.optionalKey(VoiceConverseHelper),
 });
 export type EnvironmentVoiceConverseRequest = typeof EnvironmentVoiceConverseRequest.Type;
 
@@ -430,6 +437,8 @@ export const EnvironmentVoiceConverseResult = Schema.Struct({
   usage: Schema.NullOr(EnvironmentVoiceConverseUsage),
   /** False when the call's model had to start for this turn, which is slower. */
   warm: Schema.Boolean,
+  /** The model's own reply, only for the call helper; the client reads its tags. */
+  text: Schema.optionalKey(Schema.String),
 });
 export type EnvironmentVoiceConverseResult = typeof EnvironmentVoiceConverseResult.Type;
 
@@ -437,6 +446,7 @@ export type EnvironmentVoiceConverseResult = typeof EnvironmentVoiceConverseResu
 export const EnvironmentVoiceConverseSessionRequest = Schema.Struct({
   sessionId: VoiceConverseSessionId,
   instructions: Schema.NullOr(VoiceConverseInstructions),
+  helper: Schema.optionalKey(VoiceConverseHelper),
 });
 export type EnvironmentVoiceConverseSessionRequest =
   typeof EnvironmentVoiceConverseSessionRequest.Type;
