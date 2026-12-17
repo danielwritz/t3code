@@ -37,6 +37,7 @@ import {
   userSentence,
   worthKnowingLine,
 } from "./duetTasksPanel.logic";
+import { countMarks, groupWorkMap } from "./duetWorkMap.logic";
 
 function setDuet(duetWorkspaceEnabled: boolean) {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, duetWorkspaceEnabled });
@@ -521,7 +522,10 @@ describe("Finished helpers", () => {
       { threadId: fresh.id, state: "ready", context: { owner } },
     ]);
     expect(queue.updates.map((task) => [task.threadId, task.update])).toEqual([[fresh.id, "done"]]);
-    expect(queue.working).toEqual([]);
+    expect(queue.tiles.map((tile) => [tile.task.threadId, tile.task.mark])).toEqual([
+      [parent, "done"],
+      [fresh.id, "done"],
+    ]);
   });
 
   it("shows Working while an idle turn still runs subagents, commands or waits on a child", () => {
@@ -724,7 +728,7 @@ describe("Everything queue", () => {
       latestRun: { status: "completed", completedAt: "2026-12-15T10:00:01.000Z" } as never,
       lastVisitedAt: "2026-12-15T10:00:00.000Z",
     };
-    const { important, jobs, resolved, updates, working } = deriveEverythingTasks(
+    const { important, jobs, resolved, tiles, updates } = deriveEverythingTasks(
       [
         root,
         builder,
@@ -751,10 +755,31 @@ describe("Everything queue", () => {
       ["Broken", "failed"],
       ["Mine", "done"],
     ]);
-    expect(working.map((job) => [job.title, job.self])).toEqual([["Operations", null]]);
-    const helpers = working[0]!.helpers;
+    // The owner and each thread the user added are tiles; helpers at work sit inside the owner's.
+    expect(tiles.map((tile) => [tile.task.title, tile.task.mark]).sort()).toEqual([
+      ["Broken", "failed"],
+      ["Mine", "done"],
+      ["Operations", "done"],
+    ]);
+    const tile = tiles.find((entry) => entry.task.title === "Operations")!;
+    const helpers = tile.helpers;
     const titles = helpers.map((task) => task.title);
-    expect(titles.toSorted()).toEqual(["Asking", "Builder", "Reviewer"]);
+    expect(Object.fromEntries(helpers.map((task) => [task.title, task.mark]))).toEqual({
+      Asking: "needs",
+      Builder: "working",
+      Reviewer: "working",
+    });
+    expect(countMarks(tiles)).toEqual({
+      needs: 1,
+      failed: 1,
+      working: 2,
+      waiting: 0,
+      unknown: 0,
+      done: 2,
+    });
+    // Done switched off: the owner stays while a helper inside it still shows.
+    const shown = groupWorkMap(tiles, new Set(["done"])).flatMap((section) => section.tiles);
+    expect(shown.map((entry) => entry.task.title)).toEqual(["Broken", "Operations"]);
     // A helper's helper sits right under it, and knows the chain back to the owner.
     expect(titles.indexOf("Reviewer")).toBe(titles.indexOf("Builder") + 1);
     expect(helpers.find((task) => task.title === "Reviewer")?.context?.trail).toEqual([
@@ -762,22 +787,27 @@ describe("Everything queue", () => {
     ]);
     expect(helpers.find((task) => task.title === "Builder")?.context?.trail).toEqual([]);
     // A message any of them sends finds this job's row.
-    for (const helper of helpers) expect(jobs.get(helper.key)).toBe(working[0]!.key);
+    for (const helper of helpers) expect(jobs.get(helper.key)).toBe(tile.task.key);
   });
 
   it("gives a task the user started its own job, with the helpers it runs inside", () => {
     const mine = added("Mine", { runningSubagentCount: 1 });
-    const { updates, working } = deriveEverythingTasks(
+    const { tiles, updates } = deriveEverythingTasks(
       [root, mine, helperOf("Worker", { status: "running" }, mine.id)],
       owner,
       "",
     );
     expect(updates).toEqual([]);
-    expect(working).toMatchObject([
+    // Its turn ended while its helper runs: it waits, and says on what.
+    expect(tiles).toMatchObject([
       {
-        title: "Mine",
-        self: { threadId: mine.id, state: "working" },
-        helpers: [{ title: "Worker" }],
+        task: {
+          threadId: mine.id,
+          state: "working",
+          mark: "waiting",
+          line: { kind: "waits", helpers: 1, job: null },
+        },
+        helpers: [{ title: "Worker", mark: "working" }],
       },
     ]);
   });
@@ -791,7 +821,7 @@ describe("Everything queue", () => {
     const run = RunId.make("lamps-run");
     const builder = helperOf("Builder", { status: "running" });
     const library = makeThreadFixture({ id: ThreadId.make("library"), title: "Library" });
-    const { updates, working } = deriveEverythingTasks(
+    const { tiles, updates } = deriveEverythingTasks(
       [
         root,
         { ...helperOf("Lamps", { latestRunId: run }), ...ended("completed") },
@@ -816,9 +846,11 @@ describe("Everything queue", () => {
       ["Weather", "failed", true],
     ]);
     expect(updates.find((task) => task.title === "Lamps")?.runId).toBe(run);
-    expect(working).toMatchObject([
-      { title: "Builder", self: { title: "Builder" }, helpers: [{ title: "Checker" }] },
-    ]);
+    // A thread nobody launched from here is a tile too, and Everything itself is not.
+    expect(tiles.map((tile) => tile.task.title)).toContain("Library");
+    expect(tiles.map((tile) => tile.task.title)).not.toContain("Operations");
+    const open = tiles.filter((tile) => tile.task.mark === "working");
+    expect(open).toMatchObject([{ task: { title: "Builder" }, helpers: [{ title: "Checker" }] }]);
   });
 
   it("prioritizes the latest forty eligible family reads", () => {

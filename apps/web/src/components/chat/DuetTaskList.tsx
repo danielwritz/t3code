@@ -3,25 +3,21 @@ import { useQuietThreadVisibleTurnItems, useAssistantMessageText } from "~/state
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { formatRelativeTime } from "~/timestampFormat";
 import { extractDuetPreviewCard, type deriveDuetTasks } from "./duetTasksPanel.logic";
-import { useAtomValue } from "@effect/atom-react";
-import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import type { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, CircleCheckIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
-import { threadFamilies } from "~/state/threads";
-import { useOpenThreadFamily } from "../ThreadRouteView";
 import { InlineButton } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { useDuetRowAction } from "./DuetRowActions";
 import { openDuetTask } from "./DuetTasksContext";
 import type { DuetTask } from "./duetTasksPanel.logic";
-import { useDuetTasks } from "./useDuetTasks";
 
-export function TaskStatus({
+function TaskStatus({
   state,
   owner,
   failed,
@@ -82,7 +78,7 @@ export function TaskStatus({
   );
 }
 
-function TaskAge({ at }: { at: string }) {
+export function TaskAge({ at }: { at: string }) {
   const gt = useGT();
   const age = formatRelativeTime(at, Date.parse(useNowMinute() + "Z"), useMessages());
   return (
@@ -230,30 +226,7 @@ export function DuetTaskRow({
   );
 }
 
-export function DuetTaskList({
-  threadRef,
-  query,
-  isServerThread,
-}: {
-  threadRef: ScopedThreadRef;
-  query: string;
-  isServerThread: boolean;
-}) {
-  const { environmentId, threadId } = threadRef;
-  useOpenThreadFamily(threadRef, isServerThread);
-  const family = threadFamilyRead(useAtomValue(threadFamilies.familyAtom(environmentId, threadId)));
-  const tasks = useDuetTasks(threadRef, query);
-  return (
-    <DuetRows
-      threadRef={threadRef}
-      tasks={tasks}
-      query={query}
-      family={isServerThread ? family : null}
-    />
-  );
-}
-
-function RowAction({ refForTask, task }: { refForTask: ScopedThreadRef; task: DuetTask }) {
+export function RowAction({ refForTask, task }: { refForTask: ScopedThreadRef; task: DuetTask }) {
   const action = useDuetRowAction(refForTask.environmentId);
   return action(task);
 }
@@ -266,6 +239,7 @@ export function DuetRows({
   select,
   selected,
   all,
+  resolvedOnly,
 }: {
   threadRef?: ScopedThreadRef;
   tasks: ReturnType<typeof deriveDuetTasks>;
@@ -275,6 +249,8 @@ export function DuetRows({
   selected?: string | undefined;
   /** The list of every task thread: what needs the user is counted elsewhere, so no count here. */
   all?: boolean;
+  /** Only the Resolved fold: the open tasks show above it as tiles. */
+  resolvedOnly?: boolean;
 }) {
   const gt = useGT();
   const { important, resolved } = tasks;
@@ -317,7 +293,7 @@ export function DuetRows({
     );
   return (
     <>
-      {(important.length > 0 || !searching) && (
+      {(important.length > 0 || !searching) && !resolvedOnly && (
         <h2 className="mt-6 flex h-7 items-center px-2 text-xs font-medium text-muted-foreground">
           {select ? (
             <button
@@ -344,7 +320,8 @@ export function DuetRows({
       )}
       {important.length > 0
         ? !collapsed && <ul className="flex flex-col gap-1">{important.map(renderRow)}</ul>
-        : !searching && (
+        : !searching &&
+          !resolvedOnly && (
             <div className="flex flex-col items-center px-6 py-12 text-center">
               {family === "pending" ? (
                 <>
