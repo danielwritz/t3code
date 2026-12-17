@@ -175,6 +175,8 @@ describe("dead air and stitching", () => {
     // 1 s of speech + 300 ms of quiet, not the full 1.5 s of hang-time.
     expect(utterance?.durationMs).toBe(1_300);
     expect(utterance?.pcm16k.length).toBe(13 * 1_600);
+    // The call report times the last voiced sound from this, without guessing.
+    expect(utterance?.quietMs).toBe(1_500);
   });
 
   it("never trims a clip below the shortest one Voice Mode sends", () => {

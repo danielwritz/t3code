@@ -30,7 +30,7 @@ import {
   type VoiceTtsProvider,
 } from "./voiceModeStore";
 import { callVoiceBackend, fastHelperBackend, type HelperVoiceSources } from "./voiceHelperVoice";
-import { traceCall } from "./recording/evaluation";
+import { traceCall, traceVoice } from "./recording/evaluation";
 import {
   beginPlaybackReference,
   loopbackOrigin,
@@ -49,8 +49,8 @@ export interface NarrationItem {
   readonly announceSpeaker?: boolean;
   /** `whisper` is hushed live thinking that always yields to a `reply`. Defaults to `reply`. */
   readonly kind?: VoiceSpeakingKind;
-  /** The call's fast helper is speaking: it gets its own voice. */
-  readonly speaker?: "helper";
+  /** The call's fast helper is speaking: it gets its own voice. "window": the app's own line. */
+  readonly speaker?: "helper" | "window";
 }
 
 const WHISPER_VOLUME = 0.32;
@@ -630,6 +630,7 @@ export class VoiceNarrationQueue {
     } else {
       this.queue.push(entry);
     }
+    traceVoice("queued", entry);
 
     this.syncCounts();
     this.prefetchLookahead();
@@ -1080,6 +1081,7 @@ export class VoiceNarrationQueue {
           this.activeHandle = handle;
           // Whispers are unannounced, so the reply after one still announces its thread.
           if (!whisper) this.lastSpokenThreadKey = entry.item.threadKey;
+          traceVoice("play", entry);
           await handle.play((level, tone) => {
             if (this.activeEntry === entry) {
               const store = useVoiceModeStore.getState();
@@ -1092,8 +1094,10 @@ export class VoiceNarrationQueue {
               );
             }
           });
+          traceVoice("end", entry);
         } catch {
           // Aborted or failed playback; proceed cleanly to next item.
+          traceVoice("failed", entry);
         } finally {
           if (this.activeEntry === entry) {
             this.activeHandle = null;

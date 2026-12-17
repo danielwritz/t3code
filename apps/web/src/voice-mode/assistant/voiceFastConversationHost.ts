@@ -12,7 +12,7 @@ import { bindVoiceThreadStatus } from "../../rpc/voiceThreadStatus";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { readEnvironmentThreadGroupsEnabled, readThreadShell } from "../../state/entities";
 import { readPreparedConnection } from "../../state/session";
-import { traceCall } from "../recording/evaluation";
+import { recordConverse, traceCall, traceTiming } from "../recording/evaluation";
 import { useVoiceModeStore } from "../voiceModeStore";
 import type { VoiceNarrationQueue } from "../voiceNarrationQueue";
 import { createFastConversation } from "./voiceFastConversation";
@@ -23,14 +23,14 @@ export function createAppFastConversation(
   queue: Pick<VoiceNarrationQueue, "enqueue" | "stopThread" | "onStop">,
 ) {
   return createFastConversation({
-    converse: (environmentId, payload, signal) => {
+    converse: recordConverse((environmentId, payload, signal) => {
       const prepared = readPreparedConnection(environmentId as EnvironmentId);
       if (!prepared) return Promise.reject(new Error("Environment is disconnected."));
       return runEnvironmentSpeech(
         converseEnvironmentVoice(prepared, payload, () => !signal.aborted),
         { signal },
       );
-    },
+    }),
     setSession: async (environmentId, payload) => {
       const prepared = readPreparedConnection(environmentId as EnvironmentId);
       if (!prepared) return;
@@ -62,5 +62,7 @@ export function createAppFastConversation(
     onUsage: (callId, usage) =>
       useVoiceModeStore.getState().patchSession(callId, { fastUsage: usage }),
     onFirstPhrase: (callId) => traceCall(callId, "first-output"),
+    onError: (callId, message) => traceCall(callId, "helper-error", undefined, message),
+    onTiming: traceTiming,
   });
 }
