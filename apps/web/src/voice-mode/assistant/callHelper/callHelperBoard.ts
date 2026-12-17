@@ -54,7 +54,7 @@ function stateWords(r: BoardRequest): string {
     case "failed":
       return `failed: "${cut(r.result ?? "", 120)}"`;
     case "cancelled":
-      return "cancelled";
+      return "stop requested";
     case "queued":
       return "waiting for a free thread";
     default:

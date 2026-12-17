@@ -46,9 +46,11 @@ export interface CallHelperThread {
 export interface CallHelperActions {
   /** Starts a thread in the call thread's project, with that project's normal model and mode. */
   readonly start: (input: { readonly title: string; readonly text: string }) => Promise<string>;
-  readonly send: (input: { readonly threadId: string; readonly text: string }) => Promise<void>;
-  /** Stops the helper's words for `topic` in the thread, without ending other work there. */
-  readonly stop: (threadId: string, topic: string) => Promise<void>;
+  readonly send: (input: {
+    readonly threadId: string;
+    readonly text: string;
+    readonly stop?: boolean;
+  }) => Promise<void>;
   readonly open: (threadId: string) => void;
   /** The threads the user can name in this project, the call's own included. */
   readonly threads: () => ReadonlyArray<CallHelperThread>;
@@ -95,6 +97,7 @@ interface Request extends BoardRequest {
   short: string;
   thread: string;
   threadId: string | null;
+  starting?: Promise<string>;
   state: RequestState;
   told: "started" | "no" | "yes";
   startedAtMs: number;
@@ -122,8 +125,12 @@ const NEXT_STEP = /\b(then|after that|once (it|that|they|those|the)|next)\b/i;
 const STARTED_SAID =
   /\b(start(s|ed|ing)?|began|begun|on it|working on|under way|underway|running|sent)\b/i;
 const FOR_ALL = /\b(all|every|everyone|each|both|same for|the rest|them too|for them)\b/i;
-const DOES = new Set(["work-new", "work-in", "work-same", "resume"]);
-const NEWS_WORK = new Set(["work-new", "work-in", "work-same", "resume", "stop"]);
+const NEWS_WORK = new Set(["work-new", "work-in", "work-same", "resume"]);
+const DOES = new Set([...NEWS_WORK, "stop"]);
+const STOP_REPEAT = "That's already off my list.";
+const STOP_ENDED = "That request already ended.";
+const STOP_QUEUED = "Dropped it before it started.";
+const STOP_FAILED = "I couldn't reach the thread to tell it to stop.";
 const LOST_LINE = "Sorry, I lost that. Could you say it again?";
 
 const wordsOf = (t: string) =>
@@ -234,10 +241,15 @@ export function createCallHelper(deps: CallHelperDeps) {
       next = requests.find((q) => q.state === "queued");
     }
   };
-  const fail = (r: Request, run: number, error: unknown) => {
-    if (r.run !== run || r.state === "cancelled") return;
+  const fail = (
+    r: Request,
+    run: number,
+    error: unknown,
+    result = "The app could not reach that thread.",
+  ) => {
+    if (r.run !== run) return;
     r.state = "failed";
-    r.result = "The app could not reach that thread.";
+    r.result = result;
     report(error);
     newsIn(r);
     pump();
@@ -245,16 +257,15 @@ export function createCallHelper(deps: CallHelperDeps) {
   const startThread = (r: Request) => {
     const run = ++r.run;
     const text = briefText(board(), r);
-    whenFree(
-      r,
-      () =>
-        void actions.start({ title: r.thread, text }).then(
-          (threadId) => {
-            r.threadId = threadId;
-          },
-          (error: unknown) => fail(r, run, error),
-        ),
-    );
+    whenFree(r, () => {
+      r.starting = actions.start({ title: r.thread, text });
+      void r.starting.then(
+        (threadId) => {
+          r.threadId = threadId;
+        },
+        (error: unknown) => fail(r, run, error),
+      );
+    });
   };
   const sendThread = (r: Request, text: string) => {
     const run = ++r.run;
@@ -339,9 +350,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     }
   };
 
-  const answerThread = (r: Request, text: string) => {
-    const q = r.question ?? r.qa.at(-1)?.q ?? "";
-    if (q) r.qa.push({ q, a: text });
+  const clearQuestion = (r: Request) => {
     r.question = undefined;
     r.askedUser = false;
     if (asking) {
@@ -350,7 +359,40 @@ export function createCallHelper(deps: CallHelperDeps) {
     }
     for (const n of news)
       if (n.req === r.id && n.kind === "question" && n.state !== "answered") n.state = "answered";
+  };
+
+  const answerThread = (r: Request, text: string) => {
+    const q = r.question ?? r.qa.at(-1)?.q ?? "";
+    if (q) r.qa.push({ q, a: text });
+    clearQuestion(r);
     sendThread(r, q ? `Your question was: "${q}" The answer: ${text}` : text);
+  };
+
+  const stopRequest = async (id: string) => {
+    const r = find(id);
+    if (!r) return "I couldn't find that request.";
+    if (r.state === "cancelled") return STOP_REPEAT;
+    if (r.state === "done" || r.state === "failed") return STOP_ENDED;
+    const queued = r.state === "queued";
+    const run = ++r.run;
+    r.state = "cancelled";
+    r.waiting = null;
+    clearQuestion(r);
+    if (queued) return STOP_QUEUED;
+    try {
+      const threadId = r.threadId ?? (await r.starting);
+      if (!threadId) throw new Error("The thread has not started yet.");
+      await actions.send({
+        threadId,
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+        text: `The user cancelled this on the call: "${r.topic}". Drop only that and go on with your other work.`,
+        stop: true,
+      });
+      return "I told it to stop.";
+    } catch (error) {
+      fail(r, run, error, STOP_FAILED);
+      return "";
+    }
   };
 
   /** One action from the helper's tags. `words` is "" on a news turn. */
@@ -406,15 +448,6 @@ export function createCallHelper(deps: CallHelperDeps) {
     if (!("ref" in tag)) return;
     const r = find(tag.ref);
     if (!r) return;
-    if (tag.kind === "stop") {
-      if (r.state === "cancelled") return;
-      const wasRunning = r.state === "working";
-      r.state = "cancelled";
-      r.waiting = null;
-      if (wasRunning && r.threadId) void actions.stop(r.threadId, r.topic).catch(report);
-      pump();
-      return;
-    }
     focus = { id: r.id, name: r.short };
     if (tag.kind === "resume") {
       r.question = undefined;
@@ -539,7 +572,7 @@ export function createCallHelper(deps: CallHelperDeps) {
         parent: null,
         split: false,
       });
-      // Working until the call thread's own turn ends, so a stop interrupts it and none says "done".
+      // The call thread answers for itself. Keep the request open until its turn ends.
       r.handed = true;
       r.told = "yes";
       actions.follow?.(callThread.threadId);
@@ -666,7 +699,17 @@ export function createCallHelper(deps: CallHelperDeps) {
     const split =
       tags.filter((t) => ["work-new", "work-in", "work-same"].includes(t.kind)).length > 1;
     const started: Request[] = [];
-    for (const tag of tags) doWork(tag, words, split, started);
+    const stops: Promise<string>[] = [];
+    for (const tag of tags) {
+      if (tag.kind === "stop") stops.push(stopRequest(tag.ref));
+      else doWork(tag, words, split, started);
+    }
+    if (stops.length) {
+      pump();
+      const lines = new Set(await Promise.all(stops));
+      if (started.some((r) => r.state === "working")) lines.add("On it.");
+      speech = [...lines].filter(Boolean).join(" ");
+    }
     if (tags.some((t) => t.kind === "quiet" || t.kind === "silent" || t.kind === "hold"))
       return { speech: "", hold: tags.some((t) => t.kind === "hold"), handoff: false };
     const ids = items.map((n) => n.req);
@@ -775,6 +818,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     items
       .map((n) => {
         const name = capital(find(n.req)?.short ?? "");
+        if (n.kind === "failed" && n.line === STOP_FAILED) return STOP_FAILED;
         return n.kind === "done"
           ? `${name}: done.`
           : n.kind === "failed"
@@ -903,7 +947,10 @@ export function createCallHelper(deps: CallHelperDeps) {
       if (!r || closed) return;
       // The call thread already answered the user as today: the helper only records the end.
       if (r.handed) {
-        r.state = settled.kind === "failed" ? "failed" : "done";
+        if (settled.kind === "approval") {
+          r.state = "question";
+          r.question = readThreadReply(settled).line;
+        } else r.state = settled.kind === "failed" ? "failed" : "done";
         pump();
         return;
       }

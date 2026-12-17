@@ -2,7 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { EnvironmentId, MessageId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
-import { boardThreads, createStopper, sendPlan, sendTurnInput } from "./callHelperHost";
+import { boardThreads, sendPlan, sendTurnInput } from "./callHelperHost";
 
 it("sends the helper's words in the target thread's own mode", () => {
   const shell = {
@@ -65,29 +65,20 @@ it("puts working threads first, then the newest, past the oldest ones", () => {
   ]);
 });
 
-it("stops with a note when the words joined a running turn, and interrupts only its own turn", async () => {
-  const interrupted: string[] = [];
-  const notes: Array<[string, string]> = [];
-  const stopper = createStopper({
-    interrupt: async (threadId) => {
-      interrupted.push(threadId);
-    },
-    note: async (threadId, text) => {
-      notes.push([threadId, text]);
-    },
-  });
-  stopper.sent("compost", true);
-  await stopper.stop("compost", "turn the compost");
-  expect(interrupted).toEqual([]);
-  expect(notes).toEqual([
-    [
-      "compost",
-      'The user cancelled this on the call: "turn the compost". Drop only that and go on with your other work.',
-    ],
-  ]);
-  stopper.sent("mulch", false);
-  await stopper.stop("mulch", "order mulch");
-  expect(interrupted).toEqual(["mulch"]);
+it("steers a stop note even while the thread waits for approval or input", () => {
+  const busy = {
+    runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+    latestRun: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+  };
+  for (const shell of [
+    busy,
+    { ...busy, hasPendingApprovals: true },
+    { ...busy, hasPendingUserInput: true },
+  ]) {
+    expect(sendPlan(shell, true).dispatchMode).toBe("steer");
+  }
 });
 
 it("steers words into a busy thread's running turn and queues them in an idle one", () => {
@@ -96,12 +87,10 @@ it("steers words into a busy thread's running turn and queues them in an idle on
   const busy = { ...idle, runtime: { status: "running" } as EnvironmentThreadShell["runtime"] };
   expect(sendPlan(busy)).toEqual({
     dispatchMode: "steer",
-    joinsRunningTurn: true,
     baselineRunId: null,
   });
   expect(sendPlan(idle)).toEqual({
     dispatchMode: "queue",
-    joinsRunningTurn: false,
     baselineRunId: "run-7",
   });
 });

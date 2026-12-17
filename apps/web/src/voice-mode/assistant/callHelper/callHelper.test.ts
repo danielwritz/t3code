@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { CALL_HELPER_MAX_THREADS, createCallHelper, readThreadReply } from "./callHelper";
+import {
+  CALL_HELPER_MAX_THREADS,
+  createCallHelper,
+  readThreadReply,
+  type CallHelperActions,
+} from "./callHelper";
 import type { TalkLine } from "./callHelperWords";
 
 /** A call on "Garden plan" whose helper replies come from `script`, by turn. */
@@ -15,11 +20,17 @@ function setup(
   const followed: string[] = [];
   const contexts: string[] = [];
   const started: Array<{ title: string; text: string }> = [];
-  const sent: Array<{ threadId: string; text: string }> = [];
-  const stopped: string[] = [];
+  const sent: Array<Parameters<CallHelperActions["send"]>[0]> = [];
   const opened: string[] = [];
   const said: string[] = [];
   let threads = 0;
+  const start = vi.fn<CallHelperActions["start"]>(async (input) => {
+    started.push(input);
+    return `thread-${++threads}`;
+  });
+  const send = vi.fn<CallHelperActions["send"]>(async (input) => {
+    sent.push(input);
+  });
   const helper = createCallHelper({
     callThread: { threadId: "garden", title: "Garden plan" },
     converse: async ({ context }) => {
@@ -29,16 +40,8 @@ function setup(
       return next;
     },
     actions: {
-      start: async (input) => {
-        started.push(input);
-        return `thread-${++threads}`;
-      },
-      send: async (input) => {
-        sent.push(input);
-      },
-      stop: async (threadId) => {
-        stopped.push(threadId);
-      },
+      start,
+      send,
       open: (threadId) => opened.push(threadId),
       threads: () => listed,
       latestReply: () => null,
@@ -51,7 +54,7 @@ function setup(
     clock: () => "9:15 AM",
   });
   const say = (words: string) => helper.respond(words, new AbortController().signal);
-  return { helper, say, contexts, started, sent, stopped, opened, said, followed };
+  return { helper, say, contexts, started, sent, start, send, opened, said, followed };
 }
 
 beforeEach(() => {
@@ -85,15 +88,28 @@ describe("call helper", () => {
       { length: CALL_HELPER_MAX_THREADS + 2 },
       (_, i) => `{work new "job ${i + 1}"}`,
     );
-    const call = setup([`${tags.join(" ")} Started them.`, "{stop R1} Dropped it."]);
+    const call = setup([
+      `${tags.join(" ")} Started them.`,
+      "{stop R7} Dropped it.",
+      "{stop R1} Dropped it.",
+    ]);
     const reply = await call.say("Eight small jobs, please");
     await vi.runAllTicks();
     expect(call.started).toHaveLength(CALL_HELPER_MAX_THREADS);
     expect(reply.speech).toMatch(/wait for a free thread\.$/);
-    await call.say("Forget the first one");
+    expect((await call.say("Forget the seventh one")).speech).toBe("Dropped it before it started.");
+    expect(call.sent).toEqual([]);
+    expect((await call.say("Forget the first one")).speech).toBe("I told it to stop.");
     await vi.runAllTicks();
-    expect(call.stopped).toEqual(["thread-1"]);
+    expect(call.sent).toEqual([
+      {
+        threadId: "thread-1",
+        stop: true,
+        text: 'The user cancelled this on the call: "job 1". Drop only that and go on with your other work.',
+      },
+    ]);
     expect(call.started).toHaveLength(CALL_HELPER_MAX_THREADS + 1);
+    expect(call.started.at(-1)?.title).toBe("Job 8");
   });
 
   it("sends a job to a listed thread and opens a thread only when asked to see it", async () => {
@@ -134,11 +150,69 @@ describe("call helper", () => {
     expect(call.said).toEqual([]);
   });
 
-  it("a stop on handed-off words interrupts the call thread while it works", async () => {
+  it("sends a stop note for handed-off words while the call thread waits for approval", async () => {
     const call = setup([new Error("late"), "{stop R1} Dropped the shed roof."]);
     await call.say("Plan the shed roof");
-    await call.say("Forget the shed roof");
-    expect(call.stopped).toEqual(["garden"]);
+    call.helper.threadSettled("garden", { kind: "approval", text: "" });
+    expect((await call.say("Forget the shed roof")).speech).toBe("I told it to stop.");
+    expect(call.sent).toEqual([expect.objectContaining({ threadId: "garden", stop: true })]);
+  });
+
+  it("sends a quick stop once the new thread exists, without claiming success early", async () => {
+    const call = setup([
+      '{work new "porch lamp"} On it.',
+      "{stop R1} Stopped.",
+      "{stop R1} Dropped it.",
+    ]);
+    const opening = Promise.withResolvers<string>();
+    call.start.mockReturnValueOnce(opening.promise);
+    await call.say("Plan the porch lamp");
+    const reply = call.say("Forget that");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call.sent).toEqual([]);
+    opening.resolve("lamp");
+    expect((await reply).speech).toBe("I told it to stop.");
+    await call.say("Forget that");
+    expect(call.sent).toEqual([expect.objectContaining({ threadId: "lamp", stop: true })]);
+  });
+
+  it("leaves finished work alone when another request uses the same thread", async () => {
+    const call = setup([
+      '{work in "Kite club" "wind"} On it.',
+      '{work in "Kite club" "rain"} On it.',
+      "{stop R1} Dropped it.",
+    ]);
+    await call.say("Check the wind");
+    call.helper.threadSettled("kites", { kind: "done", text: "Spoken: Light wind." });
+    await call.say("Check the rain");
+    expect((await call.say("Forget the wind")).speech).toBe("That request already ended.");
+    expect(call.sent).toHaveLength(2);
+    expect(call.helper.requests()[1]?.state).toBe("working");
+  });
+
+  it("confirms two stops once and acknowledges work started in the same breath", async () => {
+    const call = setup([
+      '{work new "fence"} {work new "shed"} On it.',
+      '{stop R1} {stop R2} {work new "lamps"} Dropped both. Starting the lamps.',
+    ]);
+    await call.say("Plan the fence and shed");
+    const reply = await call.say("Forget the fence and shed, and plan the lamps");
+    expect(call.sent.map((s) => s.threadId)).toEqual(["thread-1", "thread-2"]);
+    expect(call.started.at(-1)?.title).toBe("Lamps");
+    expect(reply.speech).toBe("I told it to stop. On it.");
+  });
+
+  it("reports a rejected stop through failure news without saying it was sent", async () => {
+    const call = setup([
+      '{work new "porch lamp"} On it.',
+      "{stop R1} Dropped it.",
+      new Error("late"),
+    ]);
+    await call.say("Plan the porch lamp");
+    call.send.mockRejectedValueOnce(new Error("offline"));
+    expect(await call.say("Forget that")).toMatchObject({ speech: "", handoff: false });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.said).toEqual(["I couldn't reach the thread to tell it to stop."]);
   });
 
   it("hands off when the second try after a false claim is empty, unknown or cut off", async () => {
