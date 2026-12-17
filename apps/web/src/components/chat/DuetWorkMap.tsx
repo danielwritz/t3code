@@ -31,7 +31,7 @@ const filterSchema = Schema.Struct({
   scheduled: Schema.Array(Schema.String),
 });
 // What each view hides until the user switches it on. Finished threads outnumber the rest.
-const filterStart: typeof filterSchema.Type = { map: ["done"], thread: [], scheduled: ["off"] };
+const filterStart: typeof filterSchema.Type = { map: ["done"], thread: [], scheduled: [] };
 
 /** The chips a view has switched off, remembered in this browser. */
 export function useMapFilter(view: keyof typeof filterStart) {

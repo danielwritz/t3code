@@ -103,6 +103,8 @@ export function DuetScheduledTasks({
   const shown = tasks.filter((task) => !hidden.has(scheduleBucket(task)));
   const days = scheduleDays(shown, now);
   const untimed = shown.filter((task) => task.enabled && task.nextRunAt === null);
+  const signalled = untimed.filter((task) => task.schedule.type === "webhook");
+  const spent = untimed.filter((task) => task.schedule.type !== "webhook");
   const off = shown.filter((task) => !task.enabled);
   const titles = new Map(
     shells.flatMap((shell) =>
@@ -301,7 +303,8 @@ export function DuetScheduledTasks({
               </ul>
             </section>
           ))}
-          {list(gt`Runs on a signal`, untimed)}
+          {list(gt`Runs on a signal`, signalled)}
+          {list(gt`No next run`, spent)}
           {list(gt`Off`, off)}
           {shown.length === 0 && (
             <p className="mt-4 px-2 text-xs text-muted-foreground">
