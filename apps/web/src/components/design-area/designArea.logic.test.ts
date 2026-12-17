@@ -113,6 +113,10 @@ describe("pictures for options", () => {
       "a heading above starts with the label",
       [`## Lamp A, brass\n${image("brass", "a")}`, `**Lamp B** in green\n\n${image("green", "b")}`],
     ],
+    [
+      "the alt text repeats the recommended mark",
+      [image("Lamp A (Recommended)", "a"), image("Lamp B", "b")],
+    ],
   ])("pairs each option when %s", (_name, parts) => {
     const named = pictureNames([parts.join("\n\n")], ["Lamp A (Recommended)", "Lamp B"]);
     expect(named.options.every((alt) => alt !== null)).toBe(true);
@@ -280,6 +284,22 @@ describe("the text the model reads", () => {
     const model = designModel(question(["Send"]), [text], false);
     expect([model.received, model.draft]).toEqual([null, null]);
     expect(model.message).toBe(text);
+  });
+
+  it("calls no draft the draft when two follow what came in", () => {
+    const text = "> Lamps on until nine?\n\n```\nYes.\n```\n\n```\nNo.\n```";
+    const model = designModel(question(["Yes", "No"]), [text], false);
+    expect([model.received, model.draft]).toEqual(["Lamps on until nine?", null]);
+  });
+
+  it("never takes a quote beside options with their own text for a message that came in", () => {
+    const options = [
+      { label: "Yes", preview: "Yes, until nine." },
+      { label: "No", preview: "Sorry, not this week." },
+    ];
+    const text = "The README says:\n\n> Lamps go off at eight.";
+    const model = designModel({ ...question([]), options }, [text], false);
+    expect([model.received, model.draft, model.message]).toEqual([null, null, text]);
   });
 
   it("keeps an option's text preview on that option, beside its picture", () => {

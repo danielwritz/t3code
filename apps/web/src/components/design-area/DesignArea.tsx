@@ -710,7 +710,7 @@ function CameIn({ design, stacked = false }: { design: Design; stacked?: boolean
   const { received, draft } = design.model;
   if (received === null) return null;
   return (
-    <div className={cn("grid gap-3", !stacked && "sm:grid-cols-2")}>
+    <div className={cn("grid gap-3", !stacked && draft !== null && "sm:grid-cols-2")}>
       <div className="min-w-0 rounded-xl border border-border bg-card p-3">
         <p className="mb-1 text-xs font-medium text-muted-foreground">
           <T>They wrote</T>
@@ -719,12 +719,14 @@ function CameIn({ design, stacked = false }: { design: Design; stacked?: boolean
           <Markdown text={received} thread={design.thread} />
         </div>
       </div>
-      <div className="min-w-0 rounded-xl border border-border bg-card p-3">
-        <p className="mb-1 text-xs font-medium text-muted-foreground">
-          <T>The draft</T>
-        </p>
-        <p className="max-h-80 overflow-auto text-sm whitespace-pre-wrap">{draft}</p>
-      </div>
+      {draft !== null ? (
+        <div className="min-w-0 rounded-xl border border-border bg-card p-3">
+          <p className="mb-1 text-xs font-medium text-muted-foreground">
+            <T>The draft</T>
+          </p>
+          <p className="max-h-80 overflow-auto text-sm whitespace-pre-wrap">{draft}</p>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -845,6 +847,8 @@ function OneBig({ design }: { design: Design }) {
   const [current, setCurrent] = useState(0);
   const item = items[Math.min(current, items.length - 1)];
   const received = design.model.received !== null;
+  // Without pictures, an option's own text stands beside what came before, such as a mail.
+  const beside = !received && design.looks.length === 0 && design.model.message !== null;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-3">
       <div className="flex min-h-0 flex-1 flex-col overflow-auto rounded-xl border border-border bg-muted/30 p-2">
@@ -858,8 +862,16 @@ function OneBig({ design }: { design: Design }) {
             {item.text ? <Markdown text={item.text} thread={design.thread} /> : null}
           </div>
         ) : item?.text ? (
-          <div className="rounded-lg bg-background p-3 text-sm">
-            <Markdown text={item.text} thread={design.thread} />
+          <div className={cn("grid gap-3", beside && "sm:grid-cols-2")}>
+            {beside ? <MessageBefore design={design} /> : null}
+            <div className="flex min-w-0 flex-col gap-1">
+              {beside ? (
+                <p className="text-xs font-medium text-muted-foreground">{item.name}</p>
+              ) : null}
+              <div className="rounded-lg bg-background p-3 text-sm">
+                <Markdown text={item.text} thread={design.thread} />
+              </div>
+            </div>
           </div>
         ) : design.model.message !== null || design.loading ? (
           <MessageBefore design={design} />
@@ -900,7 +912,7 @@ function OneBig({ design }: { design: Design }) {
           ))}
         </div>
       ) : null}
-      {received || !item ? null : <MessageBefore design={design} />}
+      {received || beside || !item ? null : <MessageBefore design={design} />}
       <OptionBar design={design} />
     </div>
   );

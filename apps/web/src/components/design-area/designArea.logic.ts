@@ -31,7 +31,7 @@ export interface DesignModel {
   readonly options: ReadonlyArray<DesignOption>;
   /** The message that came in, from a block quote in the text before the question. */
   readonly received: string | null;
-  /** The plain fenced block that follows that quote. */
+  /** The only plain fenced block that follows that quote. */
   readonly draft: string | null;
   /** Pictures that belong to no option. */
   readonly shown: ReadonlyArray<DesignPicture>;
@@ -215,10 +215,11 @@ function readMessage(text: string): ReadMessage {
   let draft: string | null = null;
   for (const [at, block] of blocks.entries()) {
     if (block.kind !== "quote" || !block.text) continue;
-    const next = blocks.slice(at + 1).find((later) => later.kind === "fence");
-    if (next?.plain && next.text.trim()) {
+    const fences = blocks.slice(at + 1).filter((later) => later.kind === "fence");
+    if (fences[0]?.plain && fences[0].text.trim()) {
       received = block.text;
-      draft = next.text;
+      // With several drafts, none of them is the draft.
+      draft = fences.filter((later) => later.plain).length === 1 ? fences[0].text : null;
     }
   }
   return { headings, pictures, received, draft };
@@ -290,7 +291,7 @@ function pairPictures(
       labels[at]!,
       labels.filter((_, other) => other !== at),
     );
-  const alts = pictures.map((picture) => words(picture.alt));
+  const alts = pictures.map((picture) => words(picture.alt.replace(RECOMMENDED, "")));
   const byAlt = options.map((_, at) =>
     alts.flatMap((alt, index) => (endsWith(alt, labels[at]!) && about(alt, at) ? [index] : [])),
   );
