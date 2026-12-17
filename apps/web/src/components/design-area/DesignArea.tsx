@@ -706,11 +706,21 @@ function AnswerCard({ design }: { design: Design }) {
   );
 }
 
-function CameIn({ design, stacked = false }: { design: Design; stacked?: boolean }) {
-  const { received, draft } = design.model;
+function CameIn({
+  design,
+  stacked = false,
+  option,
+}: {
+  design: Design;
+  stacked?: boolean;
+  /** The option whose own draft stands beside the message. */
+  option?: { readonly name: string; readonly text: string } | undefined;
+}) {
+  const { received } = design.model;
   if (received === null) return null;
+  const draft = design.model.draft ?? option?.text ?? null;
   return (
-    <div className={cn("grid gap-3", !stacked && "sm:grid-cols-2")}>
+    <div className={cn("grid gap-3", !stacked && draft !== null && "sm:grid-cols-2")}>
       <div className="min-w-0 rounded-xl border border-border bg-card p-3">
         <p className="mb-1 text-xs font-medium text-muted-foreground">
           <T>They wrote</T>
@@ -719,12 +729,14 @@ function CameIn({ design, stacked = false }: { design: Design; stacked?: boolean
           <Markdown text={received} thread={design.thread} />
         </div>
       </div>
-      <div className="min-w-0 rounded-xl border border-border bg-card p-3">
-        <p className="mb-1 text-xs font-medium text-muted-foreground">
-          <T>The draft</T>
-        </p>
-        <p className="max-h-80 overflow-auto text-sm whitespace-pre-wrap">{draft}</p>
-      </div>
+      {draft !== null ? (
+        <div className="min-w-0 rounded-xl border border-border bg-card p-3">
+          <p className="mb-1 text-xs font-medium text-muted-foreground">
+            {design.model.draft === null && option ? option.name : <T>The draft</T>}
+          </p>
+          <p className="max-h-80 overflow-auto text-sm whitespace-pre-wrap">{draft}</p>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -845,11 +857,17 @@ function OneBig({ design }: { design: Design }) {
   const [current, setCurrent] = useState(0);
   const item = items[Math.min(current, items.length - 1)];
   const received = design.model.received !== null;
+  // The message that came in takes the big place. An option's own draft fits beside it.
+  const swaps = (each: (typeof items)[number]) =>
+    !received || (design.model.draft === null && each.text !== null);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-3">
       <div className="flex min-h-0 flex-1 flex-col overflow-auto rounded-xl border border-border bg-muted/30 p-2">
         {received ? (
-          <CameIn design={design} />
+          <CameIn
+            design={design}
+            option={item?.text ? { name: item.name, text: item.text } : undefined}
+          />
         ) : item?.look ? (
           <div className="flex min-h-0 flex-1 flex-col gap-2">
             <div className="min-h-48 flex-1">
@@ -877,16 +895,17 @@ function OneBig({ design }: { design: Design }) {
             <button
               key={each.key}
               type="button"
-              aria-pressed={!received && each === item}
+              aria-pressed={swaps(each) && each === item}
               aria-label={each.name}
               className={cn(
                 "w-24 shrink-0 rounded-md border p-0.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                !received && each === item
+                swaps(each) && each === item
                   ? "border-primary"
                   : "border-border hover:border-foreground/30",
               )}
               onClick={(event) => {
-                if (received && each.look) design.onPicture(each.look.value, event.currentTarget);
+                if (!swaps(each) && each.look)
+                  design.onPicture(each.look.value, event.currentTarget);
                 else setCurrent(at);
               }}
             >

@@ -6,6 +6,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../../test/render";
 import { QuestionDesign } from "./DesignArea";
+import type { TurnEntry } from "./designArea.logic";
 
 const thread = { environmentId: EnvironmentId.make("garden"), threadId: ThreadId.make("lamps") };
 const QUESTION = "Which lamp suits the garden path?";
@@ -28,7 +29,14 @@ function setup() {
   return { onPick: vi.fn(), onNext: vi.fn() };
 }
 
-function Opener({ onPick, onNext }: ReturnType<typeof setup>) {
+type Asked = Parameters<typeof QuestionDesign>[0]["questions"][number];
+
+function Opener({
+  onPick,
+  onNext,
+  asked = question,
+  entries = [],
+}: ReturnType<typeof setup> & { asked?: Asked; entries?: TurnEntry[] }) {
   const [from, setFrom] = useState<HTMLElement | null>(null);
   const [typed, setTyped] = useState("");
   return (
@@ -43,7 +51,7 @@ function Opener({ onPick, onNext }: ReturnType<typeof setup>) {
           onClose={() => setFrom(null)}
           asker="Garden path"
           requestId={RuntimeRequestId.make("lamps")}
-          questions={[question]}
+          questions={[asked]}
           index={0}
           selected={[]}
           typed={typed}
@@ -56,7 +64,7 @@ function Opener({ onPick, onNext }: ReturnType<typeof setup>) {
           onBack={() => undefined}
           onType={setTyped}
           onSendNotes={() => undefined}
-          entries={[]}
+          entries={entries}
           loading={false}
         />
       ) : null}
@@ -165,4 +173,34 @@ it("shows one column of tall buttons at 390 px, without the layout choice", asyn
   expect(green.getBoundingClientRect().top).toBeGreaterThan(
     choose.element().getBoundingClientRect().bottom,
   );
+});
+
+it("shows each option's own draft beside the message that came in", async () => {
+  const props = setup();
+  const asked = {
+    ...question,
+    question: "Which reply goes to the library?",
+    options: [
+      { label: "Yes", description: "Until nine.", preview: "The lamps stay on until nine." },
+      { label: "No", description: "Not now.", preview: "The lamps go off at eight." },
+    ],
+  };
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+  const text = "The library wrote:\n\n> Can the reading lamps stay on?";
+  await using screen = await render(
+    <Opener {...props} asked={asked} entries={[{ kind: "text", text }]} />,
+  );
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  await page.getByRole("button", { name: "One big" }).click();
+
+  await expect.element(page.getByText("Can the reading lamps stay on?")).toBeVisible();
+  await expect.element(page.getByText("The lamps stay on until nine.")).toBeVisible();
+  await page.getByRole("button", { name: "No", exact: true }).click();
+  await expect.element(page.getByText("The lamps go off at eight.")).toBeVisible();
+  await expect.element(page.getByText("Can the reading lamps stay on?")).toBeVisible();
+  expect(props.onPick).not.toHaveBeenCalled();
 });
