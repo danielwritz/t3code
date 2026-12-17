@@ -220,9 +220,10 @@ it("shows the next or previous option in One big with Left and Right, without an
     [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
   };
   await page.viewport(1280, 800);
-  window.localStorage.setItem("t3code:design-area-layout:v1", JSON.stringify("big"));
   await using screen = await render(<Opener {...props} asked={asked} />);
   await screen.getByRole("button", { name: "Garden lamps" }).click();
+  // A mouse click on a layout leaves the arrows to the pictures.
+  await page.getByRole("button", { name: "One big" }).click();
   const pressed = (name: string) =>
     expect
       .element(page.getByRole("button", { name, exact: true }))

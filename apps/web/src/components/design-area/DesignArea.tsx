@@ -420,6 +420,11 @@ export function QuestionDesign({
             <ToggleGroup
               aria-label={gt`Layout`}
               value={[layout]}
+              // A mouse click gives focus to the page, so Left and Right still swap the pictures.
+              onMouseDown={(event) => {
+                event.preventDefault();
+                event.currentTarget.closest<HTMLElement>("[data-design-area]")?.focus();
+              }}
               onValueChange={(next) => {
                 const value = next[0];
                 if (value === "side" || value === "big" || value === "board") setLayout(value);
