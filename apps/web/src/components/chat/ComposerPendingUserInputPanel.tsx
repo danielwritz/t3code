@@ -197,6 +197,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       if (event.defaultPrevented) return;
       const target = event.target;
       if (isInSideChatPane(target)) return;
+      // The design area covers this chat and has its own number keys.
+      if (ownerDocument.querySelector("[data-design-area]")) return;
       // Focus starts in the answer box, where a bare digit types, so a modifier selects there.
       let digit: number;
       if (isComposerEditorElement(target)) {

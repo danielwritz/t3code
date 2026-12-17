@@ -54,6 +54,16 @@ it.each<{ focus: string; control: ReactNode; toggles: boolean }>([
     ),
     toggles: false,
   },
+  {
+    focus: "a page button while the design area covers the chat",
+    control: (
+      <>
+        <section data-design-area />
+        <button type="button" aria-label="Focused" />
+      </>
+    ),
+    toggles: false,
+  },
 ])(
   "digit shortcut with focus in $focus toggles an option: $toggles",
   async ({ control, toggles }) => {

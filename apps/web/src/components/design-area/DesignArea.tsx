@@ -152,8 +152,10 @@ function AreaFrame({
       aria-modal="false"
       aria-labelledby={titleId}
       data-design-area
+      // A click on plain text or a drag on the board keeps the focus here, so its keys stay here.
+      tabIndex={-1}
       className={cn(
-        "fixed bottom-0 left-0 z-50 flex flex-col bg-background pb-safe text-foreground",
+        "fixed bottom-0 left-0 z-50 flex flex-col bg-background pb-safe text-foreground outline-none",
         space.top === 0 && "pt-safe",
       )}
       style={{ top: space.top, right: space.end }}

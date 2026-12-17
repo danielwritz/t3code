@@ -249,30 +249,73 @@ function scopeFor(read: ReadMessage, header: string, inSet: boolean) {
   return read.pictures.filter((picture) => picture.heading >= start && picture.heading < end);
 }
 
-function names(option: { readonly name: string }, picture: FoundPicture, read: ReadMessage) {
-  const label = words(option.name);
-  if (label.length === 0) return false;
-  if (endsWith(words(picture.alt), label)) return true;
-  const heading = read.headings[picture.heading];
-  return heading !== undefined && startsWith(heading.words, label);
+const contains = (whole: ReadonlyArray<string>, part: ReadonlyArray<string>) =>
+  whole.some((_, at) => startsWith(whole.slice(at), part));
+
+const JOINS = new Set(["and", "or", "vs", "versus", "beside", "with", "next", "to", "option"]);
+
+/** Whether a text about one option also names another, such as "Lamp A next to Lamp B". */
+function namesAnother(
+  text: ReadonlyArray<string>,
+  label: ReadonlyArray<string>,
+  others: ReadonlyArray<ReadonlyArray<string>>,
+) {
+  return others.some((other) => {
+    if (other.length === 0 || contains(label, other)) return false;
+    // "a" is also a word, so a one-letter name counts only when it is joined to this one.
+    if (other.length > 1 || other[0]!.length > 1) return contains(text, other);
+    const joined = text.filter((word) => !JOINS.has(word));
+    return (
+      joined.length < text.length &&
+      (contains(joined, [...label, ...other]) || contains(joined, [...other, ...label]))
+    );
+  });
 }
 
 /**
  * The pictures each option names, or null when any pairing is unclear: an option that names
- * more than one picture, or a picture that more than one option names.
+ * more than one picture, or a picture that more than one option names. An alt text names its own
+ * picture. A heading only stands above one, and a last picture may be about all options, so
+ * headings count only when each option with a heading has a picture, and at least two do.
  */
 function pairPictures(
   options: ReadonlyArray<{ readonly name: string; readonly picture: DesignPicture | null }>,
   pictures: ReadonlyArray<FoundPicture>,
   read: ReadMessage,
 ): Map<number, number> | null {
+  const labels = options.map((option) => words(option.name));
+  const about = (text: ReadonlyArray<string>, at: number) =>
+    !namesAnother(
+      text,
+      labels[at]!,
+      labels.filter((_, other) => other !== at),
+    );
+  const alts = pictures.map((picture) => words(picture.alt));
+  const byAlt = options.map((_, at) =>
+    alts.flatMap((alt, index) => (endsWith(alt, labels[at]!) && about(alt, at) ? [index] : [])),
+  );
+  const headed = options.map((_, at) =>
+    read.headings.flatMap((heading, index) =>
+      startsWith(heading.words, labels[at]!) && about(heading.words, at) ? [index] : [],
+    ),
+  );
+  const claimed = new Set(byAlt.flat());
+  const either = options.map((_, at) =>
+    byAlt[at]!.length > 0
+      ? byAlt[at]!
+      : pictures.flatMap((picture, index) =>
+          headed[at]!.includes(picture.heading) && !claimed.has(index) ? [index] : [],
+        ),
+  );
+  const headingsCount =
+    either.filter((named) => named.length > 0).length > 1 &&
+    options.every((option, at) => option.picture || !headed[at]!.length || either[at]!.length > 0);
+
   const pairs = new Map<number, number>();
   const taken = new Set<number>();
   for (const [at, option] of options.entries()) {
     if (option.picture) continue;
-    const named = pictures.flatMap((picture, index) =>
-      names(option, picture, read) ? [index] : [],
-    );
+    const named = (headingsCount ? either : byAlt)[at]!;
     if (named.length === 0) continue;
     if (named.length > 1 || taken.has(named[0]!)) return null;
     taken.add(named[0]!);

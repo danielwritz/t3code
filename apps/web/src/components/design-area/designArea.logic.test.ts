@@ -125,11 +125,8 @@ describe("pictures for options", () => {
       options: ["Path lamp A", "Path lamp B"],
       shown: ["Path lamp Ab"],
     });
-    const headings = `### A: brass\n${image("one", "a")}\n### Option B\n${image("two", "b")}`;
-    expect(pictureNames([headings], ["A", "B"])).toEqual({
-      options: ["one", null],
-      shown: ["two"],
-    });
+    const headings = `### A: brass\n${image("one", "a")}\n### B: a green one\n${image("two", "b")}`;
+    expect(pictureNames([headings], ["A", "B"])).toEqual({ options: ["one", "two"], shown: [] });
   });
 
   it.each([
@@ -139,14 +136,63 @@ describe("pictures for options", () => {
       [image("Lamp A", "a"), image("Closer Lamp A", "a2"), image("Lamp B", "b")],
     ],
     [
-      "two options name one picture",
-      ["Lamp A", "Garden Lamp A"],
+      "two options share a name",
+      ["Lamp A", "Lamp a"],
       [image("Garden Lamp A", "a"), image("Lamp B", "b")],
     ],
   ])("attaches none when %s", (_name, labels, parts) => {
     const named = pictureNames([parts.join("\n")], labels);
     expect(named.options).toEqual([null, null]);
     expect(named.shown).toHaveLength(parts.length);
+  });
+
+  it.each([
+    ["a list of bold names", "- **Lamp A** — brass\n- **Lamp B** — green\n- **Lamp C** — blue"],
+    ["bold paragraphs", "**Lamp A** is brass.\n\n**Lamp B** is green.\n\n**Lamp C** is blue."],
+    ["headings without pictures", "### Lamp A\nBrass\n### Lamp B\nGreen\n### Lamp C\nBlue"],
+    ["one name in the text above", "**Lamp C** is my pick."],
+  ])("gives no option a picture that follows %s", (_name, text) => {
+    const now = image("Current path at night", "now");
+    expect(pictureNames([`${text}\n\n${now}`], ["Lamp A", "Lamp B", "Lamp C"])).toEqual({
+      options: [null, null, null],
+      shown: ["Current path at night"],
+    });
+  });
+
+  it("gives a picture to the longer of two names, never to the shorter", () => {
+    expect(pictureNames([image("Brass lamp", "a")], ["Lamp", "Brass lamp"])).toEqual({
+      options: [null, "Brass lamp"],
+      shown: [],
+    });
+  });
+
+  it("pairs by alt text below a list of bold names, and leaves the extra picture out", () => {
+    const list = "- **Lamp A** — brass\n- **Lamp B** — green";
+    const pictures = [image("Lamp A", "a"), image("Lamp B", "b"), image("Path today", "now")];
+    expect(pictureNames([[list, ...pictures].join("\n\n")], ["Lamp A", "Lamp B"])).toEqual({
+      options: ["Lamp A", "Lamp B"],
+      shown: ["Path today"],
+    });
+  });
+
+  it.each([
+    ["alt text", image("Lamp A next to Lamp B", "both"), ["Lamp A", "Lamp B"]],
+    ["one-letter alt text", image("Lamps A and B", "both"), ["A", "B"]],
+    [
+      "heading",
+      `## Lamp A vs Lamp B\n${image("Both", "both")}\n## Lamp C\n${image("Blue", "c")}`,
+      ["Lamp A", "Lamp B", "Lamp C"],
+    ],
+  ])("gives no option a picture whose %s names two", (_name, text, labels) => {
+    expect(pictureNames([text], labels).options.every((alt) => alt === null)).toBe(true);
+  });
+
+  it("pairs by heading beside an option that has no picture, such as a plain no", () => {
+    const text = `**Lamp A**\n\n${image("brass", "a")}\n\n**Lamp B**\n\n${image("green", "b")}`;
+    expect(pictureNames([text], ["Lamp A", "Lamp B", "Neither"])).toEqual({
+      options: ["brass", "green", null],
+      shown: [],
+    });
   });
 
   it("keeps pictures that name no option together, with their alt texts", () => {

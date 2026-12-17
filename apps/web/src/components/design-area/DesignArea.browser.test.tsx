@@ -133,6 +133,21 @@ it("picks with a number key, but not while typing", async () => {
   expect(props.onPick).toHaveBeenCalledWith("Green");
 });
 
+it("keeps the number keys after a click on plain text", async () => {
+  const props = setup();
+  const behind = vi.fn();
+  document.addEventListener("keydown", behind);
+  using _listener = {
+    [Symbol.dispose]: () => document.removeEventListener("keydown", behind),
+  };
+  await using screen = await render(<Opener {...props} />);
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  await page.getByRole("heading", { name: QUESTION }).click();
+  await userEvent.keyboard("2");
+  expect(props.onPick.mock.calls).toEqual([["Green"]]);
+  expect(behind.mock.calls.map(([event]) => event.defaultPrevented)).toEqual([true]);
+});
+
 it("shows one column of tall buttons at 390 px, without the layout choice", async () => {
   const props = setup();
   const viewport = { width: window.innerWidth, height: window.innerHeight };
