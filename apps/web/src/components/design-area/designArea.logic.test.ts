@@ -118,6 +118,34 @@ describe("turnBefore", () => {
     ]);
   });
 
+  it("keeps the open browser tab, once, after a click, a new page or an earlier question", () => {
+    const tool = (id: string, name: string) =>
+      row({
+        type: "dynamic_tool",
+        id,
+        runId: "run-2",
+        status: "completed",
+        toolName: `t3-code.${name}`,
+        output: {},
+      });
+    const arrow = sent("arrow", "run-2", "![Press Next](https://example.com/next.png)");
+    expect(
+      turnBefore(
+        [tool("tab", "preview_open"), arrow, tool("click", "preview_act"), asked],
+        "ask",
+        textOf,
+      ),
+    ).toEqual([{ kind: "browser" }]);
+    const earlier = row({ type: "user_input_request", id: "q0", runId: "run-2", requestId: "q0" });
+    expect(
+      turnBefore(
+        [tool("tab", "preview_open"), earlier, tool("next", "preview_navigate"), asked],
+        "ask",
+        textOf,
+      ),
+    ).toEqual([{ kind: "browser" }]);
+  });
+
   it("has nothing when the question is not in the thread", () => {
     expect(turnBefore([reply("early", "run-2")], "ask", textOf)).toEqual([]);
   });

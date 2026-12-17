@@ -74,7 +74,8 @@ const PAGE_CHANGES = new Set([...BROWSER_TOOLS, "preview_act", "preview_dialog"]
 
 /**
  * The question's step up to the question, oldest first: its turn since the last earlier question
- * there and the last change to the browser. What came before those belongs to a finished step.
+ * there and the last change to the browser. What came before those belongs to a finished step,
+ * except the open browser tab, which stays across steps.
  */
 export function turnBefore(
   rows: ReadonlyArray<TurnRow>,
@@ -90,7 +91,7 @@ export function turnBefore(
   for (const { item } of rows.slice(0, asked)) {
     if (item.runId !== runId) continue;
     if (item.type === "user_input_request") {
-      entries = [];
+      entries = entries.filter((entry) => entry.kind === "browser");
       continue;
     }
     if (item.type === "assistant_message") {
@@ -100,14 +101,17 @@ export function turnBefore(
     }
     if (item.type !== "dynamic_tool") continue;
     const toolId = resolveT3McpToolId(item.toolName) ?? "";
-    if (PAGE_CHANGES.has(toolId)) entries = [];
+    // The open browser tab stays; what was shown before the change is out of date.
+    if (PAGE_CHANGES.has(toolId)) entries = entries.filter((entry) => entry.kind === "browser");
     if (item.status !== "completed") continue;
     const tool = { toolName: item.toolName, output: item.output };
     const sent = sentMessageFromToolItem(tool);
     const page = sent === undefined ? htmlRenderFromToolItem(tool) : undefined;
     if (sent !== undefined) entries.push({ kind: "text", text: sent });
     else if (page !== undefined) entries.push({ kind: "page", page });
-    else if (BROWSER_TOOLS.has(toolId)) entries.push({ kind: "browser" });
+    else if (BROWSER_TOOLS.has(toolId) && !entries.some((entry) => entry.kind === "browser")) {
+      entries.push({ kind: "browser" });
+    }
   }
   return entries;
 }
