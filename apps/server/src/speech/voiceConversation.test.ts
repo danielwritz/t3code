@@ -279,27 +279,29 @@ describe("VoiceConversation", () => {
   it.effect("gives the call helper its own model and hands back the reply's own text", () =>
     Effect.gen(function* () {
       const fake: FakeSessions = { events: [], failNext: false, models: [] };
-      yield* withVoiceConversation(fake, (voice) =>
-        Effect.gen(function* () {
-          yield* voice.session({ sessionId: "a", instructions: "call a", helper: "call" });
-          const helper = yield* voice.converse({
-            ...turn("a", "[handoff] {start: kites}"),
-            helper: "call",
-          });
-          // Tags stay in the text for the client; nothing is spoken or handed off here.
-          expect(helper).toMatchObject({
-            speech: "",
-            action: "none",
-            hold: false,
-            text: "session 1: [handoff] {start: kites}",
-            warm: true,
-          });
-          // The same call without the helper is a different session on the fast model.
-          const fast = yield* voice.converse(turn("a", "[handoff]"));
-          expect(fast).toMatchObject({ speech: "", action: "handoff", warm: false });
-          expect(fast).not.toHaveProperty("text");
-          expect(fake.events).toEqual(["open 1 call a", "close 1", "open 2 call a"]);
-        }),
+      yield* withVoiceConversation(
+        fake,
+        (voice) =>
+          Effect.gen(function* () {
+            yield* voice.session({ sessionId: "a", instructions: "call a", helper: "call" });
+            const helper = yield* voice.converse({
+              ...turn("a", "[handoff] {start: kites}"),
+              helper: "call",
+            });
+            // Tags stay in the text for the client; nothing is spoken or handed off here.
+            expect(helper).toMatchObject({
+              speech: "",
+              action: "none",
+              hold: false,
+              text: "session 1: [handoff] {start: kites}",
+              warm: true,
+            });
+            // The same call without the helper is a different session on the fast model.
+            const fast = yield* voice.converse(turn("a", "[handoff]"));
+            expect(fast).toMatchObject({ speech: "", action: "handoff", warm: false });
+            expect(fast).not.toHaveProperty("text");
+            expect(fake.events).toEqual(["open 1 call a", "close 1", "open 2 call a"]);
+          }),
         [claude("available")],
       );
       expect(fake.models).toEqual([VOICE_CALL_HELPER_MODEL, "claude-haiku-5-5"]);

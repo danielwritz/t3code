@@ -139,12 +139,13 @@ const make = Effect.gen(function* () {
       return Scope.close(open.scope, Exit.void);
     });
 
-  const modelFor = (helper: VoiceConverseHelper | undefined) =>
-    Effect.gen(function* () {
-      const settings = yield* settingsService.getSettings;
-      const providers = yield* providerRegistry.getProviders;
-      return voiceConversationModelSelection(settings, providers, helper);
-    });
+  const modelFor = Effect.fn("VoiceConversation.modelFor")(function* (
+    helper: VoiceConverseHelper | undefined,
+  ) {
+    const settings = yield* settingsService.getSettings;
+    const providers = yield* providerRegistry.getProviders;
+    return voiceConversationModelSelection(settings, providers, helper);
+  });
 
   /** The call's session for these instructions, opening one when there is none. */
   const sessionFor = (
