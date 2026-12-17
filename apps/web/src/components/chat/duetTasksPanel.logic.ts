@@ -476,7 +476,9 @@ export function deriveEverythingTasks(
       const ref = scopeThreadRef(environmentId, id);
       const key = scopedThreadKey(ref);
       if (key === everythingKey || !activeOwner(child)) continue;
-      const { task } = taskFromShell(source, undefined, key, id, resolve);
+      const { task, stopped } = taskFromShell(source, undefined, key, id, resolve);
+      // A thread an agent launched counts as a helper, yet it is a job of its own: Stopped too.
+      if (stopped) task.mark = "failed";
       const at =
         task.mark === "working" ? source.activityRunStartedAt : source.latestRunCompletedAt;
       task.context = {
@@ -543,8 +545,6 @@ export function deriveEverythingTasks(
     tasks.push(entry);
     // Its own job, still open: a tile. It sits in its own group, else in its owner's.
     if (job === key && !child.settledAt && child.settledOverride !== "settled") {
-      // A thread an agent launched is a helper, yet a job of its own: Stopped too.
-      if (entry.stopped) task.mark = "failed";
       const group = child.group ?? byKey.get(scopedThreadKey(owner))?.group ?? null;
       tiles.set(key, { task: place(child, task), helpers: [], group });
     } else {

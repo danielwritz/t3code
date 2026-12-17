@@ -822,8 +822,12 @@ describe("Everything queue", () => {
     expect(tiles).toMatchObject([
       { task: { threadId: mine.id, mark: "failed", failed: false }, helpers: [] },
     ]);
-    // A thread an agent launched for Everything is its own job, so it says Stopped as well.
-    const launched = added("Launched", { status: "interrupted", createdBy: "agent" });
+    // A top-level thread an agent launched has no owner tag, and says Stopped as well.
+    const base = makeThreadFixture({ id: ThreadId.make("Launched"), title: "Launched" });
+    const launched = {
+      ...base,
+      source: { ...base.source, createdBy: "agent" as const, status: "interrupted" as const },
+    };
     const agentMade = deriveEverythingTasks([root, launched], owner, "").tiles;
     expect(agentMade).toMatchObject([{ task: { threadId: launched.id, mark: "failed" } }]);
   });
