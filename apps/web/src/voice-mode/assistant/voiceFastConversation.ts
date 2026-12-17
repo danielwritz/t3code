@@ -182,6 +182,8 @@ export interface FastConversationDeps {
 export type FastConversationOutcome = "answered" | "handoff" | "failed";
 
 interface OpenCall extends FastConversationCall {
+  /** Follows a rename in place, so a turn in flight still finds its own call. */
+  title: string;
   /** This call's own model session on the server: never shared, not even with a reopened call. */
   readonly sessionId: string;
   /** Fixed when the call opens: a renamed thread would otherwise cost a cold session start. */
@@ -261,7 +263,6 @@ export function createFastConversation(deps: FastConversationDeps) {
 
   /** The call helper for a call that opens with it on. */
   const openHelper = (call: OpenCall, host: CallHelperHost) => {
-    // A renamed call is a new object with the same helper, so the helper is what identifies it.
     const current = () => {
       const open = calls.get(call.callId);
       return open?.running?.core === core ? open : null;
@@ -443,7 +444,7 @@ export function createFastConversation(deps: FastConversationDeps) {
       for (const call of input.calls) {
         const open = calls.get(call.callId);
         if (open) {
-          if (open.title !== call.title) calls.set(call.callId, { ...open, title: call.title });
+          open.title = call.title;
         } else {
           const helper = call.helper === true && deps.callHelper !== undefined;
           const opened: OpenCall = {
