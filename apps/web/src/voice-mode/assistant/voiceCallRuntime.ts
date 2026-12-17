@@ -492,6 +492,24 @@ export function createVoiceCallRuntime(deps: VoiceCallRuntimeDeps) {
       return calls.get(callId)?.memory.snapshot() ?? null;
     },
 
+    /** Says a line nobody asked for, like news from a thread; held while the call cannot hear. */
+    announce(callId: string, text: string): void {
+      const call = calls.get(callId);
+      if (!call || !text.trim()) return;
+      const result = { text, requestId: newId() };
+      if (!audible(callId) || call.turn) return hold(callId, call, result);
+      mark("result-spoken", callId, result.requestId);
+      say(callId, call, text, result);
+    },
+
+    /** True while the user is talking to the call, their words are handled, or it speaks. */
+    busy(callId: string): boolean {
+      const call = calls.get(callId);
+      if (!call) return false;
+      if (call.turn || call.speaking.size > 0) return true;
+      return [...captures.values()].some((capture) => capture.callId === callId);
+    },
+
     abandonedRequests(): ReadonlyArray<AbandonedVoiceRequest> {
       return [...abandoned];
     },

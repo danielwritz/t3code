@@ -27,7 +27,10 @@ import {
   type VoiceVadSensitivity,
 } from "../../voice-mode/voiceModeStore";
 import { KOKORO_VOICES, probeLocalKokoroTts } from "../../voice-mode/localKokoroTts";
-import { supportsFastConversation } from "../../voice-mode/assistant/voiceFastSupport";
+import {
+  supportsCallHelper,
+  supportsFastConversation,
+} from "../../voice-mode/assistant/voiceFastSupport";
 import { CallRecordingSetting } from "../../voice-mode/recording/CallRecordingSetting";
 import { prefersLocalKokoro, voiceNarrationQueue } from "../../voice-mode/voiceNarrationQueue";
 import { ReadAloudKeyDialog } from "../settings/ReadAloudKeyDialog";
@@ -72,9 +75,9 @@ export function VoiceSettingsPopover(props: {
   const readAloudProvider = useClientSettings((s) => s.readAloud.provider);
 
   const environment = useEnvironment(props.environmentId);
-  const fastConversationSupported = supportsFastConversation(
-    useServerConfigs().get(props.environmentId),
-  );
+  const serverConfig = useServerConfigs().get(props.environmentId);
+  const fastConversationSupported = supportsFastConversation(serverConfig);
+  const callHelperSupported = supportsCallHelper(serverConfig);
   const prepared = Option.getOrNull(usePreparedConnection(props.environmentId));
 
   // The same choice the narration queue makes, so the voices shown are the ones that will speak.
@@ -591,6 +594,14 @@ export function VoiceSettingsPopover(props: {
                   description={gt`Claude Haiku answers in the call with your Claude sign-in. Work still goes to the thread.`}
                   checked={settings.fastConversation}
                   onCheckedChange={(checked) => updateSettings({ fastConversation: checked })}
+                />
+              ) : null}
+              {callHelperSupported && settings.fastConversation ? (
+                <ToggleRow
+                  label={gt`Call helper`}
+                  description={gt`Claude Sonnet starts and steers threads from the call and tells you their results. Off: Haiku passes work to the thread.`}
+                  checked={settings.callHelper}
+                  onCheckedChange={(checked) => updateSettings({ callHelper: checked })}
                 />
               ) : null}
               {fastConversationSupported &&

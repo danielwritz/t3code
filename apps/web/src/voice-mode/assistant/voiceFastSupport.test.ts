@@ -5,7 +5,7 @@ import { fastConversationCalls, supportsFastConversation } from "./voiceFastSupp
 
 const newServer = EnvironmentId.make("new-server");
 const oldServer = EnvironmentId.make("old-server");
-const config = (capabilities: { voiceFastConversation?: number }) => ({
+const config = (capabilities: { voiceFastConversation?: number; voiceCallHelper?: number }) => ({
   environment: { capabilities },
 });
 const session = (environmentId: EnvironmentId, threadId: string) => ({
@@ -44,4 +44,35 @@ it("leaves every call on today's path when its server has no fast conversation p
       ]),
     }).map(({ callId }) => callId),
   ).toEqual(["catalog"]);
+});
+
+it("uses the call helper only when the setting is on and the call's server has it", () => {
+  const sessions = {
+    forecast: session(oldServer, "forecast"),
+    catalog: session(newServer, "catalog"),
+  };
+  const configs = new Map([
+    [oldServer, config({ voiceFastConversation: 1 })],
+    [newServer, config({ voiceFastConversation: 1, voiceCallHelper: 1 })],
+  ]);
+  const helpers = (callHelper?: boolean) =>
+    fastConversationCalls({
+      sessionOrder: ["forecast", "catalog"],
+      sessions,
+      configs,
+      ...(callHelper === undefined ? {} : { callHelper }),
+    }).map(({ callId, helper }) => [callId, helper]);
+
+  expect(helpers(true)).toEqual([
+    ["forecast", false],
+    ["catalog", true],
+  ]);
+  expect(helpers(false)).toEqual([
+    ["forecast", false],
+    ["catalog", false],
+  ]);
+  expect(helpers()).toEqual([
+    ["forecast", false],
+    ["catalog", false],
+  ]);
 });

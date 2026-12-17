@@ -10,6 +10,13 @@ import type {
 import type { VoiceCallContextLine, VoiceCallHandoffContext } from "../voiceMessageFormat";
 import type { VoiceFastUsage } from "../voiceModeStore";
 import type { CallOrigin, VoiceActionReceipt } from "./actionContract";
+import {
+  createCallHelper,
+  type CallHelper,
+  type CallHelperActions,
+  type ThreadSettled,
+} from "./callHelper/callHelper";
+import { callHelperInstructions } from "./callHelper/callHelperInstructions";
 import type { VoiceCallMemorySnapshot, VoiceExchange } from "./voiceCallMemory";
 import {
   createVoiceCallRuntime,
@@ -44,6 +51,8 @@ If such a request still reaches you, use [handoff], so the thread can find it. N
 export const HANDOFF_LINE = "I'll pass that on.";
 /** Past this, a helper reply counts as failed and the words go to the thread at once. */
 export const HELPER_REPLY_LIMIT_MS = 8_000;
+/** The call helper reads the whole board and may start work, so it gets longer to answer. */
+export const CALL_HELPER_REPLY_LIMIT_MS = 12_000;
 /** A helper that starts listening this long after the call began missed the call's first lines. */
 const HELPER_LATE_MS = 10_000;
 
@@ -131,7 +140,15 @@ export interface FastConversationCall {
   readonly title: string;
   /** Wall-clock time the call began. */
   readonly joinedAt?: number;
+  /** This call runs the call helper, which starts and steers threads. */
+  readonly helper?: boolean;
 }
+
+/** The host's thread actions for one call; `settled` hears when a thread it used finishes. */
+export type CallHelperHost = (
+  call: Pick<FastConversationCall, "callId" | "environmentId" | "threadId" | "title">,
+  settled: (threadId: string, outcome: ThreadSettled) => void,
+) => CallHelperActions & { readonly close: () => void };
 
 type StatusLookup = Parameters<typeof createVoiceStatusPort>[1];
 
@@ -157,6 +174,8 @@ export interface FastConversationDeps {
   readonly onFirstPhrase?: (callId: string) => void;
   readonly onError?: (callId: string, message: string) => void;
   readonly onTiming?: (event: VoiceTimingEvent) => void;
+  /** Present when this window can run the call helper. */
+  readonly callHelper?: CallHelperHost;
 }
 
 /** "handoff" and "failed" both send the words to the thread as today. */
@@ -173,7 +192,14 @@ interface OpenCall extends FastConversationCall {
   readonly openedAt: number;
   /** Transcript positions of requests already sent to the thread. */
   readonly sent: Set<number>;
+  /** Set when the call helper runs this call. */
+  running: { readonly core: CallHelper; readonly close: () => void } | null;
 }
+
+const callsWithHelper = new Map<string, CallHelper>();
+/** The call's own thread is working for the call helper: its replies come back through it. */
+export const helperSpeaksForCall = (callId: string, threadId: string) =>
+  callsWithHelper.get(callId)?.owns(threadId) ?? false;
 
 /** A line as the user heard it: an unplayed helper line was never said. */
 const heardLine = (entry: VoiceExchange): VoiceCallContextLine | null => {
@@ -221,16 +247,81 @@ export function createFastConversation(deps: FastConversationDeps) {
     groupId: null,
   });
 
-  const endSession = (call: OpenCall) =>
+  const endSession = (call: OpenCall) => {
+    if (call.running) {
+      call.running.core.close();
+      call.running.close();
+      if (callsWithHelper.get(call.callId) === call.running.core)
+        callsWithHelper.delete(call.callId);
+    }
     void deps
       .setSession(call.environmentId, { sessionId: call.sessionId, instructions: null })
       .catch(() => {});
+  };
+
+  /** The call helper for a call that opens with it on. */
+  const openHelper = (call: OpenCall, host: CallHelperHost) => {
+    // A renamed call is a new object with the same helper, so the helper is what identifies it.
+    const current = () => {
+      const open = calls.get(call.callId);
+      return open?.running?.core === core ? open : null;
+    };
+    const actions = host(call, (threadId, outcome) =>
+      current()?.running?.core.threadSettled(threadId, outcome),
+    );
+    const core: CallHelper = createCallHelper({
+      callThread: { threadId: call.threadId, title: call.title },
+      converse: async ({ context, utterance }, signal) => {
+        const reply = await askInTime(
+          call,
+          {
+            sessionId: call.sessionId,
+            instructions: call.instructions,
+            context,
+            utterance,
+            helper: "call",
+          },
+          signal,
+          CALL_HELPER_REPLY_LIMIT_MS,
+        );
+        const open = current();
+        if (reply.usage && open) {
+          open.usage = addUsage(open.usage, reply.usage, reply.warm);
+          deps.onUsage?.(call.callId, open.usage);
+        }
+        // An older server answers without the reply's own text: today's path takes the words.
+        if (reply.text === undefined) throw new Error("This server has no call helper.");
+        return reply.text;
+      },
+      actions,
+      announce: (text) => runtime.announce(call.callId, text),
+      busy: () => runtime.busy(call.callId),
+      talk: () =>
+        (runtime.memory(call.callId)?.recent ?? []).map((entry) => ({
+          who: entry.role === "user" ? ("user" as const) : ("helper" as const),
+          text: entry.text,
+          atMs: wallClock() - now() + entry.atMs,
+          ...(entry.spokenChars === undefined ? {} : { heardChars: entry.spokenChars }),
+        })),
+      now: wallClock,
+      clock: (atMs) =>
+        new Date(atMs).toLocaleTimeString("en-US", {
+          hour: "numeric",
+          minute: "2-digit",
+          timeZone,
+        }),
+      onError: (message) => deps.onError?.(call.callId, message),
+    });
+    call.running = { core, close: actions.close };
+    callsWithHelper.set(call.callId, core);
+  };
 
   /** The model's reply, or a failure once `HELPER_REPLY_LIMIT_MS` passes. */
   const askInTime = (
     call: OpenCall,
     payload: EnvironmentVoiceConverseRequest,
     signal: AbortSignal,
+    limitMs = HELPER_REPLY_LIMIT_MS,
   ) => {
     const limit = new AbortController();
     const stop = () => limit.abort();
@@ -240,7 +331,7 @@ export function createFastConversation(deps: FastConversationDeps) {
       timer = setTimeout(() => {
         limit.abort();
         reject(new Error("The fast helper took too long."));
-      }, HELPER_REPLY_LIMIT_MS);
+      }, limitMs);
     });
     return Promise.race([deps.converse(call.environmentId, payload, limit.signal), late]).finally(
       () => {
@@ -254,6 +345,15 @@ export function createFastConversation(deps: FastConversationDeps) {
     respond: async ({ callId, utterance, memory, signal }) => {
       const call = calls.get(callId);
       if (!call) throw new Error("The call has ended.");
+      if (call.running) {
+        const { core } = call.running;
+        const answer = await core.respond(utterance, signal);
+        const open = calls.get(callId);
+        if (signal.aborted || open?.running?.core !== core) return { speech: "", intent: null };
+        open.outcome = answer.handoff ? "handoff" : "answered";
+        if (answer.handoff) return { speech: HANDOFF_LINE, intent: null };
+        return { speech: answer.speech, intent: null, hold: answer.hold };
+      }
       const scope = scopeOf(call);
       const { context } = composeVoiceTurnContext(
         toVoiceCallSnapshot({ callId, scope, memory, nowMs: now(), toIso, timeZone }),
@@ -327,7 +427,14 @@ export function createFastConversation(deps: FastConversationDeps) {
       const wanted = new Map(input.calls.map((call) => [call.callId, call]));
       for (const [callId, open] of calls) {
         const next = wanted.get(callId);
-        if (!next || next.environmentId !== open.environmentId || next.threadId !== open.threadId) {
+        const helperChanged =
+          (next?.helper === true && deps.callHelper !== undefined) !== (open.running !== null);
+        if (
+          !next ||
+          next.environmentId !== open.environmentId ||
+          next.threadId !== open.threadId ||
+          helperChanged
+        ) {
           calls.delete(callId);
           runtime.closeCall(callId);
           endSession(open);
@@ -338,12 +445,15 @@ export function createFastConversation(deps: FastConversationDeps) {
         if (open) {
           if (open.title !== call.title) calls.set(call.callId, { ...open, title: call.title });
         } else {
+          const helper = call.helper === true && deps.callHelper !== undefined;
           const opened: OpenCall = {
             callId: call.callId,
             sessionId: deps.newId(),
-            instructions: fastConversationInstructions(
-              scopeOf({ threadId: call.threadId, title: call.title }),
-            ),
+            instructions: helper
+              ? callHelperInstructions(call.title)
+              : fastConversationInstructions(
+                  scopeOf({ threadId: call.threadId, title: call.title }),
+                ),
             environmentId: call.environmentId,
             threadId: call.threadId,
             title: call.title,
@@ -352,12 +462,14 @@ export function createFastConversation(deps: FastConversationDeps) {
             outcome: null,
             openedAt: wallClock(),
             sent: new Set(),
+            running: null,
           };
           calls.set(call.callId, opened);
           void deps
             .setSession(opened.environmentId, {
               sessionId: opened.sessionId,
               instructions: opened.instructions,
+              ...(helper ? { helper: "call" as const } : {}),
             })
             .catch(() => {});
           const origin: CallOrigin = {
@@ -368,6 +480,7 @@ export function createFastConversation(deps: FastConversationDeps) {
             scope: "local",
           };
           runtime.openCall(origin);
+          if (helper && deps.callHelper) openHelper(opened, deps.callHelper);
         }
         runtime.setCallMuted(call.callId, call.muted);
       }

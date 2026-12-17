@@ -1,0 +1,901 @@
+// Fork-only: one call's helper, ported from the approved Call Lab. It reads the user's words with
+// the board, starts and steers threads through the host's actions, and tells their results once,
+// in one voice. Anything it cannot use goes to the call's own thread, as before.
+import {
+  boardText,
+  briefText,
+  cutNote,
+  newsBlock,
+  type BoardInput,
+  type BoardRequest,
+  type BoardThread,
+  type NewsItem,
+  type RequestState,
+} from "./callHelperBoard";
+import { readNewsTags, readReply, readTags, spokenPart, type HelperTag } from "./callHelperTags";
+import {
+  dropNotes,
+  dropRepeats,
+  heardJobs,
+  isSummaryAsk,
+  isVague,
+  names,
+  nounPhraseFromWords,
+  numbersIn,
+  sentences,
+  shortAnswerNote,
+  shortName,
+  workClaims,
+  type TalkLine,
+} from "./callHelperWords";
+
+/** At most this many threads work for one call at once; the rest wait their turn. */
+export const CALL_HELPER_MAX_THREADS = 6;
+/** News waits for this much quiet after the user or the voice. */
+const NEWS_QUIET_MS = 1_000;
+const NEWS_RETRY_MS = 300;
+
+export interface CallHelperThread {
+  readonly threadId: string;
+  readonly title: string;
+  /** Its state in plain words, like "working now" or "finished its last work". */
+  readonly state?: string;
+}
+
+/** What the host does for the helper. Nothing here deletes, archives, approves or pays. */
+export interface CallHelperActions {
+  /** Starts a thread in the call thread's project, with that project's normal model and mode. */
+  readonly start: (input: { readonly title: string; readonly text: string }) => Promise<string>;
+  readonly send: (input: { readonly threadId: string; readonly text: string }) => Promise<void>;
+  readonly stop: (threadId: string) => Promise<void>;
+  readonly open: (threadId: string) => void;
+  /** The threads the user can name in this project, the call's own included. */
+  readonly threads: () => ReadonlyArray<CallHelperThread>;
+  /** The call thread's own latest reply, or null. */
+  readonly latestReply: () => string | null;
+}
+
+export interface CallHelperDeps {
+  readonly callThread: CallHelperThread;
+  /** One helper turn; resolves with the model's own text, rejects when it fails or is late. */
+  readonly converse: (
+    input: { readonly context: string; readonly utterance: string },
+    signal: AbortSignal,
+  ) => Promise<string>;
+  readonly actions: CallHelperActions;
+  /** Says a line nobody asked for; the call holds it while the user cannot hear it. */
+  readonly announce: (text: string) => void;
+  /** True while the user's words are being handled or the voice is speaking. */
+  readonly busy: () => boolean;
+  /** The call's talk as the user heard it, oldest first. */
+  readonly talk: () => ReadonlyArray<TalkLine>;
+  readonly now: () => number;
+  readonly clock: (atMs: number) => string;
+  readonly onError?: (message: string) => void;
+}
+
+/** A thread's turn ended: what it said, as the host read it from the thread. */
+export interface ThreadSettled {
+  readonly kind: "done" | "failed" | "approval";
+  readonly text: string;
+}
+
+export interface CallHelperReply {
+  readonly speech: string;
+  readonly hold: boolean;
+  /** The words go to the call's own thread as before: the helper failed or could not be read. */
+  readonly handoff: boolean;
+}
+
+interface Request extends BoardRequest {
+  topic: string;
+  short: string;
+  thread: string;
+  threadId: string | null;
+  state: RequestState;
+  told: "started" | "no" | "yes";
+  startedAtMs: number;
+  result?: string | undefined;
+  toldResult?: string | undefined;
+  question?: string | undefined;
+  qa: Array<{ readonly q: string; readonly a: string }>;
+  next?: string | undefined;
+  askedUser: boolean;
+  /** Set while it waits for a free thread: what to do when one frees. */
+  waiting: (() => void) | null;
+  /** Each send gets a number; only the newest one's result counts. */
+  run: number;
+}
+
+interface News extends NewsItem {
+  state: "waiting" | "told" | "answered";
+}
+
+const NEW_TASK =
+  /^\s*(?:(?:ok(?:ay)?|and|also|now)[,\s]+)?(?:(?:a|one\s+more)\s+)?(?:new\s+(?:task|job|request)|start\s+(?:a\s+)?new\s+(?:task|job|one)|another\s+(?:task|job))\s*(?:[:,.-]|please\b)[\s:,.-]*/i;
+const NEXT_STEP = /\b(then|after that|once (it|that|they|those|the)|next)\b/i;
+const STARTED_SAID =
+  /\b(start(s|ed|ing)?|began|begun|on it|working on|under way|underway|running|sent)\b/i;
+const FOR_ALL = /\b(all|every|everyone|each|both|same for|the rest|them too|for them)\b/i;
+const DOES = new Set(["work-new", "work-in", "work-same", "resume"]);
+const NEWS_WORK = new Set(["work-new", "work-in", "work-same", "resume", "stop"]);
+const LOST_LINE = "Sorry, I lost that. Could you say it again?";
+
+const wordsOf = (t: string) =>
+  t
+    .toLowerCase()
+    .replace(/[^a-z0-9' ]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+const sameQuestion = (a: string, b: string) => {
+  const wa = new Set(wordsOf(a));
+  const wb = wordsOf(b);
+  return wb.length > 0 && wb.filter((w) => wa.has(w)).length / Math.max(wa.size, wb.length) >= 0.8;
+};
+const capital = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
+
+/** Reads a finished thread turn: its `Question:` line, its `Spoken:` line, or its last words. */
+export function readThreadReply(settled: ThreadSettled): {
+  readonly state: "done" | "question" | "failed";
+  readonly line: string;
+} {
+  if (settled.kind === "failed")
+    return {
+      state: "failed",
+      line: settled.text.trim().slice(0, 200) || "It stopped with an error.",
+    };
+  if (settled.kind === "approval")
+    return { state: "question", line: "Waiting for the user to approve in the thread." };
+  const question = /^Question:\s*(.+)$/im.exec(settled.text)?.[1]?.trim();
+  if (question) return { state: "question", line: question };
+  const spoken = /^Spoken:\s*(.+)$/im.exec(settled.text)?.[1]?.trim();
+  if (spoken) return { state: "done", line: spoken };
+  const last = settled.text.trim().split(/\n+/).at(-1)?.trim() ?? "";
+  return last
+    ? { state: "done", line: last.slice(0, 200) }
+    : { state: "failed", line: "The thread gave no answer." };
+}
+
+export function createCallHelper(deps: CallHelperDeps) {
+  const { actions, callThread } = deps;
+  const requests: Request[] = [];
+  const news: News[] = [];
+  let screen: string | null = null;
+  let focus: { id: string | null; name: string } | null = null;
+  let asking: { reqs: string[]; text: string } | null = null;
+  let ownAsk: { text: string } | null = null;
+  let lastVague: { words: string; did: string } | null = null;
+  let lastQuiet: string | null = null;
+  let chain: Promise<unknown> = Promise.resolve();
+  let newsTimer: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
+  /** Voice lines already checked for a cut-off, by their time. */
+  const seenCuts = new Set<number>();
+  /** Which requests each spoken line told, by its text. */
+  const lineJobs = new Map<string, string[]>();
+
+  const find = (id: string | undefined) => requests.find((r) => r.id === id);
+  const known = (): BoardThread[] =>
+    actions
+      .threads()
+      .filter((t) => t.threadId !== callThread.threadId)
+      .map((t) => ({ name: t.title, about: t.state ?? "" }));
+  const openable = () => [
+    ...new Set([
+      callThread.title,
+      ...actions.threads().map((t) => t.title),
+      ...requests.filter((r) => !r.main).map((r) => r.thread),
+    ]),
+  ];
+  const board = (): BoardInput => ({
+    title: callThread.title,
+    screen,
+    focus,
+    known: known(),
+    callLatest: actions.latestReply(),
+    requests,
+    talk: deps.talk(),
+    nowMs: deps.now(),
+    clock: deps.clock,
+  });
+  const running = (except?: Request) =>
+    requests.filter((r) => r !== except && r.state === "working").length;
+  const serial = <A>(run: () => Promise<A>): Promise<A> => {
+    const next = chain.then(run);
+    chain = next.catch(() => {});
+    return next;
+  };
+  const report = (error: unknown) =>
+    deps.onError?.(error instanceof Error ? error.message : String(error));
+
+  /** Runs `go` now, or when a thread frees. A free thread always starts the next one waiting. */
+  const whenFree = (r: Request, go: () => void) => {
+    if (running(r) >= CALL_HELPER_MAX_THREADS) {
+      r.state = "queued";
+      r.waiting = go;
+      return;
+    }
+    r.state = "working";
+    r.waiting = null;
+    go();
+  };
+  const pump = () => {
+    for (let next = requests.find((q) => q.state === "queued"); next;) {
+      if (running() >= CALL_HELPER_MAX_THREADS) return;
+      const go = next.waiting;
+      next.state = "working";
+      next.waiting = null;
+      go?.();
+      next = requests.find((q) => q.state === "queued");
+    }
+  };
+  const fail = (r: Request, run: number, error: unknown) => {
+    if (r.run !== run || r.state === "cancelled") return;
+    r.state = "failed";
+    r.result = "The app could not reach that thread.";
+    report(error);
+    newsIn(r);
+    pump();
+  };
+  const startThread = (r: Request) => {
+    const run = ++r.run;
+    const text = briefText(board(), r);
+    whenFree(
+      r,
+      () =>
+        void actions.start({ title: r.thread, text }).then(
+          (threadId) => {
+            r.threadId = threadId;
+          },
+          (error: unknown) => fail(r, run, error),
+        ),
+    );
+  };
+  const sendThread = (r: Request, text: string) => {
+    const run = ++r.run;
+    whenFree(r, () => {
+      const threadId = r.threadId;
+      if (!threadId) return fail(r, run, new Error("The thread has not started yet."));
+      void actions.send({ threadId, text }).catch((error: unknown) => fail(r, run, error));
+    });
+  };
+
+  const newRequest = (input: {
+    readonly topic: string;
+    readonly words: string;
+    readonly main: boolean;
+    readonly thread: CallHelperThread | null;
+    readonly parent: string | null;
+    readonly split: boolean;
+  }): Request => {
+    const topic =
+      input.topic ||
+      nounPhraseFromWords(input.words) ||
+      (input.thread ? `${input.thread.title} job` : "new job");
+    const own = wordsOf(topic).filter((w) => w.length > 3);
+    const said = new Set(wordsOf(input.words));
+    // A job whose name is not in the user's words came from the board: the request that named it.
+    const source =
+      input.parent ??
+      (own.length && !own.some((w) => said.has(w))
+        ? (requests
+            .filter(
+              (q) =>
+                !q.kid &&
+                q.result &&
+                own.filter((w) => wordsOf(q.result ?? "").includes(w)).length * 2 >= own.length,
+            )
+            .at(-1)?.id ?? null)
+        : null);
+    const r: Request = {
+      id: `R${requests.length + 1}`,
+      topic,
+      short: shortName(topic),
+      main: input.main,
+      thread: input.main ? callThread.title : (input.thread?.title ?? capital(topic)),
+      threadId: input.main ? callThread.threadId : (input.thread?.threadId ?? null),
+      parent: input.parent,
+      team: Boolean(input.parent),
+      split: input.split,
+      from: source,
+      words: input.words,
+      state: "working",
+      told: "started",
+      startedAtMs: deps.now(),
+      qa: [],
+      askedUser: false,
+      waiting: null,
+      run: 0,
+    };
+    requests.push(r);
+    return r;
+  };
+
+  /** Parts of one request are named by what sets them apart from each other. */
+  const nameParts = (parentId: string) => {
+    const parent = find(parentId);
+    const kids = requests.filter((q) => q.parent === parentId && q.team);
+    const split = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^\w\s']/g, "")
+        .split(/\s+/)
+        .filter(Boolean);
+    const first = kids[0];
+    const shared =
+      kids.length > 1 && first
+        ? split(first.topic).filter((w) => kids.every((k) => split(k.topic).includes(w)))
+        : split(parent?.topic ?? "");
+    for (const k of kids) {
+      const own = split(k.topic)
+        .filter((w) => !shared.includes(w))
+        .join(" ");
+      k.short = own ? shortName(own) : shortName(k.topic);
+    }
+  };
+
+  const answerThread = (r: Request, text: string) => {
+    const q = r.question ?? r.qa.at(-1)?.q ?? "";
+    if (q) r.qa.push({ q, a: text });
+    r.question = undefined;
+    r.askedUser = false;
+    if (asking) {
+      asking.reqs = asking.reqs.filter((id) => id !== r.id);
+      if (!asking.reqs.length) asking = null;
+    }
+    for (const n of news)
+      if (n.req === r.id && n.kind === "question" && n.state !== "answered") n.state = "answered";
+    sendThread(r, q ? `Your question was: "${q}" The answer: ${text}` : text);
+  };
+
+  /** One action from the helper's tags. `words` is "" on a news turn. */
+  const doWork = (tag: HelperTag, words: string, split: boolean, started: Request[]): void => {
+    if (tag.kind === "work-new" || tag.kind === "work-in") {
+      const under = tag.kind === "work-new" && tag.under ? find(tag.under) : undefined;
+      const named =
+        tag.kind === "work-in"
+          ? actions.threads().find((t) => t.title.toLowerCase() === tag.thread.toLowerCase())
+          : undefined;
+      const main =
+        tag.kind === "work-in" && tag.thread.toLowerCase() === callThread.title.toLowerCase();
+      const startedHere =
+        tag.kind === "work-in" && !named && !main
+          ? requests.find((q) => !q.main && q.thread.toLowerCase() === tag.thread.toLowerCase())
+          : undefined;
+      const thread =
+        named ??
+        (startedHere?.threadId
+          ? { threadId: startedHere.threadId, title: startedHere.thread }
+          : null);
+      const r = newRequest({
+        topic: tag.ref,
+        words,
+        main,
+        thread: main ? null : thread,
+        parent: under?.id ?? null,
+        split,
+      });
+      if (under) nameParts(under.id);
+      if (r.threadId) sendThread(r, briefText(board(), r));
+      else startThread(r);
+      started.push(r);
+      focus = { id: r.id, name: r.short };
+      return;
+    }
+    if (tag.kind === "open") {
+      const name = openable().find((t) => t.toLowerCase() === tag.ref.toLowerCase()) ?? tag.ref;
+      const thread =
+        actions.threads().find((t) => t.title.toLowerCase() === name.toLowerCase()) ??
+        requests
+          .filter((q) => q.threadId && q.thread.toLowerCase() === name.toLowerCase())
+          .map((q) => ({ threadId: q.threadId ?? "", title: q.thread }))[0];
+      if (!thread) return;
+      screen = thread.title;
+      const r = requests.find((q) => q.thread.toLowerCase() === name.toLowerCase());
+      focus = r ? { id: r.id, name: r.short } : { id: null, name: thread.title };
+      actions.open(thread.threadId);
+      return;
+    }
+    if (!("ref" in tag)) return;
+    const r = find(tag.ref);
+    if (!r) return;
+    if (tag.kind === "stop") {
+      if (r.state === "cancelled") return;
+      const wasRunning = r.state === "working";
+      r.state = "cancelled";
+      r.waiting = null;
+      if (wasRunning && r.threadId) void actions.stop(r.threadId).catch(report);
+      pump();
+      return;
+    }
+    focus = { id: r.id, name: r.short };
+    if (tag.kind === "resume") {
+      r.question = undefined;
+      if (r.threadId) sendThread(r, words || `Go on with your request: ${r.topic}`);
+      else startThread(r);
+      started.push(r);
+      return;
+    }
+    // work-same: each thread gets only its part; a news turn has no user words.
+    const tagText = tag.kind === "work-same" ? tag.text : undefined;
+    const text = tagText ?? (words || `Go on with your request: ${r.topic}`);
+    if (r.state === "question") return answerThread(r, text);
+    r.question = undefined;
+    const part =
+      tagText ??
+      (split
+        ? `${words}\n(Only the part about "${r.topic}" is for you. The rest goes to other threads: do not do it or report on it.)`
+        : text);
+    if (r.threadId) sendThread(r, part);
+    else startThread(r);
+    started.push(r);
+  };
+
+  /** "X waits for a free thread." when work had to wait, so the user knows. */
+  const waitLine = (started: ReadonlyArray<Request>) => {
+    const queued = started.filter((r) => r.state === "queued").map((r) => r.short);
+    if (!queued.length) return "";
+    return queued.length === 1
+      ? ` ${capital(queued[0] ?? "")} waits for a free thread.`
+      : ` ${capital(queued.slice(0, -1).join(", "))} and ${queued.at(-1)} wait for a free thread.`;
+  };
+
+  /** Jobs told in a line the user cut off before hearing them are not told. */
+  const checkCuts = (talk: ReadonlyArray<TalkLine>): TalkLine[] => {
+    const cut: TalkLine[] = [];
+    for (const line of talk) {
+      if (line.who !== "helper" || line.heardChars === undefined || seenCuts.has(line.atMs))
+        continue;
+      seenCuts.add(line.atMs);
+      cut.push(line);
+      const told = (lineJobs.get(line.text) ?? []).flatMap((id) => find(id) ?? []);
+      const heard = heardJobs(line, told);
+      for (const r of told) if (!heard.includes(r) && r.told === "yes") r.told = "no";
+    }
+    return cut;
+  };
+
+  const noRepeat = (speech: string, words: string, fresh: ReadonlyArray<string>) =>
+    dropRepeats(speech, { words, jobs: requests, fresh }).speech;
+
+  /** News the user did not ask about is one fact: a sentence about it stops at ";". */
+  const oneFact = (speech: string, words: string, ids: ReadonlyArray<string>) => {
+    if (!speech || !ids.length || isSummaryAsk(words)) return speech;
+    const told = ids.flatMap((id) => find(id) ?? []).filter((r) => !names(words, r));
+    return sentences(speech)
+      .map((s) => {
+        const i = s.indexOf(";");
+        if (i < 0 || !told.some((r) => names(s, r))) return s;
+        return `${s.slice(0, i).trim().replace(/[,:]$/, "")}.`;
+      })
+      .join(" ");
+  };
+
+  const markTold = (n: News) => {
+    n.state = "told";
+    const r = find(n.req);
+    if (!r) return;
+    r.told = "yes";
+    r.toldResult = r.result;
+  };
+
+  const pending = () => news.filter((n) => n.state === "waiting");
+  const pendingBlock = (items: ReadonlyArray<News>) =>
+    newsBlock(board(), items, {
+      asking,
+      waiting: news
+        .filter((n) => n.kind === "question" && n.state === "waiting" && !items.includes(n))
+        .map((n) => n.req),
+    });
+
+  /** News folded into an answer to the user: told, asked, answered from the talk, read aloud. */
+  const newsInTurn = (raw: string, spoken: string, items: ReadonlyArray<News>) => {
+    const tags = readNewsTags(raw);
+    for (const a of tags.answers) {
+      const r = find(a.req);
+      if (r?.state === "question") answerThread(r, a.text);
+    }
+    const reads = tags.reads.flatMap((id) => {
+      const r = find(id);
+      const line = r?.result ?? r?.question;
+      return line ? [line] : [];
+    });
+    const said = spoken.toLowerCase();
+    for (const n of items) {
+      const r = find(n.req);
+      if (!r || n.state !== "waiting") continue;
+      const named = r.short
+        .toLowerCase()
+        .split(/\s+/)
+        .some((w) => w.length > 3 && said.includes(w));
+      const asked =
+        tags.asks.includes(n.req) ||
+        (n.kind === "question" && !asking && named && said.includes("?"));
+      if (!tags.told.includes(n.req) && !asked && (n.kind === "question" || !named)) continue;
+      markTold(n);
+      if (n.kind === "question") {
+        asking = { reqs: [...(asking?.reqs ?? []), n.req], text: spoken };
+        r.askedUser = true;
+      }
+    }
+    return reads;
+  };
+
+  const userTurn = async (words: string, signal: AbortSignal): Promise<CallHelperReply> => {
+    const atMs = deps.now();
+    const talk = deps.talk();
+    const cuts = checkCuts(talk);
+    const items = pending().filter((n) => n.kind !== "question" || !asking);
+    const askers = (asking?.reqs ?? [])
+      .flatMap((id) => find(id) ?? [])
+      .filter((r) => r.state === "question");
+    const threadAsk =
+      askers.length && asking
+        ? {
+            ids: askers.map((r) => r.id),
+            names: askers.map((r) => `${r.id} (${r.short})`).join(", "),
+            text: asking.text,
+          }
+        : null;
+    const notes =
+      (ownAsk
+        ? `\n\nYour last turn asked the user: "${ownAsk.text}". If these words answer it, act on that answer too, also when they hold other jobs.`
+        : "") +
+      shortAnswerNote({ words, ownAsk: Boolean(ownAsk), lastVague, threadAsk }) +
+      cutNote(cuts) +
+      (items.length || asking ? `\n\n${pendingBlock(items)}` : "");
+    const context = `${boardText(board())}${notes}`;
+    let raw: string;
+    try {
+      raw = await deps.converse({ context, utterance: words }, signal);
+    } catch (error) {
+      if (!signal.aborted) report(error);
+      return { speech: "", hold: false, handoff: true };
+    }
+    const checkWords = lastQuiet ? `${lastQuiet} ${words}` : words;
+    let read = readReply(raw, checkWords, { afterAsk: Boolean(ownAsk), names: openable() });
+    let tags = read.tags;
+    let speech = read.speech;
+    if (read.guard === "tag spoken as words") return { speech: "", hold: false, handoff: true };
+    if (read.guard === "too long") {
+      if (!tags.length) return { speech: LOST_LINE, hold: false, handoff: false };
+      speech = sentences(speech)[0] ?? speech.split(/\s+/).slice(0, 15).join(" ");
+    }
+    // A clear "new task" from the user wins over sending the words to an old request.
+    const newTask = NEW_TASK.exec(words);
+    if (newTask && !tags.some((t) => t.kind === "work-new")) {
+      const rest =
+        words
+          .slice(newTask[0].length)
+          .replace(/[.!?]+$/, "")
+          .trim() || words;
+      tags = [
+        { kind: "work-new", ref: rest },
+        ...tags.filter((t) => t.kind === "stop" || t.kind === "open"),
+      ];
+      speech = "Starting that as a new task.";
+    }
+    speech = dropNotes(speech).speech;
+    // A spoken promise of work with no work in the turn: ask once more, then say what is true.
+    const promised = tags.some((t) => DOES.has(t.kind))
+      ? []
+      : workClaims(speech, { jobs: requests, atMs });
+    if (promised.length && !signal.aborted) {
+      let again: string | null = null;
+      try {
+        again = await deps.converse(
+          {
+            context: `Your reply said "${promised.join(" ")}" but had no tag that starts or sends that work. Reply again in full: the tags for that work, then what you say. If no work should start, say plainly that it has not started.`,
+            utterance: words,
+          },
+          signal,
+        );
+      } catch {
+        again = null;
+      }
+      const read2 =
+        again === null
+          ? null
+          : readReply(again, checkWords, { afterAsk: Boolean(ownAsk), names: openable() });
+      if (
+        read2 &&
+        !read2.guard &&
+        (read2.tags.some((t) => DOES.has(t.kind)) ||
+          !workClaims(read2.speech, { jobs: requests, atMs }).length)
+      ) {
+        read = read2;
+        tags = read2.tags;
+        speech = read2.speech;
+        raw = again ?? raw;
+      } else {
+        const runningNow = requests.filter((q) => q.state === "working" && !q.kid && !q.main);
+        speech = runningNow.length
+          ? `Nothing new started. Running now: ${runningNow.map((q) => q.short).join(", ")}.`
+          : "I have not started that yet. Say it again if you want it.";
+      }
+    }
+    if (signal.aborted) return { speech: "", hold: false, handoff: false };
+    ({ tags, speech } = keepShortAnswer(tags, speech, words));
+    const quietOnly =
+      tags.length > 0 && tags.every((t) => t.kind === "quiet" || t.kind === "silent");
+    if (!quietOnly) {
+      ownAsk = tags.some((t) => t.kind === "ask") ? { text: speech } : null;
+      lastVague =
+        isVague(words) &&
+        !ownAsk &&
+        tags.some((t) => ["open", "work-same", "work-in"].includes(t.kind))
+          ? { words, did: tags.map((t) => t.kind).join(" + ") }
+          : null;
+    }
+    lastQuiet = tags.some((t) => t.kind === "quiet") ? checkWords : null;
+    const split =
+      tags.filter((t) => ["work-new", "work-in", "work-same"].includes(t.kind)).length > 1;
+    const started: Request[] = [];
+    for (const tag of tags) doWork(tag, words, split, started);
+    if (tags.some((t) => t.kind === "quiet" || t.kind === "silent" || t.kind === "hold"))
+      return { speech: "", hold: tags.some((t) => t.kind === "hold"), handoff: false };
+    const ids = items.map((n) => n.req);
+    speech = oneFact(noRepeat(speech, words, ids), words, ids) || (started.length ? "On it." : "");
+    const next = sentences(speech).find((s) => NEXT_STEP.test(s));
+    if (next) for (const r of started) r.next = next;
+    const reads = newsInTurn(raw, speech, items);
+    speech = `${speech}${waitLine(started)}`.trim();
+    const told = items.filter((n) => n.state === "told").map((n) => n.req);
+    const line = [speech, ...reads].filter(Boolean).join(" ");
+    if (line) lineJobs.set(line, told);
+    return { speech: line, hold: false, handoff: false };
+  };
+
+  /**
+   * A short answer while a question is open belongs to the thread that asked, unless the words
+   * name another, say it is for all of them, or the others are parts of the same job.
+   */
+  const keepShortAnswer = (tags: HelperTag[], speech: string, words: string) => {
+    const askerIds =
+      asking?.reqs ?? requests.filter((q) => q.state === "question").map((q) => q.id);
+    if (!askerIds.length || words.trim().split(/\s+/).length > 10) return { tags, speech };
+    const low = ` ${words.toLowerCase().replace(/[^a-z0-9 ]+/g, " ")} `;
+    const named = (r: Request) =>
+      r.short
+        .toLowerCase()
+        .split(/\s+/)
+        .some((w) => w.length > 3 && low.includes(` ${w.replace(/s$/, "")}`));
+    const askers = askerIds.flatMap((id) => find(id) ?? []);
+    const kin = (r: Request) =>
+      askers.some((a) => (a.parent && a.parent === r.parent) || (a.from && a.from === r.from));
+    const question = asking?.text ?? askers[0]?.question ?? "";
+    const asked = askers.map((r) => r.short).join(", ");
+    const dropped: Request[] = [];
+    const kept = tags.map((tag): HelperTag | null => {
+      if (tag.kind !== "work-same" || askerIds.includes(tag.ref)) return tag;
+      const r = find(tag.ref);
+      if (!r || named(r)) return tag;
+      if (FOR_ALL.test(words) || kin(r))
+        return tag.text
+          ? tag
+          : {
+              ...tag,
+              // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+              text: `The user answered a question from ${asked} ("${question}"): "${words}". The answer is for your request too.`,
+            };
+      dropped.push(r);
+      return null;
+    });
+    const keptTags = kept.filter((t): t is HelperTag => t !== null);
+    if (!dropped.length) return { tags: keptTags, speech };
+    const claimsAll =
+      FOR_ALL.test(speech) ||
+      /\b(two|three|four|five|six|seven|eight|nine|ten|\d+)\b/i.test(speech) ||
+      dropped.some((r) => speech.toLowerCase().includes(r.short.toLowerCase()));
+    return { tags: keptTags, speech: claimsAll ? `Sent that to ${asked}.` : speech };
+  };
+
+  const newsIn = (r: Request) => {
+    if (closed) return;
+    const kind = r.state === "done" ? "done" : r.state === "question" ? "question" : "failed";
+    const line = (kind === "question" ? r.question : r.result) ?? "";
+    r.told = "no";
+    // Never ask again what was answered: the earlier answer goes back to the thread.
+    const before = kind === "question" ? r.qa.find((x) => sameQuestion(x.q, line)) : undefined;
+    if (before) {
+      r.question = undefined;
+      sendThread(
+        r,
+        `Your question was already answered. Question: "${before.q}" Answer: "${before.a}"`,
+      );
+      return;
+    }
+    news.push({ req: r.id, kind, line, state: "waiting" });
+    scheduleNews(600);
+  };
+
+  const scheduleNews = (ms: number) => {
+    if (newsTimer) clearTimeout(newsTimer);
+    if (closed) return;
+    newsTimer = setTimeout(tryNews, ms);
+  };
+  let quietSince: number | null = null;
+  const tryNews = () => {
+    newsTimer = null;
+    const items = pending().filter((n) => n.kind !== "question" || !asking);
+    if (!items.length || closed) return;
+    if (deps.busy()) {
+      quietSince = null;
+      return scheduleNews(NEWS_RETRY_MS);
+    }
+    quietSince ??= deps.now();
+    if (deps.now() - quietSince < NEWS_QUIET_MS) return scheduleNews(NEWS_RETRY_MS);
+    quietSince = null;
+    void serial(() => newsTurn(items))
+      .catch(report)
+      .finally(() => {
+        if (pending().length) scheduleNews(NEWS_QUIET_MS);
+      });
+  };
+
+  const plainNews = (items: ReadonlyArray<News>) =>
+    items
+      .map((n) => {
+        const name = capital(find(n.req)?.short ?? "");
+        return n.kind === "done"
+          ? `${name}: done.`
+          : n.kind === "failed"
+            ? `${name}: failed.`
+            : `${name} asks: ${n.line}`;
+      })
+      .join(" ");
+
+  const newsTurn = async (items: ReadonlyArray<News>) => {
+    if (closed || items.every((n) => n.state !== "waiting")) return;
+    checkCuts(deps.talk());
+    const context = `${boardText(board())}\n\n${pendingBlock(items)}`;
+    const abort = new AbortController();
+    let raw: string | null = null;
+    try {
+      raw = await deps.converse({ context, utterance: "" }, abort.signal);
+    } catch (error) {
+      report(error);
+    }
+    if (closed) return;
+    let speech = raw === null ? "" : spokenPart(raw);
+    let tags = readNewsTags(raw ?? "");
+    let work = readTags(raw ?? "").filter((t) => NEWS_WORK.has(t.kind));
+    const claims =
+      raw !== null && !work.length ? workClaims(speech, { jobs: requests, atMs: deps.now() }) : [];
+    if (claims.length) {
+      let again: string | null = null;
+      try {
+        again = await deps.converse(
+          {
+            context: `Your reply said "${claims.join(" ")}" but had no tag that starts or sends that work. Reply again in full: the news tags, the work tags, then what you say. If no work should start now, give only the news.`,
+            utterance: "",
+          },
+          abort.signal,
+        );
+      } catch {
+        again = null;
+      }
+      const speech2 = again === null ? "" : spokenPart(again);
+      const work2 = readTags(again ?? "").filter((t) => NEWS_WORK.has(t.kind));
+      if (
+        again !== null &&
+        (work2.length ||
+          (speech2 && !workClaims(speech2, { jobs: requests, atMs: deps.now() }).length))
+      ) {
+        [work, speech, tags] = [work2, speech2, readNewsTags(again)];
+      } else {
+        speech = speech
+          .split(/(?<=[.!?])\s+/)
+          .filter((s) => !claims.includes(s.trim()))
+          .join(" ");
+      }
+    }
+    if (closed) return;
+    if (tags.later && !work.length && items.every((n) => n.kind === "done")) return;
+    for (const a of tags.answers) {
+      const n = items.find((x) => x.req === a.req && x.kind === "question");
+      const r = find(a.req);
+      if (!n || !r) continue;
+      n.state = "answered";
+      answerThread(r, a.text);
+    }
+    const left = items.filter((n) => n.state !== "answered");
+    const started: Request[] = [];
+    for (const tag of work) doWork(tag, "", work.length > 1, started);
+    if (work.length)
+      for (const n of items) {
+        const r = find(n.req);
+        if (r) r.next = undefined;
+      }
+    if (raw === null || !speech) speech = left.length ? plainNews(left) : "";
+    if (started.length && !speech) speech = `Started: ${started.map((r) => r.short).join(", ")}.`;
+    const semi = speech.indexOf(";");
+    if (raw !== null && semi > 0 && left.every((n) => n.kind === "done"))
+      speech = `${speech.slice(0, semi).trim().replace(/[,:]$/, "")}.`;
+    // Each number said must be in a thread's own words; otherwise say the thread's own line.
+    const allowed = new Set([
+      ...left.flatMap((n) => [...numbersIn(n.line)]),
+      String(started.length),
+      ...work.flatMap((t) => ("ref" in t ? [...numbersIn(t.ref)] : [])),
+    ]);
+    if ([...numbersIn(speech)].some((x) => !allowed.has(x)) && left.length)
+      speech = left.map((n) => plainNews([n])).join(" ");
+    const questions = left.filter((n) => n.kind === "question");
+    const asked = tags.asks.length
+      ? questions.filter((n) => tags.asks.includes(n.req))
+      : questions.slice(0, asking ? 0 : questions.length);
+    for (const n of left) {
+      if (n.kind === "question" && !asked.includes(n)) continue;
+      if (tags.told.length && n.kind !== "question" && !tags.told.includes(n.req) && raw !== null)
+        continue;
+      markTold(n);
+    }
+    if (asked.length) {
+      asking = { reqs: asked.map((n) => n.req), text: speech };
+      for (const n of asked) {
+        const r = find(n.req);
+        if (r) r.askedUser = true;
+      }
+    }
+    speech = noRepeat(
+      speech,
+      "",
+      left.map((n) => n.req),
+    );
+    if (started.length && speech && !STARTED_SAID.test(speech))
+      speech = `${speech.trim()} ${started.length > 1 ? "A thread for each has started." : "A thread for it has started."}`;
+    speech = `${speech}${waitLine(started)}`.trim();
+    if (!speech) return;
+    lineJobs.set(
+      speech,
+      left.filter((n) => n.state === "told").map((n) => n.req),
+    );
+    deps.announce(speech);
+  };
+
+  return {
+    /** One user turn, after the earlier ones. */
+    respond: (words: string, signal: AbortSignal) => serial(() => userTurn(words, signal)),
+
+    /** A thread's turn ended. Only the newest send to it counts. */
+    threadSettled(threadId: string, settled: ThreadSettled): void {
+      const r = requests
+        .filter((q) => q.threadId === threadId && (q.state === "working" || q.state === "question"))
+        .at(-1);
+      if (!r || closed) return;
+      const reply = readThreadReply(settled);
+      r.state = reply.state;
+      if (reply.state === "question") r.question = reply.line;
+      else r.result = reply.line;
+      newsIn(r);
+      pump();
+    },
+
+    /** Threads whose replies come back through the helper, never read out by the thread itself. */
+    owns(threadId: string): boolean {
+      return requests.some(
+        (q) =>
+          q.threadId === threadId &&
+          (!q.main || q.state === "working" || q.state === "question" || q.state === "queued"),
+      );
+    },
+
+    /** Threads to watch for finished turns. */
+    watched(): string[] {
+      return [
+        ...new Set(
+          requests.flatMap((q) => (q.threadId && q.state === "working" ? [q.threadId] : [])),
+        ),
+      ];
+    },
+
+    requests: (): ReadonlyArray<BoardRequest> => requests,
+
+    close(): void {
+      closed = true;
+      if (newsTimer) clearTimeout(newsTimer);
+    },
+  };
+}
+
+export type CallHelper = ReturnType<typeof createCallHelper>;

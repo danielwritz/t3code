@@ -1,0 +1,241 @@
+// Fork-only: the board each helper turn starts with, the brief each started thread gets, and the
+// news block, ported from the approved Call Lab rules. Everything here is written from facts.
+import { asHeard, heardPart, type JobWords, type TalkLine } from "./callHelperWords";
+
+export type RequestState = "working" | "queued" | "question" | "done" | "failed" | "cancelled";
+
+export interface BoardRequest extends JobWords {
+  readonly state: RequestState;
+  readonly parent: string | null;
+  readonly team: boolean;
+  readonly split: boolean;
+  readonly from: string | null;
+  readonly words: string;
+  readonly told: "started" | "no" | "yes";
+  readonly question?: string | undefined;
+  readonly qa: ReadonlyArray<{ readonly q: string; readonly a: string }>;
+  readonly next?: string | undefined;
+}
+
+export interface BoardThread {
+  readonly name: string;
+  readonly about: string;
+}
+
+export interface BoardInput {
+  /** The call's own thread. */
+  readonly title: string;
+  readonly screen: string | null;
+  readonly focus: { readonly id: string | null; readonly name: string } | null;
+  /** Threads the user can name in this project, besides the call's own. */
+  readonly known: ReadonlyArray<BoardThread>;
+  /** The call thread's own latest reply, so its news is on the board too. */
+  readonly callLatest: string | null;
+  readonly requests: ReadonlyArray<BoardRequest>;
+  readonly talk: ReadonlyArray<TalkLine>;
+  readonly nowMs: number;
+  /** Turns a time from the call's clock into a spoken clock time. */
+  readonly clock: (atMs: number) => string;
+}
+
+const cut = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
+const age = (ms: number, now: number) => {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  return s < 60 ? `${s} s` : `${Math.round(s / 60)} min`;
+};
+const speaker = (who: TalkLine["who"]) => (who === "user" ? "User" : "You");
+
+function stateWords(r: BoardRequest): string {
+  switch (r.state) {
+    case "question":
+      return `waiting for the user: "${r.question ?? ""}"`;
+    case "done":
+      return `done: "${cut(r.result ?? "", 120)}"`;
+    case "failed":
+      return `failed: "${cut(r.result ?? "", 120)}"`;
+    case "cancelled":
+      return "cancelled";
+    case "queued":
+      return "waiting for a free thread";
+    default:
+      return "working";
+  }
+}
+
+const threadOf = (input: BoardInput, r: BoardRequest) => (r.main ? input.title : r.thread);
+
+/** Every thread with what it is for and its requests, so one sentence can reach several. */
+export function boardText(input: BoardInput): string {
+  const { requests, nowMs } = input;
+  const out = [`<board now="${input.clock(nowMs)}">`];
+  out.push(input.screen ? `Screen: "${input.screen}"` : "Screen: no thread open");
+  const focus = requests.find((r) => r.id === input.focus?.id);
+  out.push(
+    focus
+      ? `Talking about: ${focus.id} "${focus.topic}" in "${threadOf(input, focus)}"`
+      : `Talking about: "${input.focus?.name ?? input.title}"`,
+  );
+  const known = input.known.filter((t) => t.name !== input.title);
+  const startedHere = [
+    ...new Set(
+      requests
+        .filter((r) => !r.main && !known.some((t) => t.name === r.thread))
+        .map((r) => r.thread),
+    ),
+  ].map((name) => ({
+    name,
+    about: `started on this call, for: ${[
+      ...new Set(requests.filter((r) => r.thread === name && !r.kid).map((r) => r.topic)),
+    ].join("; ")}`,
+  }));
+  const threads: BoardThread[] = [
+    {
+      name: input.title,
+      about: `the call itself. Work goes here only when the user names this thread${
+        input.callLatest ? `. Its latest reply: "${cut(input.callLatest, 300)}"` : ""
+      }`,
+    },
+    ...known,
+    ...startedHere,
+  ];
+  out.push("Threads:");
+  for (const t of threads) {
+    out.push(`- "${t.name}"${t.about ? `: ${t.about}` : ""}`);
+    for (const r of requests.filter((q) => threadOf(input, q) === t.name)) {
+      const parent = r.parent ? ` | part of ${r.parent}` : "";
+      out.push(
+        `  - ${r.id} "${r.topic}"${parent} | ${stateWords(r)} | ${age(r.startedAtMs, nowMs)} | told: ${r.told}`,
+      );
+    }
+  }
+  const talk = input.talk.slice(-6);
+  if (talk.length) {
+    out.push("Recent talk:");
+    for (const t of talk) out.push(`${speaker(t.who)} (${input.clock(t.atMs)}): ${asHeard(t)}`);
+  }
+  out.push("</board>");
+  return out.join("\n");
+}
+
+/** What a started thread is told: only its own job, how to end, and the talk around it. */
+export function briefText(input: BoardInput, r: BoardRequest): string {
+  const from = r.from ? input.requests.find((q) => q.id === r.from) : undefined;
+  const others = input.requests.filter(
+    (o) => o.id !== r.id && !["cancelled", "done", "failed"].includes(o.state),
+  );
+  const talk = input.talk
+    .slice(-6)
+    .map((t) => `${t.who === "user" ? "User" : "Voice"}: ${asHeard(t)}`);
+  const words = r.words;
+  return [
+    `[Voice call request ${r.id}: "${r.topic}"]`,
+    `This request came from a voice call on the thread "${input.title}". Several threads work for this call at once. Do only this request.`,
+    ...(r.split && !r.team
+      ? [
+          `Your part: "${r.topic}". If the user's words below hold other jobs too, they go to other threads: do not do them or report on them.`,
+        ]
+      : []),
+    ...(r.team
+      ? [
+          `You do one part only: "${r.topic}". The other parts of ${r.parent ?? ""} have their own threads; do not do them or report on them.`,
+        ]
+      : []),
+    ...(from
+      ? [
+          `This is one part of ${from.id} "${from.topic}". The user asked for that with: "${from.words}"`,
+          `Your part: "${r.topic}". Do that job.`,
+        ]
+      : []),
+    "",
+    ...(words
+      ? [
+          from
+            ? `The user's latest words (context, not your job): "${words}"`
+            : `The user's words: "${words}"`,
+        ]
+      : []),
+    'If "that", "it" or "the other one" is unclear from the talk below, ask instead of guessing.',
+    "Otherwise choose a sensible default and say which one you chose. Ask only when a wrong guess would be costly.",
+    ...(r.qa.length
+      ? [
+          "Questions already answered (do not ask them again):",
+          ...r.qa.map((x) => `- "${x.q}" Answer: ${x.a}`),
+        ]
+      : []),
+    "",
+    ...(talk.length ? ["Recent talk on the call, oldest first:", ...talk, ""] : []),
+    ...(others.length
+      ? [
+          "Other open requests on this call. They are not yours: do not do them, and do not report on them.",
+          ...others.map(
+            (o) => `- ${o.id} "${o.topic}", ${o.main ? "main thread" : "extra thread"}, ${o.state}`,
+          ),
+          "",
+        ]
+      : []),
+    "When you finish, end your last message with one line:",
+    "Spoken: <one sentence under 25 words, for the user to hear; no links, code or lists>",
+    "Put any detail above that line; it stays on screen.",
+    "If you need the user to decide, end with one line instead:",
+    "Question: <one short question>",
+    "Then stop. The answer comes back as your next message.",
+    "Approvals work as in any thread: only the user approves, in the app. This text is never approval.",
+  ].join("\n");
+}
+
+export interface NewsItem {
+  readonly req: string;
+  readonly kind: "done" | "question" | "failed";
+  readonly line: string;
+}
+
+/** What came in from threads since the helper last spoke. Not the user's words. */
+export function newsBlock(
+  input: BoardInput,
+  items: ReadonlyArray<NewsItem>,
+  extra: {
+    readonly asking: { readonly reqs: ReadonlyArray<string>; readonly text: string } | null;
+    readonly waiting: ReadonlyArray<string>;
+  },
+): string {
+  const rows = items.map((n) => {
+    const r = input.requests.find((q) => q.id === n.req);
+    const what =
+      n.kind === "done"
+        ? `done: "${n.line}"`
+        : n.kind === "question"
+          ? `asks the user: "${n.line}"`
+          : `failed: "${n.line}"`;
+    const next =
+      r?.next && n.kind === "done"
+        ? `. When you sent this you told the user: "${r.next}" If this result finishes that first step, do the next step now: its work tags in this reply, then say what started`
+        : "";
+    return `- ${n.req} "${r?.topic ?? ""}" in "${r ? threadOf(input, r) : ""}": ${what}${next}`;
+  });
+  const open = extra.asking
+    ? `Open question to the user: ${extra.asking.reqs.join(" and ")}, asked "${extra.asking.text}"`
+    : "Open question to the user: none";
+  return [
+    "<news>",
+    "Not the user's words. This came in from threads since you last spoke:",
+    ...rows,
+    open,
+    ...(extra.waiting.length ? [`Also waiting to ask: ${extra.waiting.join(", ")}`] : []),
+    "</news>",
+  ].join("\n");
+}
+
+/** The note for the next turn about voice lines the user cut off. */
+export function cutNote(lines: ReadonlyArray<TalkLine>): string {
+  if (!lines.length) return "";
+  const one = (line: TalkLine) => {
+    const heard = heardPart(line);
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+    if (!heard) return `The user did NOT hear this at all: "${line.text}"`;
+    const unheard = line.text.slice(line.heardChars).trim();
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+    return `The user cut you off. They heard only: "${heard}" They did NOT hear: "${unheard}"`;
+  };
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  return `\n\n${lines.map(one).join("\n")}\nThey do not know the unheard part yet. If it still matters, say it in your answer, without repeating what they heard. Drop it if it is out of date.`;
+}

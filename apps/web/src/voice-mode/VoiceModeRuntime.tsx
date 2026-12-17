@@ -39,7 +39,7 @@ import { useVoiceModeStore, voiceDeliveryRef, type VoiceThreadSession } from "./
 import type { VoiceNarrationQueue } from "./voiceNarrationQueue";
 import { playSoftVoiceChime, voiceNarrationQueue } from "./voiceNarrationQueue";
 import { capWhisperText, StreamingSentenceExtractor } from "./voiceTextFormatter";
-import type { FastConversation } from "./assistant/voiceFastConversation";
+import { helperSpeaksForCall, type FastConversation } from "./assistant/voiceFastConversation";
 import { createAppFastConversation } from "./assistant/voiceFastConversationHost";
 import { fastConversationCalls } from "./assistant/voiceFastSupport";
 import {
@@ -96,6 +96,7 @@ export interface VoiceRuntimeDrivers {
   /** Opt-in per-call conversation model (Settings: fast conversation). */
   readonly createFastConversation: (
     queue: VoiceRuntimeDrivers["narrationQueue"],
+    openThread: (ref: VoiceThreadSession["threadRef"]) => void,
   ) => Pick<FastConversation, "sync" | "converse" | "dispose" | "has" | "takeHandoffContext">;
 }
 
@@ -409,9 +410,11 @@ function VoiceThreadWatcher({
       }
 
       const chunks = item.streaming ? extractor.push(item.text) : extractor.flush(item.text);
+      // Work the call helper sent here comes back through the helper, so it is not read out twice.
+      const toHelper = helperSpeaksForCall(threadKey, threadRef.threadId);
       // Cut the whisper first so the real reply starts at full voice without waiting for it.
       if (chunks.length > 0) drivers.narrationQueue.stopWhispersForThread(threadKey);
-      for (const sentence of chunks) {
+      for (const sentence of toHelper ? [] : chunks) {
         drivers.narrationQueue.enqueue({
           threadKey,
           threadTitle: title,
@@ -553,7 +556,7 @@ function VoiceThreadWatcher({
         phase: store.micTargetKey === threadKey ? "listening" : "watching",
       });
     }
-  }, [drivers, projection, threadKey, threadRef.environmentId, title]);
+  }, [drivers, projection, threadKey, threadRef.environmentId, threadRef.threadId, title]);
 
   // Silence a whisper already in progress when the setting is switched off.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- halts whispered thinking in the imperative audio queue when the user turns it off
@@ -1003,6 +1006,7 @@ export function VoiceModeRuntime(
   const captureMode = useVoiceModeStore((s) => s.settings.captureMode);
   const stitchFlushRequest = useVoiceModeStore((s) => s.stitchFlushRequest);
   const fastConversationOn = useVoiceModeStore((s) => s.settings.fastConversation);
+  const callHelper = useVoiceModeStore((s) => s.settings.callHelper);
   const serverConfigs = useServerConfigs();
 
   const providersByEnv = useEnvironmentProviders();
@@ -1150,7 +1154,7 @@ export function VoiceModeRuntime(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens and closes each call's conversation memory to match the live voice sessions
   useEffect(() => {
     const calls = fastConversationOn
-      ? fastConversationCalls({ sessionOrder, sessions, configs: serverConfigs })
+      ? fastConversationCalls({ sessionOrder, sessions, configs: serverConfigs, callHelper })
       : [];
     if (calls.length === 0) {
       fastConversationRef.current?.dispose();
@@ -1161,14 +1165,17 @@ export function VoiceModeRuntime(
     if (!fastConversationRef.current) {
       fastConversationRef.current = driversRef.current.createFastConversation(
         driversRef.current.narrationQueue,
+        (ref) => void openThreadOnScreenRef.current(ref),
       );
     }
     fastConversationRef.current.sync({ calls, micCallId: micTargetKey });
   }, [
+    callHelper,
     driversRef,
     fastConversationOn,
     fastConversationRef,
     micTargetKey,
+    openThreadOnScreenRef,
     serverConfigs,
     sessionOrder,
     sessions,
