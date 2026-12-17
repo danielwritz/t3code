@@ -822,6 +822,10 @@ describe("Everything queue", () => {
     expect(tiles).toMatchObject([
       { task: { threadId: mine.id, mark: "failed", failed: false }, helpers: [] },
     ]);
+    // A thread an agent launched for Everything is its own job, so it says Stopped as well.
+    const launched = added("Launched", { status: "interrupted", createdBy: "agent" });
+    const agentMade = deriveEverythingTasks([root, launched], owner, "").tiles;
+    expect(agentMade).toMatchObject([{ task: { threadId: launched.id, mark: "failed" } }]);
   });
 
   it("tells the user only about Everything's own jobs, unseen, and folds each job to one row", () => {

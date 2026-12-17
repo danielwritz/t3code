@@ -310,9 +310,8 @@ function taskFromShell(
   const directStop = !row && shell && shell.status !== "queued" && !shell.latestRunStopRequested;
   const output = agent?.result ?? (last?.role === "assistant" ? last.text : null);
   // Stop or a restart interrupts a run: its own tile says Stopped, never Done like a finished one.
-  const stopped =
-    !helper && state === "resolved" && (status === "interrupted" || status === "cancelled");
-  const mark = stopped ? "failed" : markOf(state, failed, status, shell);
+  const stopped = state === "resolved" && (status === "interrupted" || status === "cancelled");
+  const mark = stopped && !helper ? "failed" : markOf(state, failed, status, shell);
   const task: DuetTask = {
     key,
     threadId,
@@ -340,6 +339,7 @@ function taskFromShell(
   return {
     task,
     helper,
+    stopped,
     finishedHelper: helperDone(classified, helper),
     time: finishedAt ? DateTime.toEpochMillis(finishedAt) : 0,
     output,
@@ -543,6 +543,8 @@ export function deriveEverythingTasks(
     tasks.push(entry);
     // Its own job, still open: a tile. It sits in its own group, else in its owner's.
     if (job === key && !child.settledAt && child.settledOverride !== "settled") {
+      // A thread an agent launched is a helper, yet a job of its own: Stopped too.
+      if (entry.stopped) task.mark = "failed";
       const group = child.group ?? byKey.get(scopedThreadKey(owner))?.group ?? null;
       tiles.set(key, { task: place(child, task), helpers: [], group });
     } else {
