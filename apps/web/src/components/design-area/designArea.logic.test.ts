@@ -292,21 +292,14 @@ describe("the text the model reads", () => {
     expect([model.received, model.draft]).toEqual(["Lamps on until nine?", null]);
   });
 
-  it.each([
-    ["the only quote", "The library wrote:\n> Can the lamps stay on?", "Can the lamps stay on?"],
-    ["a quote that is an option's draft", "Draft A:\n> Hello. Yes, until nine. Bye", null],
-    ["two quotes", "> Can the lamps stay on?\n\nand\n\n> Until nine?", null],
-  ])("beside options with their own drafts, reads %s", (_name, text, received) => {
+  it("never takes a quote beside options with their own text for a message that came in", () => {
     const options = [
       { label: "Yes", preview: "Yes, until nine." },
       { label: "No", preview: "Sorry, not this week." },
     ];
-    const model = designModel({ ...question([]), options }, [text, "Pick one."], false);
-    expect([model.received, model.draft]).toEqual([received, null]);
-    expect(model.options.map((option) => option.text)).toEqual([
-      "Yes, until nine.",
-      "Sorry, not this week.",
-    ]);
+    const text = "The README says:\n\n> Lamps go off at eight.";
+    const model = designModel({ ...question([]), options }, [text], false);
+    expect([model.received, model.draft, model.message]).toEqual([null, null, text]);
   });
 
   it("keeps an option's text preview on that option, beside its picture", () => {

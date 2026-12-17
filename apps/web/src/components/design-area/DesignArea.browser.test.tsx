@@ -175,7 +175,7 @@ it("shows one column of tall buttons at 390 px, without the layout choice", asyn
   );
 });
 
-it("shows each option's own draft beside the message that came in", async () => {
+it("shows each option's own draft beside what came before", async () => {
   const props = setup();
   const asked = {
     ...question,
@@ -202,5 +202,6 @@ it("shows each option's own draft beside the message that came in", async () => 
   await page.getByRole("button", { name: "No", exact: true }).click();
   await expect.element(page.getByText("The lamps go off at eight.")).toBeVisible();
   await expect.element(page.getByText("Can the reading lamps stay on?")).toBeVisible();
+  await expect.element(page.getByText("They wrote")).not.toBeInTheDocument();
   expect(props.onPick).not.toHaveBeenCalled();
 });

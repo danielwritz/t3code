@@ -134,7 +134,6 @@ interface FoundPicture extends DesignPicture {
 interface ReadMessage {
   readonly headings: ReadonlyArray<Heading>;
   readonly pictures: ReadonlyArray<FoundPicture>;
-  readonly quotes: ReadonlyArray<string>;
   readonly received: string | null;
   readonly draft: string | null;
 }
@@ -164,7 +163,7 @@ type Block =
   | { readonly kind: "quote"; readonly text: string }
   | { readonly kind: "fence"; readonly plain: boolean; readonly text: string };
 
-/** Headings, pictures, quotes and the last quote followed by a plain fenced block, by structure. */
+/** Headings, pictures and the last quote followed by a plain fenced block, read from structure. */
 function readMessage(text: string): ReadMessage {
   const headings: Heading[] = [];
   const pictures: FoundPicture[] = [];
@@ -223,10 +222,7 @@ function readMessage(text: string): ReadMessage {
       draft = fences.filter((later) => later.plain).length === 1 ? fences[0].text : null;
     }
   }
-  const quotes = blocks.flatMap((block) =>
-    block.kind === "quote" && block.text ? [block.text] : [],
-  );
-  return { headings, pictures, quotes, received, draft };
+  return { headings, pictures, received, draft };
 }
 
 /** An option's own preview: one picture, text, or both. */
@@ -330,19 +326,6 @@ function pairPictures(
 }
 
 /**
- * What came in. Without a draft below it, a quote counts only beside options that hold their own
- * drafts, when it is the only one and is not one of those drafts.
- */
-function receivedIn(read: ReadMessage, options: ReadonlyArray<{ readonly text: string | null }>) {
-  if (read.received !== null) return read.received;
-  const drafts = options.flatMap((option) => (option.text ? [words(option.text)] : []));
-  const quote = read.quotes.length === 1 ? read.quotes[0]! : null;
-  if (quote === null || drafts.length === 0) return null;
-  const said = words(quote);
-  return drafts.some((draft) => contains(said, draft) || contains(draft, said)) ? null : quote;
-}
-
-/**
  * One question with what it needs to be judged. Each option's own preview comes first. Otherwise
  * the newest text of the turn that has pictures or a draft, else the newest text, fills in the
  * rest, by structure and exact names only.
@@ -366,7 +349,7 @@ export function designModel(
   });
   const reads = texts.map((text) => ({ text, read: readMessage(text) }));
   const chosen =
-    reads.findLast(({ read }) => read.pictures.length > 0 || receivedIn(read, base) !== null) ??
+    reads.findLast(({ read }) => read.pictures.length > 0 || read.received !== null) ??
     reads.at(-1);
   if (!chosen) {
     return {
@@ -403,7 +386,7 @@ export function designModel(
       const index = pairs.get(at);
       return index === undefined ? option : { ...option, picture: picture(index) };
     }),
-    received: receivedIn(read, base),
+    received: read.received,
     draft: read.draft,
     shown: pictures.flatMap((_, index) => (paired.has(index) ? [] : [picture(index)])),
     message: chosen.text,
