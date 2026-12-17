@@ -205,3 +205,37 @@ it("shows each option's own draft beside what came before", async () => {
   await expect.element(page.getByText("They wrote")).not.toBeInTheDocument();
   expect(props.onPick).not.toHaveBeenCalled();
 });
+
+it("shows the next or previous option in One big with Left and Right, without answering", async () => {
+  const props = setup();
+  const asked = {
+    ...question,
+    options: question.options.map((option) => ({
+      ...option,
+      preview: `The ${option.label.split(" ")[0]} lamp by the path.`,
+    })),
+  };
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+  window.localStorage.setItem("t3code:design-area-layout:v1", JSON.stringify("big"));
+  await using screen = await render(<Opener {...props} asked={asked} />);
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  const pressed = (name: string) =>
+    expect
+      .element(page.getByRole("button", { name, exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(page.getByText("The Green lamp by the path.")).toBeVisible();
+  await pressed("Green");
+  await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+  await pressed("Blue");
+  await userEvent.keyboard("{Shift>}{ArrowRight}{/Shift}");
+  await userEvent.click(page.getByRole("textbox", { name: "Change something" }));
+  await userEvent.keyboard("{ArrowRight}");
+  await pressed("Blue");
+  expect(props.onPick).not.toHaveBeenCalled();
+});

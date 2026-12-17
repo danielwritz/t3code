@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { designModel, turnBefore } from "./designArea.logic";
+import { arrowStep, designModel, turnBefore } from "./designArea.logic";
 
 const question = (labels: string[], header = "Lamp") => ({
   header,
@@ -330,4 +330,26 @@ describe("the text the model reads", () => {
       }),
     ]);
   });
+});
+
+it("steps Left and Right through the shown items, wrapping, but not with a modifier held", () => {
+  const key = (
+    key: string,
+    held: Partial<Record<"ctrlKey" | "altKey" | "shiftKey" | "metaKey", boolean>> = {},
+  ) => ({
+    key,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    metaKey: false,
+    ...held,
+  });
+  expect(arrowStep(key("ArrowRight"), 0, 3)).toBe(1);
+  expect(arrowStep(key("ArrowRight"), 2, 3)).toBe(0);
+  expect(arrowStep(key("ArrowLeft"), 0, 3)).toBe(2);
+  expect(arrowStep(key("ArrowUp"), 0, 3)).toBeNull();
+  expect(arrowStep(key("ArrowRight"), 0, 1)).toBeNull();
+  for (const held of ["ctrlKey", "altKey", "shiftKey", "metaKey"] as const) {
+    expect(arrowStep(key("ArrowRight", { [held]: true }), 0, 3)).toBeNull();
+  }
 });

@@ -111,6 +111,21 @@ export function sameTurnEntries(left: ReadonlyArray<TurnEntry>, right: ReadonlyA
   );
 }
 
+interface ArrowKey {
+  readonly key: string;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+  readonly metaKey: boolean;
+}
+
+/** Where Left or Right moves among the shown items, wrapping as the full-size view does. */
+export function arrowStep(event: ArrowKey, at: number, count: number): number | null {
+  if (event.ctrlKey || event.altKey || event.shiftKey || event.metaKey || count < 2) return null;
+  const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+  return step === 0 ? null : (at + step + count) % count;
+}
+
 // Claude marks its pick with "(Recommended)" at the end of the label.
 const RECOMMENDED = /\s*\(recommended\)\s*$/i;
 const IMAGE = /!\[([^\]]*)\]\(\s*(<[^>\n]+>|[^\s)]+)(?:\s+"[^"\n]*")?\s*\)/g;
