@@ -70,19 +70,19 @@ describe("turnBefore", () => {
         [
           row({
             type: "dynamic_tool",
-            id: "page",
-            runId: "run-2",
-            status: "completed",
-            toolName: "t3-code.html_render",
-            output: { htmlRender: { attachmentId: "lamps-page", title: "Lamps", height: 400 } },
-          }),
-          row({
-            type: "dynamic_tool",
             id: "tab",
             runId: "run-2",
             status: "completed",
             toolName: "t3-code.preview_open",
             output: {},
+          }),
+          row({
+            type: "dynamic_tool",
+            id: "page",
+            runId: "run-2",
+            status: "completed",
+            toolName: "t3-code.html_render",
+            output: { htmlRender: { attachmentId: "lamps-page", title: "Lamps", height: 400 } },
           }),
           asked,
         ],
@@ -90,8 +90,31 @@ describe("turnBefore", () => {
         textOf,
       ),
     ).toEqual([
-      { kind: "page", page: { attachmentId: "lamps-page", title: "Lamps", height: 400 } },
       { kind: "browser" },
+      { kind: "page", page: { attachmentId: "lamps-page", title: "Lamps", height: 400 } },
+    ]);
+  });
+
+  it("leaves out what an earlier question or a later browser step showed before", () => {
+    const act = (id: string) =>
+      row({
+        type: "dynamic_tool",
+        id,
+        runId: "run-2",
+        status: "completed",
+        toolName: "mcp__t3-code__preview_act",
+        output: {},
+      });
+    const earlier = row({ type: "user_input_request", id: "q0", runId: "run-2", requestId: "q0" });
+    const arrow = sent("arrow", "run-2", "![Press Next](https://example.com/next.png)");
+    expect(turnBefore([arrow, earlier, reply("late", "run-2"), asked], "ask", textOf)).toEqual([
+      { kind: "text", text: "After the question" },
+    ]);
+    expect(turnBefore([arrow, act("click"), reply("late", "run-2"), asked], "ask", textOf)).toEqual(
+      [{ kind: "text", text: "After the question" }],
+    );
+    expect(turnBefore([act("click"), arrow, asked], "ask", textOf)).toEqual([
+      { kind: "text", text: "![Press Next](https://example.com/next.png)" },
     ]);
   });
 

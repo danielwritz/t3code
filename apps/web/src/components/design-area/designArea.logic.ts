@@ -69,8 +69,13 @@ interface TurnRow {
 }
 
 const BROWSER_TOOLS = new Set(["preview_open", "preview_navigate"]);
+/** Tools that change what the browser shows, so pictures shown before them are out of date. */
+const PAGE_CHANGES = new Set([...BROWSER_TOOLS, "preview_act", "preview_dialog"]);
 
-/** The question's turn up to the question, oldest first. Earlier turns are left out. */
+/**
+ * The question's step up to the question, oldest first: its turn since the last earlier question
+ * there and the last change to the browser. What came before those belongs to a finished step.
+ */
 export function turnBefore(
   rows: ReadonlyArray<TurnRow>,
   requestId: string,
@@ -81,20 +86,30 @@ export function turnBefore(
   );
   const runId = rows[asked]?.item.runId ?? null;
   if (runId === null) return [];
-  return rows.slice(0, asked).flatMap(({ item }): TurnEntry[] => {
-    if (item.runId !== runId) return [];
+  let entries: TurnEntry[] = [];
+  for (const { item } of rows.slice(0, asked)) {
+    if (item.runId !== runId) continue;
+    if (item.type === "user_input_request") {
+      entries = [];
+      continue;
+    }
     if (item.type === "assistant_message") {
       const text = textOf(item.id);
-      return text?.trim() ? [{ kind: "text", text }] : [];
+      if (text?.trim()) entries.push({ kind: "text", text });
+      continue;
     }
-    if (item.type !== "dynamic_tool" || item.status !== "completed") return [];
+    if (item.type !== "dynamic_tool") continue;
+    const toolId = resolveT3McpToolId(item.toolName) ?? "";
+    if (PAGE_CHANGES.has(toolId)) entries = [];
+    if (item.status !== "completed") continue;
     const tool = { toolName: item.toolName, output: item.output };
     const sent = sentMessageFromToolItem(tool);
-    if (sent !== undefined) return [{ kind: "text", text: sent }];
-    const page = htmlRenderFromToolItem(tool);
-    if (page !== undefined) return [{ kind: "page", page }];
-    return BROWSER_TOOLS.has(resolveT3McpToolId(item.toolName) ?? "") ? [{ kind: "browser" }] : [];
-  });
+    const page = sent === undefined ? htmlRenderFromToolItem(tool) : undefined;
+    if (sent !== undefined) entries.push({ kind: "text", text: sent });
+    else if (page !== undefined) entries.push({ kind: "page", page });
+    else if (BROWSER_TOOLS.has(toolId)) entries.push({ kind: "browser" });
+  }
+  return entries;
 }
 
 export function sameTurnEntries(left: ReadonlyArray<TurnEntry>, right: ReadonlyArray<TurnEntry>) {
