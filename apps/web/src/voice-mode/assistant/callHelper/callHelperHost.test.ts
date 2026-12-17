@@ -2,7 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { EnvironmentId, MessageId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
-import { boardThreads, sendTurnInput } from "./callHelperHost";
+import { boardThreads, createStopper, sendTurnInput } from "./callHelperHost";
 
 it("sends the helper's words in the target thread's own mode", () => {
   const shell = {
@@ -63,4 +63,29 @@ it("puts working threads first, then the newest, past the oldest ones", () => {
     { threadId: "Seed order", title: "Seed order", state: "idle" },
     { threadId: "Rain gauge", title: "Rain gauge", state: "waiting for the user" },
   ]);
+});
+
+it("stops with a note when the words joined a running turn, and interrupts only its own turn", async () => {
+  const interrupted: string[] = [];
+  const notes: Array<[string, string]> = [];
+  const stopper = createStopper({
+    interrupt: async (threadId) => {
+      interrupted.push(threadId);
+    },
+    note: async (threadId, text) => {
+      notes.push([threadId, text]);
+    },
+  });
+  stopper.sent("compost", true);
+  await stopper.stop("compost", "turn the compost");
+  expect(interrupted).toEqual([]);
+  expect(notes).toEqual([
+    [
+      "compost",
+      'The user cancelled this on the call: "turn the compost". Drop only that and go on with your other work.',
+    ],
+  ]);
+  stopper.sent("mulch", false);
+  await stopper.stop("mulch", "order mulch");
+  expect(interrupted).toEqual(["mulch"]);
 });

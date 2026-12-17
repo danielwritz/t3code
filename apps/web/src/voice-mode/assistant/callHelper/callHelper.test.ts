@@ -4,7 +4,15 @@ import { CALL_HELPER_MAX_THREADS, createCallHelper, readThreadReply } from "./ca
 import type { TalkLine } from "./callHelperWords";
 
 /** A call on "Garden plan" whose helper replies come from `script`, by turn. */
-function setup(script: Array<string | Error>, talk: TalkLine[] = []) {
+function setup(
+  script: Array<string | Error>,
+  talk: TalkLine[] = [],
+  listed = [
+    { threadId: "garden", title: "Garden plan" },
+    { threadId: "kites", title: "Kite club", state: "idle" },
+  ],
+) {
+  const followed: string[] = [];
   const contexts: string[] = [];
   const started: Array<{ title: string; text: string }> = [];
   const sent: Array<{ threadId: string; text: string }> = [];
@@ -32,11 +40,9 @@ function setup(script: Array<string | Error>, talk: TalkLine[] = []) {
         stopped.push(threadId);
       },
       open: (threadId) => opened.push(threadId),
-      threads: () => [
-        { threadId: "garden", title: "Garden plan" },
-        { threadId: "kites", title: "Kite club", state: "idle" },
-      ],
+      threads: () => listed,
       latestReply: () => null,
+      follow: (threadId) => followed.push(threadId),
     },
     announce: (text) => said.push(text),
     busy: () => false,
@@ -45,7 +51,7 @@ function setup(script: Array<string | Error>, talk: TalkLine[] = []) {
     clock: () => "9:15 AM",
   });
   const say = (words: string) => helper.respond(words, new AbortController().signal);
-  return { helper, say, contexts, started, sent, stopped, opened, said };
+  return { helper, say, contexts, started, sent, stopped, opened, said, followed };
 }
 
 beforeEach(() => {
@@ -113,13 +119,44 @@ describe("call helper", () => {
     expect(failed.started).toEqual([]);
   });
 
-  it("keeps handed-off words on the board, so a later remark does not start them again", async () => {
+  it("keeps handed-off words on the board as working, so a later remark does not redo them", async () => {
     const call = setup([new Error("late"), "Still here."]);
     expect(await call.say("Plan the shed roof")).toMatchObject({ handoff: true });
     expect(await call.say("Are you still there?")).toMatchObject({ speech: "Still here." });
-    expect(call.contexts[1]).toContain(`R1 "shed roof" | done`);
-    expect(call.contexts[1]).toContain("sent to this thread");
+    expect(call.contexts[1]).toMatch(/R1 "shed roof" \| working/);
     expect(call.started).toEqual([]);
+    expect(call.followed).toEqual(["garden"]);
+    // The call thread's own reply is read out as today, and not told again by the helper.
+    expect(call.helper.owns("garden")).toBe(false);
+    call.helper.threadSettled("garden", { kind: "done", text: "Spoken: The roof needs felt." });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.helper.requests()[0]).toMatchObject({ state: "done" });
+    expect(call.said).toEqual([]);
+  });
+
+  it("a stop on handed-off words interrupts the call thread while it works", async () => {
+    const call = setup([new Error("late"), "{stop R1} Dropped the shed roof."]);
+    await call.say("Plan the shed roof");
+    await call.say("Forget the shed roof");
+    expect(call.stopped).toEqual(["garden"]);
+  });
+
+  it("hands off when the second try after a false claim is empty, unknown or cut off", async () => {
+    for (const again of ["", "{handoff}", '{work in "Kite club"']) {
+      const call = setup(["Started the shed plan.", again]);
+      expect(await call.say("Plan the shed")).toMatchObject({ handoff: true });
+      expect(call.started).toEqual([]);
+    }
+  });
+
+  it("knows the call thread by its id after it is renamed", async () => {
+    const call = setup(
+      ['{work in "Garden plan, spring" "soil test"} On it.'],
+      [],
+      [{ threadId: "garden", title: "Garden plan, spring" }],
+    );
+    await call.say("Add a soil test to the garden plan");
+    expect(call.helper.requests()[0]).toMatchObject({ main: true, threadId: "garden" });
   });
 
   it("hands off an empty, unknown or cut-off reply, but not a known quiet tag", async () => {

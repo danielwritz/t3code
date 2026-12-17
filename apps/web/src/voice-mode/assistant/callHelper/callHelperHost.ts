@@ -126,6 +126,30 @@ export function boardThreads(
     }));
 }
 
+/**
+ * Stops the helper's words in a thread. When they joined a turn already running, that turn may
+ * hold other work, so the thread gets a note instead; only a turn they started is interrupted.
+ */
+export function createStopper(io: {
+  readonly interrupt: (threadId: string) => Promise<void>;
+  readonly note: (threadId: string, text: string) => Promise<void>;
+}) {
+  const joined = new Set<string>();
+  return {
+    sent(threadId: string, joinedRunningTurn: boolean) {
+      if (joinedRunningTurn) joined.add(threadId);
+      else joined.delete(threadId);
+    },
+    stop(threadId: string, topic: string): Promise<void> {
+      if (!joined.has(threadId)) return io.interrupt(threadId);
+      return io.note(
+        threadId,
+        `The user cancelled this on the call: "${topic}". Drop only that and go on with your other work.`,
+      );
+    },
+  };
+}
+
 /** Words the helper sends to an existing thread keep that thread's own model and modes. */
 export function sendTurnInput(
   shell: Pick<EnvironmentThreadShell, "id" | "modelSelection" | "runtimeMode" | "interactionMode">,
@@ -223,6 +247,24 @@ export const appCallHelperHost =
     const environmentId = call.environmentId as EnvironmentId;
     const callRef = scopeThreadRef(environmentId, ThreadId.make(call.threadId));
     const watches = new Set<() => void>();
+    const stopper = createStopper({
+      interrupt: (threadId) =>
+        run(threadEnvironment.interruptTurn, {
+          environmentId,
+          input: { threadId: ThreadId.make(threadId) },
+        }),
+      note: async (threadId, text) => {
+        const shell = readThreadShell(scopeThreadRef(environmentId, ThreadId.make(threadId)));
+        if (!shell) throw new Error("That thread is not loaded.");
+        await run(threadEnvironment.startTurn, {
+          environmentId,
+          input: {
+            ...sendTurnInput(shell, text, newMessageId(), new Date().toISOString()),
+            dispatchMode: "steer",
+          },
+        });
+      },
+    });
     const watch = (ref: ScopedThreadRef, baseline: string | null) => {
       const stop = watchTurn(ref, baseline, (outcome) => {
         watches.delete(stop);
@@ -269,17 +311,21 @@ export const appCallHelperHost =
         const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
         const shell = readThreadShell(ref);
         if (!shell) throw new Error("That thread is not loaded.");
+        stopper.sent(threadId, BUSY.has(stateOf(shell)));
         watch(ref, shell.latestRun?.runId ?? null);
         await run(threadEnvironment.startTurn, {
           environmentId,
           input: sendTurnInput(shell, text, newMessageId(), new Date().toISOString()),
         });
       },
-      async stop(threadId) {
-        await run(threadEnvironment.interruptTurn, {
-          environmentId,
-          input: { threadId: ThreadId.make(threadId) },
-        });
+      stop: (threadId, topic) => stopper.stop(threadId, topic),
+      follow(threadId) {
+        const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
+        const shell = readThreadShell(ref);
+        // Idle: wait for the turn the handed words start. Working: the words join the turn now running.
+        const working = shell ? BUSY.has(stateOf(shell)) : false;
+        stopper.sent(threadId, working);
+        watch(ref, working ? null : (shell?.latestRun?.runId ?? null));
       },
       open(threadId) {
         open(scopeThreadRef(environmentId, ThreadId.make(threadId)));

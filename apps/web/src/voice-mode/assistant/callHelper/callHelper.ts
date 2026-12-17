@@ -47,12 +47,15 @@ export interface CallHelperActions {
   /** Starts a thread in the call thread's project, with that project's normal model and mode. */
   readonly start: (input: { readonly title: string; readonly text: string }) => Promise<string>;
   readonly send: (input: { readonly threadId: string; readonly text: string }) => Promise<void>;
-  readonly stop: (threadId: string) => Promise<void>;
+  /** Stops the helper's words for `topic` in the thread, without ending other work there. */
+  readonly stop: (threadId: string, topic: string) => Promise<void>;
   readonly open: (threadId: string) => void;
   /** The threads the user can name in this project, the call's own included. */
   readonly threads: () => ReadonlyArray<CallHelperThread>;
   /** The call thread's own latest reply, or null. */
   readonly latestReply: () => string | null;
+  /** Watches the thread's next turn to its end; it settles like a thread the helper sent to. */
+  readonly follow?: (threadId: string) => void;
 }
 
 export interface CallHelperDeps {
@@ -103,6 +106,8 @@ interface Request extends BoardRequest {
   askedUser: boolean;
   /** Set while it waits for a free thread: what to do when one frees. */
   waiting: (() => void) | null;
+  /** Words handed to the call's own thread as today: its reply answers the user, not the helper. */
+  handed?: boolean;
   /** Each send gets a number; only the newest one's result counts. */
   run: number;
 }
@@ -199,7 +204,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     clock: deps.clock,
   });
   const running = (except?: Request) =>
-    requests.filter((r) => r !== except && r.state === "working").length;
+    requests.filter((r) => r !== except && !r.handed && r.state === "working").length;
   const serial = <A>(run: () => Promise<A>): Promise<A> => {
     const next = chain.then(run);
     chain = next.catch(() => {});
@@ -357,7 +362,9 @@ export function createCallHelper(deps: CallHelperDeps) {
           ? actions.threads().find((t) => t.title.toLowerCase() === tag.thread.toLowerCase())
           : undefined;
       const main =
-        tag.kind === "work-in" && tag.thread.toLowerCase() === callThread.title.toLowerCase();
+        tag.kind === "work-in" &&
+        (tag.thread.toLowerCase() === callThread.title.toLowerCase() ||
+          named?.threadId === callThread.threadId);
       const startedHere =
         tag.kind === "work-in" && !named && !main
           ? requests.find((q) => !q.main && q.thread.toLowerCase() === tag.thread.toLowerCase())
@@ -404,7 +411,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       const wasRunning = r.state === "working";
       r.state = "cancelled";
       r.waiting = null;
-      if (wasRunning && r.threadId) void actions.stop(r.threadId).catch(report);
+      if (wasRunning && r.threadId) void actions.stop(r.threadId, r.topic).catch(report);
       pump();
       return;
     }
@@ -532,9 +539,10 @@ export function createCallHelper(deps: CallHelperDeps) {
         parent: null,
         split: false,
       });
-      r.state = "done";
+      // Working until the call thread's own turn ends, so a stop interrupts it and none says "done".
+      r.handed = true;
       r.told = "yes";
-      r.result = "sent to this thread; its own reply answers the user";
+      actions.follow?.(callThread.threadId);
     }
     return { speech: "", hold: false, handoff: true };
   };
@@ -618,6 +626,7 @@ export function createCallHelper(deps: CallHelperDeps) {
         again === null
           ? null
           : readReply(again, checkWords, { afterAsk: Boolean(ownAsk), names: openable() });
+      if (read2?.guard === "tag spoken as words") return handOff(words);
       if (
         read2 &&
         !read2.guard &&
@@ -656,6 +665,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     if (tags.some((t) => t.kind === "quiet" || t.kind === "silent" || t.kind === "hold"))
       return { speech: "", hold: tags.some((t) => t.kind === "hold"), handoff: false };
     const ids = items.map((n) => n.req);
+    const unfiltered = speech;
     speech = oneFact(noRepeat(speech, words, ids), words, ids) || (started.length ? "On it." : "");
     const next = sentences(speech).find((s) => NEXT_STEP.test(s));
     if (next) for (const r of started) r.next = next;
@@ -663,6 +673,8 @@ export function createCallHelper(deps: CallHelperDeps) {
     speech = `${speech}${waitLine(started)}`.trim();
     const told = items.filter((n) => n.state === "told").map((n) => n.req);
     const line = [speech, ...reads].filter(Boolean).join(" ");
+    // Nothing to say and nothing done hands off, unless the repeat filter emptied it on purpose.
+    if (!line && !tags.length && !unfiltered.trim()) return handOff(words);
     if (line) lineJobs.set(line, told);
     return { speech: line, hold: false, handoff: false };
   };
@@ -884,6 +896,12 @@ export function createCallHelper(deps: CallHelperDeps) {
         .filter((q) => q.threadId === threadId && (q.state === "working" || q.state === "question"))
         .at(-1);
       if (!r || closed) return;
+      // The call thread already answered the user as today: the helper only records the end.
+      if (r.handed) {
+        r.state = settled.kind === "failed" ? "failed" : "done";
+        pump();
+        return;
+      }
       const reply = readThreadReply(settled);
       r.state = reply.state;
       if (reply.state === "question") r.question = reply.line;
@@ -897,6 +915,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       return requests.some(
         (q) =>
           q.threadId === threadId &&
+          !q.handed &&
           (!q.main || q.state === "working" || q.state === "question" || q.state === "queued"),
       );
     },
