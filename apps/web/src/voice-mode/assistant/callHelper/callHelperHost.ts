@@ -38,7 +38,10 @@ import type { ThreadSettled } from "./callHelper";
 /** A finished turn's reply may still be loading; past this the helper hears what is there. */
 const REPLY_WAIT_MS = 10_000;
 const BUSY = new Set(["preparing", "queued", "starting", "running"]);
-const stateOf = (shell: EnvironmentThreadShell) => shell.runtime?.status ?? "idle";
+const stateOf = (shell: EnvironmentThreadShell) =>
+  shell.hasPendingApprovals || shell.hasPendingUserInput
+    ? "waiting"
+    : (shell.runtime?.status ?? "idle");
 /** Thread text reaches the helper without braces, so it can never read as one of its tags. */
 const plain = (text: string) => text.replace(/[{}]/g, "");
 /** The board names this many of the project's threads, the working ones first. */
@@ -94,6 +97,33 @@ function newThreadDefaults(
   const modelSelection =
     (resolution.fallback ? resolution.selection : configured) ?? callShell.modelSelection;
   return { modelSelection, runtimeMode: resolved.defaultRuntimeMode };
+}
+
+/** The project's threads for the board: working ones first, then the newest, with real states. */
+export function boardThreads(
+  shells: ReadonlyArray<EnvironmentThreadShell>,
+  environmentId: EnvironmentId,
+  projectId: EnvironmentThreadShell["projectId"],
+) {
+  const listed = shells
+    .filter(
+      (shell) =>
+        shell.environmentId === environmentId &&
+        shell.projectId === projectId &&
+        shell.archivedAt === null &&
+        isListedThreadLineage(shell.lineage),
+    )
+    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return [
+    ...listed.filter((shell) => BUSY.has(stateOf(shell))),
+    ...listed.filter((shell) => !BUSY.has(stateOf(shell))),
+  ]
+    .slice(0, BOARD_THREADS)
+    .map((shell) => ({
+      threadId: shell.id,
+      title: plain(shell.title),
+      state: STATE_WORDS[stateOf(shell)] ?? stateOf(shell),
+    }));
 }
 
 /** Words the helper sends to an existing thread keep that thread's own model and modes. */
@@ -256,23 +286,7 @@ export const appCallHelperHost =
       },
       threads() {
         const projectId = readThreadShell(callRef)?.projectId;
-        const listed = readThreadShells().filter(
-          (shell) =>
-            shell.environmentId === environmentId &&
-            shell.projectId === projectId &&
-            shell.archivedAt === null &&
-            isListedThreadLineage(shell.lineage),
-        );
-        return [
-          ...listed.filter((shell) => BUSY.has(stateOf(shell))),
-          ...listed.filter((shell) => !BUSY.has(stateOf(shell))),
-        ]
-          .slice(0, BOARD_THREADS)
-          .map((shell) => ({
-            threadId: shell.id,
-            title: plain(shell.title),
-            state: STATE_WORDS[stateOf(shell)] ?? stateOf(shell),
-          }));
+        return projectId ? boardThreads(readThreadShells(), environmentId, projectId) : [];
       },
       latestReply() {
         const reply = appAtomRegistry

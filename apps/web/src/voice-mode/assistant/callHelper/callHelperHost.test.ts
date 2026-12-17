@@ -1,7 +1,8 @@
-import { MessageId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { EnvironmentId, MessageId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
-import { sendTurnInput } from "./callHelperHost";
+import { boardThreads, sendTurnInput } from "./callHelperHost";
 
 it("sends the helper's words in the target thread's own mode", () => {
   const shell = {
@@ -26,4 +27,40 @@ it("sends the helper's words in the target thread's own mode", () => {
     interactionMode: "plan",
     dispatchMode: "queue",
   });
+});
+
+it("puts working threads first, then the newest, past the oldest ones", () => {
+  const env = EnvironmentId.make("garden-server");
+  const shell = (title: string, updatedAt: string, extra: Partial<EnvironmentThreadShell> = {}) =>
+    ({
+      id: ThreadId.make(title),
+      environmentId: env,
+      projectId: "garden",
+      title,
+      updatedAt,
+      archivedAt: null,
+      lineage: { parentThreadId: null, relationshipToParent: null },
+      runtime: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      ...extra,
+    }) as unknown as EnvironmentThreadShell;
+  const old = Array.from({ length: 20 }, (_, i) =>
+    shell(`Old note ${i}`, `2026-01-01T00:00:${String(i).padStart(2, "0")}Z`),
+  );
+  const shells = [
+    ...old,
+    shell("Seed order", "2026-03-02T10:00:00Z"),
+    shell("Rain gauge", "2026-03-02T09:00:00Z", { hasPendingApprovals: true }),
+    shell("Lamp timer", "2025-12-01T00:00:00Z", {
+      runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+    }),
+  ];
+  const board = boardThreads(shells, env, "garden" as EnvironmentThreadShell["projectId"]);
+  expect(board).toHaveLength(15);
+  expect(board.slice(0, 3)).toEqual([
+    { threadId: "Lamp timer", title: "Lamp timer", state: "working now" },
+    { threadId: "Seed order", title: "Seed order", state: "idle" },
+    { threadId: "Rain gauge", title: "Rain gauge", state: "waiting for the user" },
+  ]);
 });

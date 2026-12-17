@@ -132,7 +132,7 @@ export function readReply(
 ): HelperRead {
   const all = readTags(raw);
   const speech = spokenPart(raw);
-  if (/^\W*(work (new|same)|new "|same R\d|stop R\d|open ")/i.test(speech))
+  if (/^\W*(work (new|same|in)|new "|in "|same R\d|stop R\d|open ")/i.test(speech))
     return { tags: all, speech: "", guard: "tag spoken as words" };
   if (speech.split(/\s+/).length > SPOKEN_WORD_LIMIT)
     return { tags: all, speech, guard: "too long" };

@@ -113,6 +113,22 @@ describe("call helper", () => {
     expect(failed.started).toEqual([]);
   });
 
+  it("keeps handed-off words on the board, so a later remark does not start them again", async () => {
+    const call = setup([new Error("late"), "Still here."]);
+    expect(await call.say("Plan the shed roof")).toMatchObject({ handoff: true });
+    expect(await call.say("Are you still there?")).toMatchObject({ speech: "Still here." });
+    expect(call.contexts[1]).toContain(`R1 "shed roof" | done`);
+    expect(call.contexts[1]).toContain("sent to this thread");
+    expect(call.started).toEqual([]);
+  });
+
+  it("hands off an empty, unknown or cut-off reply, but not a known quiet tag", async () => {
+    for (const reply of ["", "{handoff}", '{work in "Kite club"']) {
+      expect(await setup([reply]).say("Plan the shed")).toMatchObject({ handoff: true });
+    }
+    expect(await setup(["{quiet}"]).say("And the")).toMatchObject({ handoff: false });
+  });
+
   it("tells a result once, in its own words, at a quiet moment", async () => {
     const call = setup([
       '{work new "tide table"} On it.',

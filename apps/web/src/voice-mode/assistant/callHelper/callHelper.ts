@@ -521,6 +521,24 @@ export function createCallHelper(deps: CallHelperDeps) {
     return reads;
   };
 
+  /** Words that go to the call thread as today stay on the board, so no later turn redoes them. */
+  const handOff = (words: string): CallHelperReply => {
+    if (words.trim()) {
+      const r = newRequest({
+        topic: "",
+        words,
+        main: true,
+        thread: null,
+        parent: null,
+        split: false,
+      });
+      r.state = "done";
+      r.told = "yes";
+      r.result = "sent to this thread; its own reply answers the user";
+    }
+    return { speech: "", hold: false, handoff: true };
+  };
+
   const userTurn = async (words: string, signal: AbortSignal): Promise<CallHelperReply> => {
     const atMs = deps.now();
     const talk = deps.talk();
@@ -549,14 +567,17 @@ export function createCallHelper(deps: CallHelperDeps) {
     try {
       raw = await deps.converse({ context, utterance: words }, signal);
     } catch (error) {
-      if (!signal.aborted) report(error);
-      return { speech: "", hold: false, handoff: true };
+      if (signal.aborted) return { speech: "", hold: false, handoff: true };
+      report(error);
+      return handOff(words);
     }
     const checkWords = lastQuiet ? `${lastQuiet} ${words}` : words;
     let read = readReply(raw, checkWords, { afterAsk: Boolean(ownAsk), names: openable() });
     let tags = read.tags;
     let speech = read.speech;
-    if (read.guard === "tag spoken as words") return { speech: "", hold: false, handoff: true };
+    // No words and no known tag (empty, unknown or cut off): the call thread gets the words.
+    if (read.guard === "tag spoken as words" || (!read.tags.length && !read.speech.trim()))
+      return handOff(words);
     if (read.guard === "too long") {
       if (!tags.length) return { speech: LOST_LINE, hold: false, handoff: false };
       speech = sentences(speech)[0] ?? speech.split(/\s+/).slice(0, 15).join(" ");
@@ -642,6 +663,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     speech = `${speech}${waitLine(started)}`.trim();
     const told = items.filter((n) => n.state === "told").map((n) => n.req);
     const line = [speech, ...reads].filter(Boolean).join(" ");
+    if (!line && !tags.length) return handOff(words);
     if (line) lineJobs.set(line, told);
     return { speech: line, hold: false, handoff: false };
   };
