@@ -89,6 +89,23 @@ describe("call recording store", () => {
     expect([...files.keys()].toSorted()).toEqual([partName(START, ID, 0), recent].toSorted());
   });
 
+  it("removes a 15-day-old call when the size is read, with no new call", async () => {
+    const { folder, files } = memoryFolder();
+    const recent = partName(START - 13 * DAY, ID, 0);
+    files.set(partName(START - 15 * DAY, OTHER, 0), new Uint8Array(100));
+    files.set(partName(START - 15 * DAY, OTHER, 1), new Uint8Array(100));
+    files.set(recent, new Uint8Array(40));
+    const store = createCallStore(folder, () => START);
+    expect(await store.usage()).toEqual({ calls: 1, bytes: 40 });
+    expect([...files.keys()]).toEqual([recent]);
+    // A part another program holds open is left for next time; the count still answers.
+    const locked = createCallStore(
+      { ...folder, remove: () => Promise.reject(new Error("in use")) },
+      () => START + 2 * DAY,
+    );
+    expect(await locked.usage()).toEqual({ calls: 1, bytes: 40 });
+  });
+
   it("stops and says why on low space, the size limit or a write error, then refuses the call", async () => {
     const low = memoryFolder(0);
     const lowStore = createCallStore(low.folder, () => START);

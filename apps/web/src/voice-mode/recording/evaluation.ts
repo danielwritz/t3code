@@ -2,7 +2,13 @@ import { create } from "zustand";
 import { useVoiceModeStore } from "../voiceModeStore";
 import { createCapture, type TracePoint, type VoiceStage } from "./capture";
 import { subscribePlaybackReference } from "./playbackReference";
-import { appendRecording, clearRecordings, keepStorage, recordingUsage } from "./recordingStore";
+import {
+  appendRecording,
+  clearRecordings,
+  keepStorage,
+  pruneRecordings,
+  recordingUsage,
+} from "./recordingStore";
 import { createTimeline, type AppendBatch } from "./timeline";
 
 type Status = "off" | "waiting" | "active" | "withheld" | "failed";
@@ -347,6 +353,11 @@ export function observeMic(
 /** Ends any recording now: the Voice settings switch was turned off or saved calls are deleted. */
 export function stopRecording() {
   if (session || pending.size) finish("off");
+}
+
+/** Once per launch: the 14 days hold even if the switch is off and no call is made. */
+export function pruneAtLaunch() {
+  if (isDesktopWindow()) pruneRecordings();
 }
 
 /** Stops any recording and removes every saved call from this window's storage. */

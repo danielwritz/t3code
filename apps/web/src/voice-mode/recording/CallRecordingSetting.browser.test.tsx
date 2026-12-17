@@ -11,6 +11,7 @@ import { VoiceEvaluationStatus } from "../../components/voice/GlobalVoiceDock";
 import { useVoiceModeStore } from "../voiceModeStore";
 import { CallRecordingSetting } from "./CallRecordingSetting";
 import { attachEvaluationMic, useEvaluationStatus } from "./evaluation";
+import { RECORDING_FOLDER } from "./callStore";
 import { appendRecording, clearRecordings, recordingUsage } from "./recordingStore";
 
 const VOICE_SETTINGS_KEY = "t3code:voice-mode-settings:v1";
@@ -18,18 +19,33 @@ const ID = "0f0e0d0c-0b0a-4908-8706-050403020100";
 const garden = scopeThreadRef("env-local" as EnvironmentId, "thread-garden" as ThreadId);
 
 /** One saved batch of a made-up call, written through the real worker into real OPFS. */
-const batch = JSON.stringify({
-  header: {
-    id: ID,
-    startedAt: 1_765_000_000_000,
-    segment: 0,
-    format: "pcm16le",
-    durationMs: 100,
-    bytes: 128,
-    complete: true,
-  },
-  rows: [{ seq: 0, atMs: 0, call: 1, kind: "event", event: "start" }],
-});
+const savedBatch = (id: string, startedAt: number) =>
+  JSON.stringify({
+    header: {
+      id,
+      startedAt,
+      segment: 0,
+      format: "pcm16le",
+      durationMs: 100,
+      bytes: 128,
+      complete: true,
+    },
+    rows: [{ seq: 0, atMs: 0, call: 1, kind: "event", event: "start" }],
+  });
+/** Fixed times on either side of the 14 days: the worker reads the real clock. */
+const YEAR_2096 = 4_000_000_000_000;
+const YEAR_2025 = 1_765_000_000_000;
+const batch = savedBatch(ID, YEAR_2096);
+
+/** The saved files themselves: reading the size through the store would apply its limits. */
+async function savedFiles() {
+  const root = await navigator.storage.getDirectory();
+  const folder = await root.getDirectoryHandle(RECORDING_FOLDER, { create: true });
+  const names: string[] = [];
+  for await (const name of (folder as unknown as { keys(): AsyncIterable<string> }).keys())
+    names.push(name);
+  return names;
+}
 
 async function cleanState(): Promise<AsyncDisposable> {
   const reset = async () => {
@@ -81,14 +97,14 @@ describe("call recording setting", () => {
     expect(useVoiceModeStore.getState().settings.recordCalls).toBe(false);
     await toggle.click();
     expect(useVoiceModeStore.getState().settings.recordCalls).toBe(true);
-    await expect.element(page.getByText(/^1 calls saved/)).toBeVisible();
+    await expect.element(page.getByText(/^1 call saved/)).toBeVisible();
 
     const remove = page.getByRole("button", { name: "Delete all recordings" });
     await remove.click();
     // One press only asks: the saved call is still there.
-    await expect.element(page.getByRole("button", { name: "Delete 1 calls?" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Delete 1 call?" })).toBeVisible();
     expect(await recordingUsage()).toMatchObject({ calls: 1 });
-    await page.getByRole("button", { name: "Delete 1 calls?" }).click();
+    await page.getByRole("button", { name: "Delete 1 call?" }).click();
     await expect.element(page.getByText(/^0 calls saved/)).toBeVisible();
     expect(await recordingUsage()).toEqual({ calls: 0, bytes: 0 });
 
@@ -127,6 +143,21 @@ describe("call recording setting", () => {
     useVoiceModeStore.getState().updateSettings({ recordCalls: false });
     expect(status()).toBe("off");
     await expect.element(mark).not.toBeInTheDocument();
+  });
+
+  it("removes an expired call after launch with the switch off and no new call", async () => {
+    await using _state = await cleanState();
+    const old = savedBatch("1f1e1d1c-1b1a-4918-8716-151413121110", YEAR_2025);
+    expect(await appendRecording(batch)).toBe(true);
+    expect(await appendRecording(old)).toBe(true);
+    expect(await savedFiles()).toHaveLength(2);
+
+    using _desktop = desktopWindow();
+    expect(useVoiceModeStore.getState().settings.recordCalls).toBe(false);
+    await using _screen = await render(<VoiceEvaluationStatus />);
+    await vi.waitFor(async () => expect(await savedFiles()).toHaveLength(1));
+    expect((await savedFiles())[0]).toContain(ID);
+    expect(status()).toBe("off");
   });
 
   it("never records outside the desktop app's own window", async () => {
@@ -171,7 +202,7 @@ describe("call recording setting", () => {
       .toHaveTextContent("Recording this call on this PC · Garden plan");
     for (const width of [1280, 390]) {
       await page.viewport(width, 800);
-      await expect.element(page.getByText(/calls saved/)).toBeVisible();
+      await expect.element(page.getByText(/calls? saved/)).toBeVisible();
       await page.screenshot({ path: `__screenshots__/voice-call-recording-${width}.png` });
     }
   });

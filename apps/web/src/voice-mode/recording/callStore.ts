@@ -106,7 +106,7 @@ export function createCallStore(
   };
 
   /** Oldest call first: past the age limit, or while above 90% of the size limit. */
-  async function prune(keep: string) {
+  async function prune(keep?: string) {
     const calls = new Map<string, { startedAt: number; size: number; names: string[] }>();
     let sum = 0;
     for (const part of await folder.list()) {
@@ -211,6 +211,8 @@ export function createCallStore(
       }),
     usage: () =>
       serial(async () => {
+        // The limits hold without a new call too; a part held open elsewhere waits for next time.
+        await prune().catch(() => {});
         const parts = await folder.list();
         const calls = new Set(parts.flatMap((part) => PART.exec(part.name)?.[2] ?? []));
         return { calls: calls.size, bytes: parts.reduce((sum, part) => sum + part.size, 0) };

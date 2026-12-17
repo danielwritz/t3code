@@ -20,6 +20,7 @@ import {
   evaluationIndicator,
   noteHumanCall,
   noteVisibleThread,
+  pruneAtLaunch,
   useEvaluationStatus,
 } from "../../voice-mode/recording/evaluation";
 import { VoiceModeRuntime } from "../../voice-mode/VoiceModeRuntime";
@@ -81,6 +82,8 @@ export function VoiceEvaluationStatus(props: { readonly overDialog?: boolean }) 
   const title = useVoiceModeStore((s) => s.micTargetKey && s.sessions[s.micTargetKey]?.title);
   const { shownTarget } = useShownThreadRouteTarget();
   const screen = shownTarget?.kind === "server" ? scopedThreadKey(shownTarget.threadRef) : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- removes expired recordings once after launch
+  useEffect(() => pruneAtLaunch(), []);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mark navigation on the local audio clock
   useEffect(() => {
     if (status === "active") noteVisibleThread(screen);
@@ -92,9 +95,9 @@ export function VoiceEvaluationStatus(props: { readonly overDialog?: boolean }) 
       role="status"
       data-voice-recording-mark={status}
       className={
-        // Over a page or dialog it sits bottom-left, clear of close buttons, above the backdrop.
-        (props.overDialog ? "bottom-3 left-3 z-[70] " : "top-14 right-3 z-50 ") +
-        "pointer-events-none fixed flex max-w-[80vw] items-center gap-1.5 rounded-md border bg-background px-2 py-1 text-xs shadow-sm"
+        // Over a page or dialog it sits bottom-left, clear of close buttons. Always above a backdrop.
+        (props.overDialog ? "bottom-3 left-3 " : "top-14 right-3 ") +
+        "pointer-events-none fixed z-[70] flex max-w-[80vw] items-center gap-1.5 rounded-md border bg-background px-2 py-1 text-xs shadow-sm"
       }
     >
       <span

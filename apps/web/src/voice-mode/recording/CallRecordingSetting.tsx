@@ -1,5 +1,5 @@
 // Fork-only (#47): the one switch and the one delete for call recordings, in Voice settings.
-import { useGT } from "gt-react";
+import { part, plural, useGT } from "gt-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -79,7 +79,7 @@ export function CallRecordingSetting() {
         <div className="flex items-center justify-between gap-2">
           <span className="min-w-0 truncate text-muted-foreground">
             {usage
-              ? gt`${{ calls }} calls saved, ${{ size: `${Math.ceil(usage.bytes / 1e6)} MB` }}`
+              ? gt`${plural({ calls }, { one: part`${{ calls }} call saved`, other: part`${{ calls }} calls saved` })}, ${{ size: `${Math.ceil(usage.bytes / 1e6)} MB` }}`
               : gt`Nothing saved yet`}
           </span>
           <Button
@@ -89,7 +89,9 @@ export function CallRecordingSetting() {
             disabled={deleting || calls === 0}
             onClick={() => void remove()}
           >
-            {confirming ? gt`Delete ${{ calls }} calls?` : gt`Delete all recordings`}
+            {confirming
+              ? gt`${plural({ calls }, { one: part`Delete ${{ calls }} call?`, other: part`Delete ${{ calls }} calls?` })}`
+              : gt`Delete all recordings`}
           </Button>
         </div>
       ) : null}

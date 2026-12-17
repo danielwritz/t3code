@@ -48,20 +48,46 @@ function startWorker() {
   return started;
 }
 
+/** Set while calls may be saved, so a launch with nothing saved starts no worker. */
+const SAVED_KEY = "t3code:voice-call-recordings-saved:v1";
+function noteSaved(saved: boolean) {
+  try {
+    if (!saved) localStorage.removeItem(SAVED_KEY);
+    else if (!localStorage.getItem(SAVED_KEY)) localStorage.setItem(SAVED_KEY, "1");
+  } catch {
+    // Without this storage the limits are still applied when the size is read or a call records.
+  }
+}
+
 /** One timeline batch. False stops the recording, never the call. */
 export const appendRecording = (batch: string) =>
-  ask({ op: "append", line: batch }).then((value) => value === true);
+  ask({ op: "append", line: batch }).then((value) => {
+    if (value === true) noteSaved(true);
+    return value === true;
+  });
 
 /** Removes every saved call from this window's storage. Resolves the number of parts removed. */
 export const clearRecordings = () =>
   ask({ op: "clear" }).then((value) => (typeof value === "number" ? value : null));
 
+/** Applies the age and size limits, then counts what is left. */
 export const recordingUsage = () =>
-  ask({ op: "usage" }).then((value) =>
-    value && typeof value === "object" && "bytes" in value && "calls" in value
-      ? (value as { readonly calls: number; readonly bytes: number })
-      : null,
-  );
+  ask({ op: "usage" }).then((value) => {
+    if (!value || typeof value !== "object" || !("bytes" in value) || !("calls" in value))
+      return null;
+    const usage = value as { readonly calls: number; readonly bytes: number };
+    if (usage.bytes === 0) noteSaved(false);
+    return usage;
+  });
+
+/** Removes calls past the limits, with the switch on or off. Starts no worker if none are saved. */
+export function pruneRecordings() {
+  try {
+    if (localStorage.getItem(SAVED_KEY)) void recordingUsage();
+  } catch {
+    // No storage to read the mark from.
+  }
+}
 
 /** Asks the browser to keep this window's stored data under disk pressure. */
 export function keepStorage(): Promise<boolean> {
