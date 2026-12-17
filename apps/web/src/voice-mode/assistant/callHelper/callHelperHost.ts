@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   type EnvironmentId,
+  type MessageId,
   isListedThreadLineage,
   type ModelSelection,
   type RuntimeMode,
@@ -38,6 +39,8 @@ import type { ThreadSettled } from "./callHelper";
 const REPLY_WAIT_MS = 10_000;
 const BUSY = new Set(["preparing", "queued", "starting", "running"]);
 const stateOf = (shell: EnvironmentThreadShell) => shell.runtime?.status ?? "idle";
+/** Thread text reaches the helper without braces, so it can never read as one of its tags. */
+const plain = (text: string) => text.replace(/[{}]/g, "");
 /** The board names this many of the project's threads, the working ones first. */
 const BOARD_THREADS = 15;
 const STATE_WORDS: Readonly<Record<string, string>> = {
@@ -93,6 +96,24 @@ function newThreadDefaults(
   return { modelSelection, runtimeMode: resolved.defaultRuntimeMode };
 }
 
+/** Words the helper sends to an existing thread keep that thread's own model and modes. */
+export function sendTurnInput(
+  shell: Pick<EnvironmentThreadShell, "id" | "modelSelection" | "runtimeMode" | "interactionMode">,
+  text: string,
+  messageId: MessageId,
+  createdAt: string,
+) {
+  return {
+    threadId: shell.id,
+    message: { messageId, role: "user" as const, text, attachments: [] },
+    modelSelection: shell.modelSelection,
+    runtimeMode: shell.runtimeMode,
+    interactionMode: shell.interactionMode,
+    dispatchMode: "queue" as const,
+    createdAt,
+  };
+}
+
 /** The reply text of run `runId`, once it is there. */
 function readReply(ref: ScopedThreadRef, runId: string): string | null {
   const reply = appAtomRegistry
@@ -125,7 +146,7 @@ function watchTurn(
   const finish = (outcome: ThreadSettled) => {
     if (done) return;
     stop();
-    settled(outcome);
+    settled({ ...outcome, text: plain(outcome.text) });
   };
   const waitForText = (runId: string, failed: boolean, error: string) => {
     const check = () => {
@@ -221,15 +242,7 @@ export const appCallHelperHost =
         watch(ref, shell.latestRun?.runId ?? null);
         await run(threadEnvironment.startTurn, {
           environmentId,
-          input: {
-            threadId: ref.threadId,
-            message: { messageId: newMessageId(), role: "user", text, attachments: [] },
-            modelSelection: shell.modelSelection,
-            runtimeMode: shell.runtimeMode,
-            interactionMode: DEFAULT_INTERACTION_MODE,
-            dispatchMode: "queue",
-            createdAt: new Date().toISOString(),
-          },
+          input: sendTurnInput(shell, text, newMessageId(), new Date().toISOString()),
         });
       },
       async stop(threadId) {
@@ -257,7 +270,7 @@ export const appCallHelperHost =
           .slice(0, BOARD_THREADS)
           .map((shell) => ({
             threadId: shell.id,
-            title: shell.title,
+            title: plain(shell.title),
             state: STATE_WORDS[stateOf(shell)] ?? stateOf(shell),
           }));
       },
@@ -269,7 +282,7 @@ export const appCallHelperHost =
         const text = appAtomRegistry.get(
           environmentThreadDetails.assistantMessageTextAtom(callRef, reply.item.id),
         );
-        return text?.trim() ? text.trim() : null;
+        return text?.trim() ? plain(text.trim()) : null;
       },
       close() {
         for (const stop of watches) stop();
