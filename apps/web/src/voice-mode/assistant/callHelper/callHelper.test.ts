@@ -15,7 +15,7 @@ import type { TalkLine } from "./callHelperWords";
 /** A call on "Garden plan" whose helper replies come from `script`, by turn. */
 function setup(
   script: Array<string | Error>,
-  talk: TalkLine[] = [],
+  talk: TalkLine[] | (() => TalkLine[]) = [],
   listed: CallHelperThread[] = [
     { threadId: "garden", title: "Garden plan" },
     { threadId: "kites", title: "Kite club", state: "idle" },
@@ -25,6 +25,9 @@ function setup(
     readonly look?: CallHelperActions["look"];
     readonly secondLook?: boolean;
     readonly findThread?: CallHelperActions["findThread"];
+    readonly latestReply?: string;
+    readonly typed?: CallHelperActions["typed"];
+    readonly screen?: CallHelperActions["screen"];
   } = {},
 ) {
   const followed: string[] = [];
@@ -55,14 +58,16 @@ function setup(
       send,
       open: (threadId) => opened.push(threadId),
       threads: () => listed,
-      latestReply: () => null,
+      latestReply: () => extra.latestReply ?? null,
+      ...(extra.typed ? { typed: extra.typed } : {}),
+      ...(extra.screen ? { screen: extra.screen } : {}),
       follow: (threadId) => followed.push(threadId),
       ...(extra.look ? { look: extra.look, link: (threadId: string) => `link:${threadId}` } : {}),
       ...(extra.findThread ? { findThread: extra.findThread } : {}),
     },
     announce: (text) => said.push(text),
     busy: () => false,
-    talk: () => talk,
+    talk: () => (typeof talk === "function" ? talk() : talk),
     now: () => vi.getMockedSystemTime()?.getTime() ?? 0,
     clock: () => "9:15 AM",
     onError: (message) => errors.push(message),
@@ -759,6 +764,136 @@ describe("call helper", () => {
       'The fence is green. [CUT OFF. The user did not hear the rest: "The shed is done."]',
     );
     expect(call.contexts[0]).toContain('They did NOT hear: "The shed is done."');
+  });
+
+  it("reports a cut-off line once, even when its call-clock time moves by 1 ms", async () => {
+    let turn = 0;
+    const call = setup(["Sure.", "Fine.", "Ok."], () => [
+      // The same line each turn: `atMs` is rebuilt from two clocks, `key` is its own time.
+      {
+        who: "helper",
+        text: "The fence is green. The shed is done.",
+        atMs: 1000 + turn++,
+        key: 7,
+        heardChars: 19,
+      },
+      { who: "user", text: "Wait", atMs: 2000 },
+    ]);
+    await call.say("Wait");
+    await call.say("Go on");
+    await call.say("And then");
+    const notes = call.contexts.map((c) => c.includes("They did NOT hear"));
+    expect(notes).toEqual([true, false, false]);
+    // A line cut off later is still reported.
+    let laterTurn = 0;
+    const later = setup(["Sure.", "Fine."], () =>
+      laterTurn++ === 0
+        ? []
+        : [
+            {
+              who: "helper",
+              text: "Lamps at 9. Shed at 10.",
+              atMs: 3000 + turn,
+              key: 9,
+              heardChars: 11,
+            },
+          ],
+    );
+    await later.say("Hi");
+    await later.say("Again");
+    expect(later.contexts.map((c) => c.includes("They did NOT hear"))).toEqual([false, true]);
+  });
+
+  it("says how each board line reached the user: aloud, typed, cut off or on screen", async () => {
+    const call = setup(
+      ["Sure.", '{work new "lamp list"} On it.'],
+      [
+        { who: "user", text: "How is the shed?", atMs: Date.parse("2026-03-02T14:01:00Z") },
+        {
+          who: "helper",
+          text: "The fence is green. The shed is done.",
+          atMs: Date.parse("2026-03-02T14:02:00Z"),
+          heardChars: 19,
+        },
+      ],
+      undefined,
+      {
+        latestReply: "Shed painted, photos below.",
+        typed: (since) => {
+          expect(since).toBe(Date.parse("2026-03-02T14:00:00Z"));
+          return [{ text: "Also the bird bath", atMs: Date.parse("2026-03-02T14:01:30Z") }];
+        },
+      },
+    );
+    await call.say("Wait");
+    const board = call.contexts[0] ?? "";
+    expect(board).toContain("User said aloud (9:15 AM): How is the shed?");
+    expect(board).toContain('User typed in this thread (9:15 AM): "Also the bird bath"');
+    expect(board).toContain(
+      'You said aloud (9:15 AM): The fence is green. [CUT OFF. The user did not hear the rest: "The shed is done."]',
+    );
+    expect(board).toContain(
+      'Its latest reply (on screen, not read aloud): "Shed painted, photos below."',
+    );
+    expect(board).toContain("Typed lines are the user's own words");
+    // Oldest first, typed lines in their place.
+    expect(board.indexOf("User said aloud")).toBeLessThan(board.indexOf("User typed"));
+    expect(board.indexOf("User typed")).toBeLessThan(board.indexOf("You said aloud"));
+    expect(board).not.toMatch(/^(User|You) \(/m);
+    await call.say("Make a lamp list");
+    const brief = call.started[0]?.text ?? "";
+    expect(brief).toContain("User said aloud: How is the shed?");
+    expect(brief).toContain("Voice said aloud: The fence is green. [CUT OFF.");
+    expect(brief).not.toMatch(/^(User|Voice): /m);
+  });
+
+  it("says nothing about typing when the user typed nothing", async () => {
+    const quiet = setup(["Sure."], [{ who: "user", text: "Hi", atMs: 1 }], undefined, {
+      typed: () => [],
+    });
+    await quiet.say("Hi");
+    expect(quiet.contexts[0]).not.toContain("typed");
+    const none = setup(["Sure."]);
+    await none.say("Hi");
+    expect(none.contexts[0]).not.toContain("Recent talk");
+    expect(none.contexts[0]).not.toContain("typed");
+  });
+
+  it("names the real screen: in front, behind another app, no thread, or the last one opened", async () => {
+    const screenLine = async (screen?: CallHelperActions["screen"]) => {
+      const call = setup(["Sure."], [], undefined, screen ? { screen } : {});
+      await call.say("Hi");
+      return call.contexts.map((c) => /^Screen: .*$/m.exec(c)?.[0]);
+    };
+    expect(await screenLine(() => ({ title: "Kite club", front: true }))).toEqual([
+      'Screen: "Kite club" (in front)',
+    ]);
+    expect(await screenLine(() => ({ title: "Kite club", front: false }))).toEqual([
+      'Screen: T3 not in front; last showed "Kite club"',
+    ]);
+    expect(await screenLine(() => ({ title: null, front: true }))).toEqual([
+      "Screen: no thread open",
+    ]);
+    expect(await screenLine(() => ({ title: null, front: false }))).toEqual([
+      "Screen: T3 not in front",
+    ]);
+    expect(await screenLine()).toEqual(["Screen: no thread open"]);
+    // No live screen: the thread the helper opened, said as such.
+    const opened = setup(['{open "Kite club"} Opening it.', "Sure."]);
+    await opened.say("Show me the kite club");
+    await opened.say("Thanks");
+    expect(/^Screen: .*$/m.exec(opened.contexts[1] ?? "")?.[0]).toBe(
+      'Screen: "Kite club" (the last thread you opened)',
+    );
+    // The live screen wins over the last {open}.
+    const live = setup(['{open "Kite club"} Opening it.', "Sure."], [], undefined, {
+      screen: () => ({ title: "Garden plan", front: true }),
+    });
+    await live.say("Show me the kite club");
+    await live.say("Thanks");
+    expect(/^Screen: .*$/m.exec(live.contexts[1] ?? "")?.[0]).toBe(
+      'Screen: "Garden plan" (in front)',
+    );
   });
 
   it("reads a thread's reply: its question, its spoken line, or its last words", () => {

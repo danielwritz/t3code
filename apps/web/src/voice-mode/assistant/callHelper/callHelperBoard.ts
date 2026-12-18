@@ -22,15 +22,29 @@ export interface BoardThread {
   readonly about: string;
 }
 
+/** What the user sees. `front` is null when only the helper's last `{open}` is known. */
+export interface ScreenNow {
+  readonly title: string | null;
+  readonly front: boolean | null;
+}
+
+/** A message the user typed into the call's own thread, on the call's clock. */
+export interface TypedLine {
+  readonly text: string;
+  readonly atMs: number;
+}
+
 export interface BoardInput {
   /** The call's own thread. */
   readonly title: string;
-  readonly screen: string | null;
+  readonly screen: ScreenNow | null;
   readonly focus: { readonly id: string | null; readonly name: string } | null;
   /** Threads the user can name in this project, besides the call's own. */
   readonly known: ReadonlyArray<BoardThread>;
   /** The call thread's own latest reply, so its news is on the board too. */
   readonly callLatest: string | null;
+  /** What the user typed into the call's own thread during the call, oldest first. */
+  readonly typed?: ReadonlyArray<TypedLine>;
   /** The Everything call: the user can name any open thread, even one not on the board. */
   readonly hub?: boolean;
   readonly requests: ReadonlyArray<BoardRequest>;
@@ -45,7 +59,19 @@ const age = (ms: number, now: number) => {
   const s = Math.max(0, Math.round((now - ms) / 1000));
   return s < 60 ? `${s} s` : `${Math.round(s / 60)} min`;
 };
-const speaker = (who: TalkLine["who"]) => (who === "user" ? "User" : "You");
+const screenLine = (screen: ScreenNow | null) => {
+  const title = screen?.title;
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  if (!title && screen?.front === false) return "Screen: T3 not in front";
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  if (!title) return "Screen: no thread open";
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  if (screen?.front === null) return `Screen: "${title}" (the last thread you opened)`;
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  if (screen?.front) return `Screen: "${title}" (in front)`;
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  return `Screen: T3 not in front; last showed "${title}"`;
+};
 
 function stateWords(r: BoardRequest): string {
   switch (r.state) {
@@ -70,7 +96,7 @@ const threadOf = (input: BoardInput, r: BoardRequest) => (r.main ? input.title :
 export function boardText(input: BoardInput): string {
   const { requests, nowMs } = input;
   const out = [`<board now="${input.clock(nowMs)}">`];
-  out.push(input.screen ? `Screen: "${input.screen}"` : "Screen: no thread open");
+  out.push(screenLine(input.screen));
   const focus = requests.find((r) => r.id === input.focus?.id);
   out.push(
     focus
@@ -94,7 +120,9 @@ export function boardText(input: BoardInput): string {
     {
       name: input.title,
       about: `the call itself. Work goes here when the user names this thread, or for an ask with no clear owner${
-        input.callLatest ? `. Its latest reply: "${cut(input.callLatest, 300)}"` : ""
+        input.callLatest
+          ? `. Its latest reply (on screen, not read aloud): "${cut(input.callLatest, 300)}"`
+          : ""
       }`,
     },
     ...known,
@@ -111,10 +139,25 @@ export function boardText(input: BoardInput): string {
       );
     }
   }
-  const talk = input.talk.slice(-6);
+  const typed = (input.typed ?? []).slice(-3);
+  const talk = [
+    ...input.talk.slice(-6).map((t) => ({
+      atMs: t.atMs,
+      line: `${t.who === "user" ? "User" : "You"} said aloud (${input.clock(t.atMs)}): ${asHeard(t)}`,
+    })),
+    ...typed.map((t) => ({
+      atMs: t.atMs,
+      line: `User typed in this thread (${input.clock(t.atMs)}): "${t.text}"`,
+    })),
+  ].toSorted((a, b) => a.atMs - b.atMs);
   if (talk.length) {
     out.push("Recent talk:");
-    for (const t of talk) out.push(`${speaker(t.who)} (${input.clock(t.atMs)}): ${asHeard(t)}`);
+    if (typed.length) {
+      out.push(
+        "Typed lines are the user's own words, typed in the call's thread: use them like spoken words.",
+      );
+    }
+    for (const t of talk) out.push(t.line);
   }
   out.push("</board>");
   return out.join("\n");
@@ -128,7 +171,7 @@ export function briefText(input: BoardInput, r: BoardRequest): string {
   );
   const talk = input.talk
     .slice(-6)
-    .map((t) => `${t.who === "user" ? "User" : "Voice"}: ${asHeard(t)}`);
+    .map((t) => `${t.who === "user" ? "User" : "Voice"} said aloud: ${asHeard(t)}`);
   const words = r.words;
   return [
     `[Voice call request ${r.id}: "${r.topic}"]`,

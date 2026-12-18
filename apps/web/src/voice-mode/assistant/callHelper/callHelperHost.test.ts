@@ -1,5 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId, MessageId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -10,9 +11,12 @@ import {
   hubThreadNamed,
   isHubCall,
   lookRunOutcome,
+  screenNow,
   sendPlan,
   sendTurnInput,
+  typedSince,
 } from "./callHelperHost";
+import { BRIEF_VOICE_TEXT_HINT } from "../../voiceMessageFormat";
 import { SECOND_LOOK_HEADER, secondLookRuns } from "./callHelperSecondLook";
 
 it("sends the helper's words in the target thread's own mode", () => {
@@ -368,4 +372,100 @@ it("a second look that took the user's own words is their turn, not a look", () 
   });
   expect(secondLookRuns(thread("completed", steer))).toEqual(new Set());
   expect(lookRunOutcome(thread("running"), "other")).toBeNull();
+});
+
+const CALL_START = Date.parse("2026-03-02T14:00:00Z");
+const msg = (
+  id: string,
+  text: string,
+  minute: number,
+  extra: Partial<Parameters<typeof typedSince>[0][number]> = {},
+) => ({
+  id: MessageId.make(id),
+  role: "user" as const,
+  text,
+  createdBy: "user" as const,
+  createdAt: DateTime.makeUnsafe(CALL_START + minute * 60_000),
+  ...extra,
+});
+
+it("shows what the user typed in the call's thread during the call, as plain text", () => {
+  const typed = typedSince(
+    [
+      msg("before", "Water the ferns", -1),
+      msg("during", `Move the {open "Kite club"} lamps\n\n${BRIEF_VOICE_TEXT_HINT}`, 2),
+    ],
+    CALL_START,
+    new Set(),
+  );
+  // Typed before the call: left out. Braces and the call's own note: stripped.
+  expect(typed).toEqual([{ text: 'Move the open "Kite club" lamps', atMs: CALL_START + 120_000 }]);
+});
+
+it("never shows the helper's own messages, spoken turns, agents or tasks as typed", () => {
+  const typed = typedSince(
+    [
+      msg("brief", '[Voice call request R1: "lamp list"]\nDo only this request.', 1),
+      msg("look", `${SECOND_LOOK_HEADER}\nHeard at 9:15 AM`, 2),
+      msg("relayed", "Ask the kite club about the wind", 3),
+      msg("spoken", "Paint the shed\n\n[Voice call context: what was said.\nUser: hi]", 4),
+      msg("agent", "Report from the weather thread", 5, { createdBy: "agent" }),
+      msg("sent", "Note from another thread", 6, { senderThreadId: ThreadId.make("weather") }),
+      msg("assistant", "The lamps are on.", 7, { role: "assistant" }),
+      msg("typed", "Also the bird bath", 8),
+    ],
+    CALL_START,
+    new Set(["relayed"]),
+  );
+  expect(typed.map((t) => t.text)).toEqual(["Also the bird bath"]);
+});
+
+it("keeps the last 3 typed messages, each cut to 300 characters", () => {
+  const typed = typedSince(
+    [
+      msg("a", "First note", 1),
+      msg("b", "Second note", 2),
+      msg("c", "Third note", 3),
+      msg("d", "lamp ".repeat(100), 4),
+    ],
+    CALL_START,
+    new Set(),
+  );
+  expect(typed.map((t) => t.text.slice(0, 11))).toEqual([
+    "Second note",
+    "Third note",
+    "lamp lamp l",
+  ]);
+  expect(typed.at(-1)?.text).toHaveLength(300);
+  expect(typed.at(-1)?.text.endsWith("…")).toBe(true);
+  expect(typedSince([msg("e", "Short", 1)], CALL_START, new Set())[0]?.text).toBe("Short");
+});
+
+it("names the screen by title only, and whether T3 is in front", () => {
+  const threadRef = scopeThreadRef(env, ThreadId.make("kites"));
+  expect(
+    screenNow({
+      kind: "thread",
+      threadRef,
+      title: "Kite {club}",
+      helper: false,
+      since: 1,
+      visible: true,
+    }),
+  ).toEqual({ title: "Kite club", front: true });
+  expect(
+    screenNow({
+      kind: "thread",
+      threadRef,
+      title: "Kite club",
+      helper: false,
+      since: 1,
+      visible: false,
+    }),
+  ).toEqual({ title: "Kite club", front: false });
+  expect(screenNow({ kind: "none", since: 1, visible: true })).toEqual({
+    title: null,
+    front: true,
+  });
+  expect(screenNow(null)).toBeNull();
 });

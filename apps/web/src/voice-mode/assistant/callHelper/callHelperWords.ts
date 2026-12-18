@@ -90,6 +90,8 @@ export interface TalkLine {
   readonly text: string;
   readonly atMs: number;
   readonly heardChars?: number;
+  /** The same line on every turn: `atMs` is rebuilt from two clocks and can move by 1 ms. */
+  readonly key?: number;
 }
 
 const isCut = (line: TalkLine) =>

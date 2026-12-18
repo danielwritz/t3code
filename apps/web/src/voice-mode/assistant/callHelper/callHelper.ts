@@ -11,6 +11,8 @@ import {
   type BoardThread,
   type NewsItem,
   type RequestState,
+  type ScreenNow,
+  type TypedLine,
 } from "./callHelperBoard";
 import {
   isFineReply,
@@ -101,6 +103,10 @@ export interface CallHelperActions {
   readonly findThread?: (name: string) => CallHelperThread | "unclear" | undefined;
   /** The call thread's own latest reply, or null. */
   readonly latestReply: () => string | null;
+  /** What the user typed into the call's own thread since `sinceMs`, oldest first. */
+  readonly typed?: (sinceMs: number) => ReadonlyArray<TypedLine>;
+  /** What is on the user's screen now; null when nothing has been reported yet. */
+  readonly screen?: () => ScreenNow | null;
   /** Watches the thread's next turn to its end; it settles like a thread the helper sent to. */
   readonly follow?: (threadId: string) => void;
   /** Queues a second-look note on the call's own thread; resolves when that turn ends. */
@@ -253,6 +259,8 @@ export function createCallHelper(deps: CallHelperDeps) {
   const { actions, callThread } = deps;
   const requests: Request[] = [];
   const news: News[] = [];
+  const callStartedMs = deps.now();
+  /** The thread the helper last opened: the screen when the host cannot say. */
   let screen: string | null = null;
   let focus: { id: string | null; name: string } | null = null;
   let asking: { reqs: string[]; text: string } | null = null;
@@ -297,11 +305,12 @@ export function createCallHelper(deps: CallHelperDeps) {
   ];
   const board = (): BoardInput => ({
     title: callThread.title,
-    screen,
+    screen: actions.screen?.() ?? (screen ? { title: screen, front: null } : null),
     focus,
     known: known(),
     hub: actions.findThread !== undefined,
     callLatest: actions.latestReply(),
+    typed: actions.typed?.(callStartedMs) ?? [],
     requests,
     talk: deps.talk(),
     nowMs: deps.now(),
@@ -610,9 +619,9 @@ export function createCallHelper(deps: CallHelperDeps) {
   const checkCuts = (talk: ReadonlyArray<TalkLine>): TalkLine[] => {
     const cut: TalkLine[] = [];
     for (const line of talk) {
-      if (line.who !== "helper" || line.heardChars === undefined || seenCuts.has(line.atMs))
-        continue;
-      seenCuts.add(line.atMs);
+      const key = line.key ?? line.atMs;
+      if (line.who !== "helper" || line.heardChars === undefined || seenCuts.has(key)) continue;
+      seenCuts.add(key);
       cut.push(line);
       const told = (lineJobs.get(line.text) ?? []).flatMap((id) => find(id) ?? []);
       const heard = heardJobs(line, told);
