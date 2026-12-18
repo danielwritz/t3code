@@ -149,10 +149,11 @@ export interface CallHelperDeps {
 
 /**
  * A thread's turn ended: what it said, as the host read it from the thread. "question" waits for
- * an answer the user can speak; "approval" for the user's own click or entry in the thread.
+ * an answer the user can speak; "approval" for the user's own click or entry in the thread;
+ * "question-cleared" means a previously reported question card was answered, dismissed or snoozed.
  */
 export interface ThreadSettled {
-  readonly kind: "done" | "failed" | "approval" | "question";
+  readonly kind: "done" | "failed" | "approval" | "question" | "question-cleared";
   readonly text: string;
 }
 
@@ -180,6 +181,7 @@ interface Request extends BoardRequest {
   result?: string | undefined;
   toldResult?: string | undefined;
   question?: string | undefined;
+  task?: boolean;
   qa: Array<{ readonly q: string; readonly a: string }>;
   next?: string | undefined;
   askedUser: boolean;
@@ -262,8 +264,13 @@ export function readThreadReply(settled: ThreadSettled): {
   if (settled.kind === "question")
     return {
       state: "question",
-      line: "Waiting for the user's answer to its question in the thread.",
+      line:
+        settled.text.trim().slice(0, 200) ||
+        "Waiting for the user's answer to its question in the thread.",
     };
+  if (settled.kind === "question-cleared") return { state: "done", line: "" };
+  const task = /^Task:\s*(.+)$/im.exec(settled.text)?.[1]?.trim();
+  if (task) return { state: "question", line: task };
   const question = /^Question:\s*(.+)$/im.exec(settled.text)?.[1]?.trim();
   if (question) return { state: "question", line: question };
   const spoken = /^Spoken:\s*(.+)$/im.exec(settled.text)?.[1]?.trim();
@@ -478,8 +485,11 @@ export function createCallHelper(deps: CallHelperDeps) {
     }
   };
 
-  const clearQuestion = (r: Request) => {
-    r.question = undefined;
+  const clearQuestion = (r: Request, aside = false) => {
+    if (!aside) {
+      r.question = undefined;
+      r.task = false;
+    }
     r.askedUser = false;
     if (asking) {
       asking.reqs = asking.reqs.filter((id) => id !== r.id);
@@ -487,6 +497,15 @@ export function createCallHelper(deps: CallHelperDeps) {
     }
     for (const n of news)
       if (n.req === r.id && n.kind === "question" && n.state !== "answered") n.state = "answered";
+    if (!asking && pending().length) scheduleNews(600);
+  };
+
+  /** Leaves a waiting task or question on the board for later and unblocks the next one. */
+  const putAside = (id: string): boolean => {
+    const r = find(id);
+    if (!r || r.state !== "question") return false;
+    clearQuestion(r, true);
+    return true;
   };
 
   const answerThread = (r: Request, text: string, steer?: Steer) => {
@@ -682,6 +701,32 @@ export function createCallHelper(deps: CallHelperDeps) {
   };
 
   const pending = () => news.filter((n) => n.state === "waiting");
+
+  /**
+   * Picks waiting news for the next turn: at most one waiting task at a time so several cards
+   * never pile onto one call. Results (`done`/`failed`) are never held behind a task.
+   */
+  const selectPendingNews = (includeSecondLook: boolean): News[] => {
+    const out: News[] = [];
+    let hasTask = false;
+    let hasQuestion = false;
+    for (const n of pending()) {
+      if (!includeSecondLook && n.about) continue;
+      if (n.kind === "question") {
+        if (asking !== null) continue;
+        if (n.task) {
+          if (hasTask || hasQuestion) continue;
+          hasTask = true;
+        } else {
+          if (hasTask) continue;
+          hasQuestion = true;
+        }
+      }
+      out.push(n);
+    }
+    return out;
+  };
+
   const pendingBlock = (items: ReadonlyArray<News>) =>
     newsBlock(board(), items, {
       asking,
@@ -712,7 +757,10 @@ export function createCallHelper(deps: CallHelperDeps) {
         .some((w) => w.length > 3 && said.includes(w));
       const asked =
         tags.asks.includes(n.req) ||
-        (n.kind === "question" && !asking && named && said.includes("?"));
+        (n.kind === "question" &&
+          !asking &&
+          ((named && said.includes("?")) ||
+            (n.task === true && (tags.told.includes(n.req) || named))));
       if (!tags.told.includes(n.req) && !asked && (n.kind === "question" || !named)) continue;
       markTold(n);
       if (n.kind === "question") {
@@ -811,10 +859,10 @@ export function createCallHelper(deps: CallHelperDeps) {
     const talk = deps.talk();
     const cuts = checkCuts(talk);
     // A second look's correction waits for a quiet moment, so it is told once and on its own.
-    const items = pending().filter((n) => !n.about && (n.kind !== "question" || !asking));
+    const items = selectPendingNews(false);
     const askers = (asking?.reqs ?? [])
       .flatMap((id) => find(id) ?? [])
-      .filter((r) => r.state === "question");
+      .filter((r) => r.state === "question" && !r.task);
     const threadAsk =
       askers.length && asking
         ? {
@@ -966,7 +1014,9 @@ export function createCallHelper(deps: CallHelperDeps) {
     const stopTags: HelperTag[] = [];
     unclear = [];
     for (const tag of tags) {
-      if (tag.kind === "stop") {
+      if (tag.kind === "later") {
+        if (putAside(tag.ref)) ran.push(tag);
+      } else if (tag.kind === "stop") {
         stopTags.push(tag);
         stopped.push(find(tag.ref));
         stops.push(stopRequest(tag.ref));
@@ -1035,7 +1085,8 @@ export function createCallHelper(deps: CallHelperDeps) {
         .toLowerCase()
         .split(/\s+/)
         .some((w) => w.length > 3 && low.includes(` ${w.replace(/s$/, "")}`));
-    const askers = askerIds.flatMap((id) => find(id) ?? []);
+    const askers = askerIds.flatMap((id) => find(id) ?? []).filter((r) => !r.task);
+    if (!askers.length) return { tags, speech };
     const kin = (r: Request) =>
       askers.some((a) => (a.parent && a.parent === r.parent) || (a.from && a.from === r.from));
     const question = asking?.text ?? askers[0]?.question ?? "";
@@ -1071,7 +1122,8 @@ export function createCallHelper(deps: CallHelperDeps) {
     const line = (kind === "question" ? r.question : r.result) ?? "";
     r.told = "no";
     // Never ask again what was answered: the earlier answer goes back to the thread.
-    const before = kind === "question" ? r.qa.find((x) => sameQuestion(x.q, line)) : undefined;
+    const before =
+      kind === "question" && !r.task ? r.qa.find((x) => sameQuestion(x.q, line)) : undefined;
     if (before) {
       r.question = undefined;
       sendThread(
@@ -1080,7 +1132,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       );
       return;
     }
-    news.push({ req: r.id, kind, line, state: "waiting" });
+    news.push({ req: r.id, kind, line, ...(r.task ? { task: true } : {}), state: "waiting" });
     scheduleNews(600);
   };
 
@@ -1092,7 +1144,7 @@ export function createCallHelper(deps: CallHelperDeps) {
   let quietSince: number | null = null;
   const tryNews = () => {
     newsTimer = null;
-    const items = pending().filter((n) => n.kind !== "question" || !asking);
+    const items = selectPendingNews(true);
     if (!items.length || closed) return;
     if (deps.busy()) {
       quietSince = null;
@@ -1111,14 +1163,16 @@ export function createCallHelper(deps: CallHelperDeps) {
   const plainNews = (items: ReadonlyArray<News>) =>
     items
       .map((n) => {
-        const name = capital(find(n.req)?.short ?? "");
+        const r = find(n.req);
+        const name = capital(r?.short ?? "");
         if (n.about) return n.line;
         if (n.kind === "failed" && n.line === STOP_FAILED) return STOP_FAILED;
-        return n.kind === "done"
-          ? `${name}: done.`
-          : n.kind === "failed"
-            ? `${name}: failed.`
-            : `${name} asks: ${n.line}`;
+        if (n.kind === "done") return `${name}: done.`;
+        if (n.kind === "failed") return `${name}: failed.`;
+        return n.task
+          ? // oxlint-disable-next-line t3code/no-untranslated-copy -- English voice fallback
+            `A task waits in Tasks for ${r?.short ?? "that"}.`
+          : `${name} asks: ${n.line}`;
       })
       .join(" ");
 
@@ -1201,7 +1255,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       speech = `${speech.slice(0, semi).trim().replace(/[,:]$/, "")}.`;
     // Each number said must be in a thread's own words; otherwise say the thread's own line.
     const allowed = new Set([
-      ...left.flatMap((n) => [...numbersIn(n.line)]),
+      ...left.flatMap((n) => [...numbersIn(n.line), ...numbersIn(find(n.req)?.topic ?? "")]),
       String(started.length),
       ...work.flatMap((t) => ("ref" in t ? [...numbersIn(t.ref)] : [])),
     ]);
@@ -1274,17 +1328,31 @@ export function createCallHelper(deps: CallHelperDeps) {
         .filter((q) => q.threadId === threadId && (q.state === "working" || q.state === "question"))
         .at(-1);
       if (!r || closed) return;
+      if (settled.kind === "question-cleared") {
+        const working = settled.text === "working";
+        clearQuestion(r, !working);
+        if (working) r.state = "working";
+        return;
+      }
       // The call thread already answered the user as today: the helper only records the end.
       if (r.handed) {
         if (settled.kind === "approval" || settled.kind === "question") {
           r.state = "question";
           r.question = readThreadReply(settled).line;
-        } else r.state = settled.kind === "failed" ? "failed" : "done";
+          r.task = settled.kind === "question";
+        } else {
+          r.state = settled.kind === "failed" ? "failed" : "done";
+          r.task = false;
+        }
         pump();
         return;
       }
       const reply = readThreadReply(settled);
       r.state = reply.state;
+      r.task =
+        reply.state === "question" &&
+        (settled.kind === "question" ||
+          (settled.kind === "done" && /^Task:\s*.+$/im.test(settled.text)));
       if (reply.state === "question") r.question = reply.line;
       else r.result = reply.line;
       newsIn(r);

@@ -694,4 +694,14 @@ describe("call report, as the user lived it", () => {
       '- 0:04.0 · **cut off** (helper) after 0.3 s; how much heard is not known: "The shed roof is dry."',
     );
   });
+
+  it("labels confirmed {later R#} actions in the report", () => {
+    const report = reportOf([
+      ...spoke(1, 1_000, "skip the porch lamp for now"),
+      [3_500, "helper-action", { turn: 1, text: json({ tags: [{ kind: "later", ref: "R1" }] }) }],
+      [4_000, "stop"],
+    ]);
+    expect(experienced(report)).toContain("- 0:03.5 · **app acted:** put R1 aside");
+    expect(report).toContain("| 1 | 1 | skip the porch lamp for now | app acted: put R1 aside |");
+  });
 });
