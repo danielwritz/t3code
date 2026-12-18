@@ -23,6 +23,9 @@ import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 
 import { newMessageId, newThreadId } from "../../../lib/utils";
+import { useComposerDraftStore } from "../../../composerDraftStore";
+import { sendToThreadOrDraft } from "../../../lib/draftFirstSend";
+import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { resolveProjectDefaultProviderModelSelection } from "../../../providerInstances";
 import { appAtomRegistry, subscribeAtomChanges } from "../../../rpc/atomRegistry";
 import { readProject, readThreadShell, readThreadShells } from "../../../state/entities";
@@ -536,6 +539,35 @@ export const appCallHelperHost =
       async send({ threadId, text, stop, steer }) {
         const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
         const shell = readThreadShell(ref);
+        if (!shell && useComposerDraftStore.getState().getDraftSessionByRef(ref) !== null) {
+          // The call's own new thread is still a draft: this send creates it.
+          const messageId = newMessageId();
+          ours.add(messageId);
+          watch(ref, null);
+          await sendToThreadOrDraft({
+            threadRef: ref,
+            titleSeed: deriveThreadTitleSeed({ text, attachments: [] }),
+            turn: (draft) => {
+              const createdAt = new Date().toISOString();
+              if (draft) {
+                return {
+                  threadId: ref.threadId,
+                  message: { messageId, role: "user" as const, text, attachments: [] },
+                  modelSelection: draft.modelSelection,
+                  runtimeMode: draft.runtimeMode,
+                  interactionMode: DEFAULT_INTERACTION_MODE,
+                  dispatchMode: "queue" as const,
+                  createdAt,
+                };
+              }
+              const created = readThreadShell(ref);
+              if (!created) throw new Error("That thread is not loaded.");
+              return sendTurnInput(created, text, messageId, createdAt);
+            },
+            send: (target) => run(threadEnvironment.startTurn, target),
+          });
+          return;
+        }
         if (!shell) throw new Error("That thread is not loaded.");
         const plan = sendPlan(shell, stop, steer);
         if (!stop) watch(ref, plan.baselineRunId, plan.dispatchMode === "restart");

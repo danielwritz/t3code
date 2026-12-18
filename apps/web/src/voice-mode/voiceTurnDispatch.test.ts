@@ -1,6 +1,17 @@
-import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
+import {
+  type EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  type ScopedThreadRef,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { createModelSelection } from "@t3tools/shared/model";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { DraftId, useComposerDraftStore } from "../composerDraftStore";
+import type { DraftFirstSend } from "../lib/draftFirstSend";
 import { BRIEF_VOICE_TEXT_HINT, stripVoiceConciseHint } from "./voiceMessageFormat";
 import type { CapturedVoiceUtterance } from "./voiceMicCapture";
 import { dispatchVoiceUtterance, type VoiceDispatchContext } from "./voiceTurnDispatch";
@@ -109,5 +120,138 @@ describe("voice turn dispatch with the fast helper", () => {
     const { sent, result } = await send("water the garden at six", null);
     expect(sent).toEqual([`water the garden at six\n\n${BRIEF_VOICE_TEXT_HINT}`]);
     expect(result).not.toHaveProperty("handled");
+  });
+});
+
+describe("voice turn dispatch on a draft thread", () => {
+  const draftId = DraftId.make("draft-garden-call");
+  const draftRef = scopeThreadRef("env-1" as EnvironmentId, "thread-new-garden" as ThreadId);
+  const draftFirst: DraftFirstSend = {
+    modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.6"),
+    runtimeMode: "approval-required",
+    blockedReason: null,
+    bootstrap: (title) => ({
+      createThread: {
+        projectId: ProjectId.make("project-garden"),
+        title,
+        modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.6"),
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: "main",
+        worktreePath: null,
+        createdAt: "2026-12-18T15:00:00.000Z",
+      },
+      prepareWorktree: { projectCwd: "/work/garden", baseBranch: "main" },
+      runSetupScript: true,
+    }),
+  };
+
+  beforeEach(() => {
+    useComposerDraftStore.setState({
+      draftsByThreadKey: {},
+      draftThreadsByThreadKey: {},
+      logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+      backgroundSubmissionThreadKeys: {},
+      promotedDraftRedirects: {},
+    });
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(
+        { environmentId: draftRef.environmentId, projectId: ProjectId.make("project-garden") },
+        draftId,
+        { threadId: draftRef.threadId },
+      );
+  });
+
+  const draft = () => useComposerDraftStore.getState().getDraftSession(draftId);
+
+  function speak(
+    words: string,
+    sent: StartThreadTurnInput[],
+    options: {
+      readonly outcome?: "answered" | "handoff";
+      readonly hold?: Promise<void>;
+    } = {},
+  ) {
+    const context: VoiceDispatchContext = {
+      threadRef: draftRef,
+      modelSelection: draftFirst.modelSelection,
+      runtimeMode: draftFirst.runtimeMode,
+      threadRunning: false,
+      providers: [],
+      inputMode: "auto",
+      conciseVoiceHint: false,
+      liveStream: {
+        finish: async () => ({ text: words, routeLabel: "Live Local STT" }),
+        cancel: () => {},
+      } as unknown as NonNullable<VoiceDispatchContext["liveStream"]>,
+      ...(options.outcome
+        ? { converse: async () => options.outcome ?? "handoff", handoffContext: () => null }
+        : {}),
+      drivers: {
+        startTurn: async (input) => {
+          sent.push(input.input);
+          if (sent.length === 1 && options.hold) await options.hold;
+        },
+        newMessageId: (() => `message-${sent.length + 1}`) as never,
+        resolveDraft: () => draftFirst,
+      },
+    };
+    return dispatchVoiceUtterance(utterance as CapturedVoiceUtterance, context);
+  }
+
+  it("creates the thread with the draft's model, mode and worktree on the first spoken send", async () => {
+    const sent: StartThreadTurnInput[] = [];
+    await speak("fix the porch lamp", sent);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      threadId: draftRef.threadId,
+      titleSeed: "fix the porch lamp",
+      modelSelection: { model: "gpt-5.6" },
+      runtimeMode: "approval-required",
+      bootstrap: {
+        createThread: {
+          title: "fix the porch lamp",
+          modelSelection: { model: "gpt-5.6" },
+          runtimeMode: "approval-required",
+        },
+        prepareWorktree: { baseBranch: "main" },
+      },
+    });
+    // Handed to the typed send's promotion, which clears the draft once the thread shows.
+    expect(draft()?.promotedTo).toEqual(draftRef);
+  });
+
+  it("makes no thread and leaves the draft when the call keeps the words or hears nothing", async () => {
+    const sent: StartThreadTurnInput[] = [];
+    const before = draft();
+    await speak("thanks, that helps", sent, { outcome: "answered" });
+    await speak("", sent);
+    expect(sent).toEqual([]);
+    expect(draft()).toEqual(before);
+    expect(draft()?.promotedTo).toBeFalsy();
+  });
+
+  it("sends the next spoken message to the same thread with no second bootstrap", async () => {
+    const sent: StartThreadTurnInput[] = [];
+    await speak("fix the porch lamp", sent);
+    await speak("and the gate light", sent);
+    expect(sent.map((input) => input.threadId)).toEqual([draftRef.threadId, draftRef.threadId]);
+    expect(sent[1]).not.toHaveProperty("bootstrap");
+  });
+
+  it("gives a racing second message no bootstrap of its own", async () => {
+    const sent: StartThreadTurnInput[] = [];
+    let release: () => void = () => {};
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const one = speak("fix the porch lamp", sent, { hold });
+    const two = speak("and the gate light", sent, { hold });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    release();
+    await Promise.all([one, two]);
+    expect(sent.filter((input) => input.bootstrap !== undefined)).toHaveLength(1);
+    expect(sent.map((input) => input.threadId)).toEqual([draftRef.threadId, draftRef.threadId]);
   });
 });

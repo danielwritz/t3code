@@ -457,9 +457,8 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
-      {isServerThread ? (
-        <ThreadVoiceCallButton threadRef={activeThreadRef} threadTitle={activeThreadTitle} />
-      ) : null}
+      {/* A draft takes calls too: its first message sent creates the thread. */}
+      <ThreadVoiceCallButton threadRef={activeThreadRef} threadTitle={activeThreadTitle} />
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );
