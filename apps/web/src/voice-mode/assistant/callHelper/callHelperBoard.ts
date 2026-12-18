@@ -31,6 +31,8 @@ export interface BoardInput {
   readonly known: ReadonlyArray<BoardThread>;
   /** The call thread's own latest reply, so its news is on the board too. */
   readonly callLatest: string | null;
+  /** The Everything call: the user can name any open thread, even one not on the board. */
+  readonly hub?: boolean;
   readonly requests: ReadonlyArray<BoardRequest>;
   readonly talk: ReadonlyArray<TalkLine>;
   readonly nowMs: number;
@@ -98,6 +100,7 @@ export function boardText(input: BoardInput): string {
     ...known,
     ...startedHere,
   ];
+  if (input.hub) out.push("Hub call: any open thread can be named, even one not on the board.");
   out.push("Threads:");
   for (const t of threads) {
     out.push(`- "${t.name}"${t.about ? `: ${t.about}` : ""}`);
