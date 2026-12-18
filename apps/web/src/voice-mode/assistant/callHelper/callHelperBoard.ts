@@ -91,7 +91,7 @@ export function boardText(input: BoardInput): string {
   const threads: BoardThread[] = [
     {
       name: input.title,
-      about: `the call itself. Work goes here only when the user names this thread${
+      about: `the call itself. Work goes here when the user names this thread, or for an ask with no clear owner${
         input.callLatest ? `. Its latest reply: "${cut(input.callLatest, 300)}"` : ""
       }`,
     },

@@ -240,6 +240,83 @@ describe("call helper", () => {
     expect(await setup(["{quiet}"]).say("And the")).toMatchObject({ handoff: false });
   });
 
+  it("hands a refusal of local work to the call's thread instead of speaking it", async () => {
+    for (const [words, refusal] of [
+      [
+        "I copied the packing list, can you take it from my clipboard?",
+        "I can't see what you copied from this call. Paste it into the message box and send it.",
+      ],
+      ["Look at my screen and tell me what the warning says", "I'm not able to see your screen."],
+      ["Open the recipe file on my desktop", "I don't have access to your files from here."],
+      [
+        "Why is that button grey?",
+        "{ask} I can't see your screen from this call. Which button is it?",
+      ],
+    ] as const) {
+      const call = setup([refusal]);
+      expect(await call.say(words)).toEqual({ speech: "", hold: false, handoff: true });
+      expect(call.followed).toEqual(["garden"]);
+      expect(call.helper.requests()[0]).toMatchObject({ main: true, state: "working", words });
+    }
+    const tagged = setup(['{work new "copy clipboard list"} On it.']);
+    const reply = await tagged.say("Copy the list out of my clipboard");
+    await vi.runAllTicks();
+    expect(reply).toEqual({ speech: "On it.", hold: false, handoff: false });
+    expect(tagged.started.map((s) => s.title)).toEqual(["Copy clipboard list"]);
+    const asked = setup(["{ask} I can't tell which file you mean, the recipe or the list?"]);
+    expect(await asked.say("Open that file")).toMatchObject({ handoff: false });
+  });
+
+  it("gives a different job its own thread, not a busy thread this call started", async () => {
+    const listed = [{ threadId: "garden", title: "Garden plan" }];
+    const call = setup(
+      [
+        '{work new "fence plan"} On it.',
+        '{work in "Fence plan" "bus times"} On it.',
+        "{told R1} The fence plan is ready.",
+        '{work in "Fence plan" "fence paint"} On it.',
+      ],
+      [],
+      listed,
+    );
+    await call.say("Plan the new fence");
+    await vi.runAllTicks();
+    listed.push({ threadId: "thread-1", title: "Fence plan" });
+    await call.say("When is the last bus tonight?");
+    await vi.runAllTicks();
+    expect(call.contexts[1]).toContain('"Fence plan": started on this call, for: fence plan');
+    expect(call.started.map((s) => s.title)).toEqual(["Fence plan", "Bus times"]);
+    expect(call.sent).toEqual([]);
+    // Once its own job is done, more work may go back to it.
+    call.helper.threadSettled("thread-1", {
+      kind: "done",
+      text: "Spoken: The fence plan is ready.",
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await call.say("Ask the fence thread about paint colours too");
+    await vi.runAllTicks();
+    expect(call.sent.map((s) => s.threadId)).toEqual(["thread-1"]);
+  });
+
+  it("sends more words to a busy thread this call started when the user names it", async () => {
+    const listed = [{ threadId: "garden", title: "Garden plan" }];
+    const call = setup(
+      [
+        '{work new "fence plan"} On it.',
+        '{work in "Fence plan" "gate price"} Asked the fence plan.',
+      ],
+      [],
+      listed,
+    );
+    await call.say("Plan the new fence");
+    await vi.runAllTicks();
+    listed.push({ threadId: "thread-1", title: "Fence plan" });
+    await call.say("Tell the fence thread to also price the gate");
+    await vi.runAllTicks();
+    expect(call.started.map((s) => s.title)).toEqual(["Fence plan"]);
+    expect(call.sent.map((s) => s.threadId)).toEqual(["thread-1"]);
+  });
+
   it("tells a result once, in its own words, at a quiet moment", async () => {
     const call = setup([
       '{work new "tide table"} On it.',

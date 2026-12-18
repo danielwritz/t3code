@@ -111,6 +111,8 @@ interface Request extends BoardRequest {
   waiting: (() => void) | null;
   /** Words handed to the call's own thread as today: its reply answers the user, not the helper. */
   handed?: boolean;
+  /** This call started its thread, so the thread is for this request's job only. */
+  made?: boolean;
   /** Each send gets a number; only the newest one's result counts. */
   run: number;
 }
@@ -132,6 +134,11 @@ const STOP_ENDED = "That request already ended.";
 const STOP_QUEUED = "Dropped it before it started.";
 const STOP_FAILED = "I couldn't reach the thread to tell it to stop.";
 const LOST_LINE = "Sorry, I lost that. Could you say it again?";
+/** "I can't read your clipboard", "paste it into the message box": things a thread can do. */
+const REFUSES = new RegExp(
+  String.raw`\b(?:(?:i\s+(?:can[’']?t|cannot|can\s+not|am\s+(?:not\s+able|unable)\s+to)|i[’']?m\s+(?:not\s+able|unable)\s+to)\s+(?:see|read|open|access|reach|look|view|check|copy|grab|get|touch|use|do)|i\s+(?:have\s+no|don[’']?t\s+have)\s+(?:access|a\s+way))\b[^.!?]*\b(?:clipboard|screens?|screenshots?|files?|folders?|computer|desktop|browser|apps?|terminal|windows?|tabs?|from\s+(?:this|the|a)\s+call|from\s+here)\b|\b(?:paste|type|copy|drop|send)\b[^.!?]*\b(?:message|text|chat|input)\s+box\b`,
+  "i",
+);
 
 const wordsOf = (t: string) =>
   t
@@ -190,7 +197,11 @@ export function createCallHelper(deps: CallHelperDeps) {
   const known = (): BoardThread[] =>
     actions
       .threads()
-      .filter((t) => t.threadId !== callThread.threadId)
+      .filter(
+        (t) =>
+          t.threadId !== callThread.threadId &&
+          !requests.some((r) => r.made && r.threadId === t.threadId),
+      )
       .map((t) => ({ name: t.title, about: t.state ?? "" }));
   const openable = () => [
     ...new Set([
@@ -256,6 +267,7 @@ export function createCallHelper(deps: CallHelperDeps) {
   };
   const startThread = (r: Request) => {
     const run = ++r.run;
+    r.made = true;
     const text = briefText(board(), r);
     whenFree(r, () => {
       r.starting = actions.start({ title: r.thread, text });
@@ -411,11 +423,21 @@ export function createCallHelper(deps: CallHelperDeps) {
         tag.kind === "work-in" && !named && !main
           ? requests.find((q) => !q.main && q.thread.toLowerCase() === tag.thread.toLowerCase())
           : undefined;
-      const thread =
+      const found =
         named ??
         (startedHere?.threadId
           ? { threadId: startedHere.threadId, title: startedHere.thread }
           : null);
+      // A thread this call started is busy with its own job: other work gets its own thread,
+      // unless the user's words name that job.
+      const busy = requests.some(
+        (q) =>
+          q.made &&
+          q.threadId === found?.threadId &&
+          (q.state === "working" || q.state === "queued") &&
+          !names(words, q),
+      );
+      const thread = busy ? null : found;
       const r = newRequest({
         topic: tag.ref,
         words,
@@ -643,6 +665,8 @@ export function createCallHelper(deps: CallHelperDeps) {
       speech = "Starting that as a new task.";
     }
     speech = dropNotes(speech).speech;
+    // A refusal of something a thread could do: the call's own thread has the tools, so it does it.
+    if (!tags.some((t) => DOES.has(t.kind)) && REFUSES.test(speech)) return handOff(words);
     // A spoken promise of work with no work in the turn: ask once more, then say what is true.
     const promised = tags.some((t) => DOES.has(t.kind))
       ? []
