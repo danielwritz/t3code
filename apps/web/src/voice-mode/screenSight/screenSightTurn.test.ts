@@ -16,16 +16,25 @@ import {
   type ScreenSightPicture,
   type ScreenSightSnapshot,
   type ScreenSightStatus,
+  type ScreenSightV2CommitRefRequest,
+  type ScreenSightV2CommitRefResponse,
+  type ScreenSightV2PartialRequest,
 } from "./screenSightBridge";
 import {
+  SCREEN_SIGHT_NOT_ALLOWED_LINE,
   SCREEN_SIGHT_NOT_CLAUDE_LINE,
+  SCREEN_SIGHT_PARTIAL_DEBOUNCE_MS,
   asksToSeeScreen,
+  createScreenSightPartialTap,
   createScreenSightTurns,
+  isScreenSightDestinationAllowed,
+  sanitizeV2HelperLine,
   screenSightDestination,
   screenSightHelperLine,
   snapshotAttachment,
   type ScreenSightCaptureEvent,
   type ScreenSightTurn,
+  type ScreenSightV2LiveState,
 } from "./screenSightTurn";
 
 // Made-up windows only (garden, lamps, weather, library). No real screen, title or token.
@@ -79,7 +88,7 @@ function fakeBridge(options: {
     helperLine: null,
     snapshot: s ?? null,
   });
-  const bridge: ScreenSightBridge = {
+  const bridge: Pick<ScreenSightBridge, "status" | "pull" | "voiceSnap" | "reachable"> = {
     status: async () => {
       calls.push("status");
       return options.status === undefined
@@ -100,7 +109,10 @@ function fakeBridge(options: {
   return { bridge, calls };
 }
 
-function setup(bridge: ScreenSightBridge, enabled = true) {
+function setup(
+  bridge: Pick<ScreenSightBridge, "status" | "pull" | "voiceSnap" | "reachable">,
+  enabled = true,
+) {
   let nowMs = 2_000;
   const turns = createScreenSightTurns({
     enabled: () => enabled,
@@ -170,7 +182,7 @@ describe("Screen sight turns", () => {
     const original = turn(CLAUDE_THREAD, "Water the garden");
     await expect(setup(empty.bridge).turns.withPicture(original)).resolves.toBe(original);
 
-    const broken: ScreenSightBridge = {
+    const broken: Pick<ScreenSightBridge, "status" | "pull" | "voiceSnap" | "reachable"> = {
       ...empty.bridge,
       pull: () => Promise.reject(new Error("overlay gone")),
     };
@@ -227,7 +239,7 @@ describe("Screen sight turns", () => {
 
   it("never delays speech: an overlay that never answered is not waited on", async () => {
     let answer: (s: ScreenSightStatus | null) => void = () => {};
-    const slow: ScreenSightBridge = {
+    const slow: Pick<ScreenSightBridge, "status" | "pull" | "voiceSnap" | "reachable"> = {
       ...fakeBridge({}).bridge,
       status: () => new Promise((r) => (answer = r)),
       reachable: () => null,
@@ -239,7 +251,7 @@ describe("Screen sight turns", () => {
   it("never delays speech: caps helperLine at 100 ms when a reachable marker stalls", async () => {
     vi.useFakeTimers();
     try {
-      const slow: ScreenSightBridge = {
+      const slow: Pick<ScreenSightBridge, "status" | "pull" | "voiceSnap" | "reachable"> = {
         ...fakeBridge({ snap: snapshot({ snapshotId: "snap-after-slow" }) }).bridge,
         status: () => new Promise<ScreenSightStatus | null>(() => {}),
         reachable: () => true,
@@ -458,5 +470,334 @@ describe("snapshotAttachment size", () => {
   it("drops a picture over 7 MB", () => {
     const bytes = 7 * 1024 * 1024 + 3;
     expect(snapshotAttachment(snapshot({ imageBase64: ofBytes(bytes - (bytes % 3)) }))).toBeNull();
+  });
+});
+
+describe("Screen sight v2 destination guard", () => {
+  const claude = {
+    driverKind: "claudeAgent",
+    providerInstanceId: "claudeAgent",
+    modelId: "claude-opus-5-5",
+  };
+  const antigravity = {
+    driverKind: "antigravity",
+    providerInstanceId: "antigravity",
+    modelId: "gemini-4-neon",
+  };
+  const gemini = { driverKind: "gemini", providerInstanceId: "gemini", modelId: "gemini-3-pro" };
+  const codex = { driverKind: "codex", providerInstanceId: "codex", modelId: "gpt-5" };
+  const spoofedOpenAi = {
+    driverKind: "antigravity",
+    providerInstanceId: "openai",
+    modelId: "gemini-4-neon",
+  };
+  const spoofedClaude = {
+    driverKind: "claudeAgent",
+    providerInstanceId: "antigravity",
+    modelId: "claude-opus-5-5",
+  };
+  const unknown = { driverKind: "", providerInstanceId: "local-box", modelId: "local-model" };
+
+  it("allows local Claude always and gates local Gemini/Antigravity on allowLocalGemini", () => {
+    expect(isScreenSightDestinationAllowed(claude, { allowLocalGemini: true })).toBe(true);
+    expect(isScreenSightDestinationAllowed(claude, { allowLocalGemini: false })).toBe(true);
+    expect(isScreenSightDestinationAllowed(antigravity, { allowLocalGemini: true })).toBe(true);
+    expect(isScreenSightDestinationAllowed(gemini, { allowLocalGemini: true })).toBe(true);
+    expect(isScreenSightDestinationAllowed(antigravity, { allowLocalGemini: false })).toBe(false);
+    expect(isScreenSightDestinationAllowed(gemini, { allowLocalGemini: false })).toBe(false);
+  });
+
+  it("blocks Codex, external/spoofed, and unknown providers even when allowLocalGemini is true", () => {
+    expect(isScreenSightDestinationAllowed(codex, { allowLocalGemini: true })).toBe(false);
+    expect(isScreenSightDestinationAllowed(spoofedOpenAi, { allowLocalGemini: true })).toBe(false);
+    expect(isScreenSightDestinationAllowed(spoofedClaude, { allowLocalGemini: true })).toBe(false);
+    expect(isScreenSightDestinationAllowed(unknown, { allowLocalGemini: true })).toBe(false);
+    expect(isScreenSightDestinationAllowed(null, { allowLocalGemini: true })).toBe(false);
+  });
+});
+
+describe("createScreenSightPartialTap", () => {
+  it("debounces partials, enforces monotonic revision, and flushes cancel/mute immediately", async () => {
+    vi.useFakeTimers();
+    try {
+      const sent: ScreenSightV2PartialRequest[] = [];
+      const states: ScreenSightV2LiveState[] = [];
+      const tap = createScreenSightPartialTap({
+        enabled: () => true,
+        send: async (req) => {
+          sent.push(req);
+          return {
+            ok: true,
+            stale: false,
+            state: req.cancelled || req.muted ? "ambient" : "burst",
+            burstActive: !req.cancelled && !req.muted,
+            burstId: "b1",
+            triggerTier: "tier0_local",
+            triggerReason: "deictic",
+            jevQueued: false,
+          };
+        },
+        onState: (s) => states.push(s),
+      });
+
+      tap.push({
+        callId: "c1",
+        generation: 1,
+        revision: 1,
+        committed: "look",
+        tentative: "",
+        speechMs: 120,
+      });
+      tap.push({
+        callId: "c1",
+        generation: 1,
+        revision: 2,
+        committed: "look at",
+        tentative: "this",
+        speechMs: 240,
+      });
+      // Stale revision must be dropped.
+      tap.push({
+        callId: "c1",
+        generation: 1,
+        revision: 1,
+        committed: "old",
+        tentative: "",
+        speechMs: 100,
+      });
+      expect(sent).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(SCREEN_SIGHT_PARTIAL_DEBOUNCE_MS);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        generation: 1,
+        revision: 2,
+        tentative: "this",
+        cancelled: false,
+        muted: false,
+      });
+      expect(states.at(-1)?.state).toBe("burst");
+
+      // Queue another partial, then mute immediately: pending timer is dropped and muted: true fires now.
+      tap.push({
+        callId: "c1",
+        generation: 1,
+        revision: 3,
+        committed: "look at this button",
+        tentative: "",
+        speechMs: 400,
+      });
+      tap.cancel({ callId: "c1", generation: 1, revision: 3, muted: true });
+      await flush();
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toMatchObject({ generation: 1, revision: 4, muted: true, cancelled: false });
+      // Advancing timers must not fire the cancelled pending partial.
+      await vi.advanceTimersByTimeAsync(SCREEN_SIGHT_PARTIAL_DEBOUNCE_MS * 2);
+      expect(sent).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("Screen sight v2 reference hand-off", () => {
+  const GEMINI_THREAD = "thread-garden-neon";
+  const geminiTarget: ScreenSightDestination = {
+    driverKind: "antigravity",
+    providerInstanceId: "antigravity",
+    modelId: "gemini-4-neon",
+  };
+
+  function setupV2(options: {
+    readonly allowLocalGemini?: boolean;
+    readonly commitRef: (
+      req: ScreenSightV2CommitRefRequest,
+    ) => Promise<ScreenSightV2CommitRefResponse | null>;
+  }) {
+    let nowMs = 5_000;
+    const states: Array<ScreenSightV2LiveState | null> = [];
+    const turns = createScreenSightTurns({
+      enabled: () => true,
+      allowLocalGemini: () => options.allowLocalGemini ?? true,
+      bridge: {
+        ...fakeBridge({}).bridge,
+        isV2: () => true,
+        protocolVersion: () => 2,
+        commitRef: options.commitRef,
+      },
+      target: (t) => {
+        if (t.input.threadId === CODEX_THREAD) return { destination: codexTarget, claude: false };
+        if (t.input.threadId === GEMINI_THREAD) return { destination: geminiTarget, claude: false };
+        return { destination: claudeTarget, claude: true };
+      },
+      now: () => nowMs,
+      onV2State: (s) => states.push(s),
+    });
+    return { turns, states, advance: (ms: number) => (nowMs += ms) };
+  }
+
+  it("injects text-only helperLine in helper_preview and attaches ref + keyframes to local Gemini when allowed", async () => {
+    const requests: ScreenSightV2CommitRefRequest[] = [];
+    const { turns } = setupV2({
+      allowLocalGemini: true,
+      commitRef: async (req) => {
+        requests.push(req);
+        if (req.mode === "helper_preview") {
+          return {
+            ok: true,
+            allowed: true,
+            forbidden: false,
+            hasRef: true,
+            error: null,
+            blockedReason: null,
+            refId: "ss_20261218_163512_a3f1",
+            helperLine: '[Screen Sight ref ss_20261218_163512_a3f1 | "Garden Lamps" | 2.4s clip]',
+            threadNote: null,
+            windowTitle: "Garden Lamps",
+            monitorLabel: "Left screen",
+            marksCount: 0,
+            keyframesBase64: [],
+          };
+        }
+        return {
+          ok: true,
+          allowed: true,
+          forbidden: false,
+          hasRef: true,
+          error: null,
+          blockedReason: null,
+          refId: req.refId ?? "ss_20261218_163512_a3f1",
+          helperLine: null,
+          threadNote:
+            '[Screen Sight ref ss_20261218_163512_a3f1 | Window: "Garden Lamps" | Clip: 2.4s]',
+          windowTitle: "Garden Lamps",
+          monitorLabel: "Left screen",
+          marksCount: 1,
+          keyframesBase64: [
+            {
+              role: "peak",
+              filename: "kf_03_peak.jpg",
+              mediaType: "image/jpeg",
+              sizeBytes: 3,
+              imageBase64: "AAAA",
+            },
+          ],
+        };
+      },
+    });
+
+    turns.noteUtterance({ callId: "env-garden:call-1", generation: 4, revision: 9 });
+    const line = await turns.helperLine("look at this button", "env-garden:call-1");
+    expect(line).toContain("ss_20261218_163512_a3f1");
+    expect(sanitizeV2HelperLine("data:image/jpeg;base64,AAAA")).toBeNull();
+
+    const captured: ScreenSightCaptureEvent[] = [];
+    const out = await turns.withPicture(
+      turn(GEMINI_THREAD, "Clean up the save button"),
+      () => {},
+      (ev) => captured.push(ev),
+      { callId: "env-garden:call-1" },
+    );
+    expect(requests[0]).toMatchObject({
+      mode: "helper_preview",
+      generation: 4,
+      revision: 9,
+      includeKeyframesBase64: false,
+    });
+    expect(requests[1]).toMatchObject({
+      mode: "thread_attach",
+      refId: "ss_20261218_163512_a3f1",
+      destination: geminiTarget,
+    });
+    expect(out.input.message.attachments).toHaveLength(1);
+    expect(out.input.message.text).toContain("ss_20261218_163512_a3f1");
+    expect(captured).toEqual([{ snapshotId: "ss_20261218_163512_a3f1", markCount: 1 }]);
+  });
+
+  it("blocks Codex always, blocks local Gemini when flag is off, and handles 403 and paused_private cleanly", async () => {
+    const requests: ScreenSightV2CommitRefRequest[] = [];
+    const { turns: blockedFlagTurns } = setupV2({
+      allowLocalGemini: false,
+      commitRef: async (req) => {
+        requests.push(req);
+        return null;
+      },
+    });
+    const noticesOff: string[] = [];
+    await blockedFlagTurns.withPicture(turn(GEMINI_THREAD, "look at this"), (n) =>
+      noticesOff.push(n),
+    );
+    await blockedFlagTurns.withPicture(turn(CODEX_THREAD, "look at this"), (n) =>
+      noticesOff.push(n),
+    );
+    expect(requests).toEqual([]);
+    expect(noticesOff).toEqual([SCREEN_SIGHT_NOT_CLAUDE_LINE, SCREEN_SIGHT_NOT_CLAUDE_LINE]);
+
+    // When allowLocalGemini is true, Codex is still blocked client-side with zero bridge calls.
+    const noticesCodex: string[] = [];
+    const { turns: codexTurns } = setupV2({
+      allowLocalGemini: true,
+      commitRef: async (req) => {
+        requests.push(req);
+        return null;
+      },
+    });
+    await codexTurns.withPicture(turn(CODEX_THREAD, "look at this"), (n) => noticesCodex.push(n));
+    expect(requests).toEqual([]);
+    expect(noticesCodex).toEqual([SCREEN_SIGHT_NOT_ALLOWED_LINE]);
+
+    // Daemon 403 and paused_private never leak pixels and never throw.
+    const { turns: serverGuardTurns, states } = setupV2({
+      allowLocalGemini: true,
+      commitRef: async (req) => {
+        if (req.destination?.driverKind === "antigravity") {
+          return {
+            ok: false,
+            allowed: false,
+            forbidden: true,
+            hasRef: false,
+            error: "Daemon blocked Gemini",
+            blockedReason: null,
+            refId: null,
+            helperLine: null,
+            threadNote: null,
+            windowTitle: null,
+            monitorLabel: null,
+            marksCount: 0,
+            keyframesBase64: [],
+          };
+        }
+        return {
+          ok: true,
+          allowed: true,
+          forbidden: false,
+          hasRef: false,
+          error: null,
+          blockedReason: "Blocked: password field focused — 0 pixels captured.",
+          refId: null,
+          helperLine: null,
+          threadNote: null,
+          windowTitle: null,
+          monitorLabel: null,
+          marksCount: 0,
+          keyframesBase64: [],
+        };
+      },
+    });
+    const serverNotices: string[] = [];
+    const geminiOut = await serverGuardTurns.withPicture(turn(GEMINI_THREAD, "look at this"), (n) =>
+      serverNotices.push(n),
+    );
+    expect(geminiOut.input.message.attachments).toHaveLength(0);
+    const privateOut = await serverGuardTurns.withPicture(
+      turn(CLAUDE_THREAD, "look at this"),
+      (n) => serverNotices.push(n),
+    );
+    expect(privateOut.input.message.attachments).toHaveLength(0);
+    expect(serverNotices).toEqual([
+      "Daemon blocked Gemini",
+      "Blocked: password field focused — 0 pixels captured.",
+    ]);
+    expect(states.at(-1)?.state).toBe("paused_private");
   });
 });
