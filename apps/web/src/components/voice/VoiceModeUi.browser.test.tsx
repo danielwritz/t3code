@@ -1145,4 +1145,58 @@ describe("Voice turns in the timeline", () => {
     await page.getByRole("switch", { name: /Spoken acknowledgments/ }).click();
     expect(useVoiceModeStore.getState().settings.spokenAcknowledgments).toBe(false);
   });
+
+  it("shows a Screen captured status pill near the voice orb for 0, 1, and 2 marks and clears cleanly", async () => {
+    using _voiceStore = useCleanVoiceStore();
+    await act(async () => {
+      useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Garden Lamps" });
+    });
+    await using _screen = await render(<GlobalVoiceDock />);
+
+    // Idle: no Screen captured pill shown.
+    expect(document.querySelector("[data-screen-sight-captured]")).toBeNull();
+
+    // 0 marks: plain "Screen captured".
+    await act(async () => {
+      useVoiceModeStore.getState().recordScreenSightCapture({ snapshotId: "snap-0", markCount: 0 });
+    });
+    const pill0 = page.getByRole("status");
+    await expect.element(pill0).toBeVisible();
+    await expect.element(pill0).toHaveTextContent("Screen captured");
+    expect(
+      document
+        .querySelector("[data-screen-sight-captured]")
+        ?.getAttribute("data-screen-sight-captured"),
+    ).toBe("0");
+
+    // 1 mark: singular.
+    await act(async () => {
+      useVoiceModeStore.getState().recordScreenSightCapture({ snapshotId: "snap-1", markCount: 1 });
+    });
+    await expect.element(page.getByRole("status")).toHaveTextContent("Screen captured · 1 mark");
+
+    // 2 marks: plural, readable in dark mode too.
+    document.documentElement.classList.add("dark");
+    try {
+      await act(async () => {
+        useVoiceModeStore
+          .getState()
+          .recordScreenSightCapture({ snapshotId: "snap-2", markCount: 2 });
+      });
+      const pill2 = page.getByRole("status");
+      await expect.element(pill2).toBeVisible();
+      await expect.element(pill2).toHaveTextContent("Screen captured · 2 marks");
+      const box = document.querySelector("[data-screen-sight-captured]")!.getBoundingClientRect();
+      expect(box.width).toBeGreaterThan(40);
+      expect(box.height).toBeGreaterThan(16);
+    } finally {
+      document.documentElement.classList.remove("dark");
+    }
+
+    // Clearing hides the pill immediately.
+    await act(async () => {
+      useVoiceModeStore.getState().clearScreenSightCapture();
+    });
+    expect(document.querySelector("[data-screen-sight-captured]")).toBeNull();
+  });
 });

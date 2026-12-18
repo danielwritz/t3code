@@ -4,12 +4,13 @@
 
 export const SCREEN_SIGHT_BASE_URL = "http://127.0.0.1:5792";
 
-const HANDSHAKE_TIMEOUT_MS = 150;
-const STATUS_TIMEOUT_MS = 150;
-/** A pull carries a base64 picture. */
-const PULL_TIMEOUT_MS = 1_500;
-/** A voice snap captures the window first. */
-const SNAP_TIMEOUT_MS = 2_500;
+const HANDSHAKE_TIMEOUT_MS = 100;
+/** Shared total cap for status / fast-helper checks (handshake + status + 401 retry). */
+export const SCREEN_SIGHT_STATUS_TIMEOUT_MS = 100;
+/** Shared total cap to pull an already-captured picture over loopback. */
+export const SCREEN_SIGHT_PULL_TIMEOUT_MS = 500;
+/** Shared total cap for a voice snap (UI-thread marshal + password guard + PrintWindow + PNG). */
+export const SCREEN_SIGHT_SNAP_TIMEOUT_MS = 1_200;
 /** Pictures older than this are stale: the user has moved on. */
 export const SCREEN_SIGHT_MAX_AGE_MS = 15_000;
 /** The overlay keeps its pictures under 7 MB; anything larger is dropped here too. */
@@ -127,6 +128,24 @@ function readPicture(body: unknown): ScreenSightPicture | null {
   };
 }
 
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | null> {
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise<T | null>((resolve) => {
+    const onAbort = () => resolve(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+    void promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(null);
+      },
+    );
+  });
+}
+
 export function createScreenSightBridge(options?: {
   readonly baseUrl?: string;
   readonly fetch?: typeof globalThis.fetch;
@@ -136,17 +155,21 @@ export function createScreenSightBridge(options?: {
   let handshaking: Promise<string | null> | null = null;
   let reachable: boolean | null = null;
 
-  /** One request; null on any network failure or timeout. */
+  /** One request bounded by `signal`; null on any network failure or timeout. */
   const request = async (
     path: string,
     init: { method: "GET" | "POST"; headers: Record<string, string>; body?: string },
-    timeoutMs: number,
+    signal: AbortSignal,
   ): Promise<Response | null> => {
+    if (signal.aborted) {
+      reachable = false;
+      return null;
+    }
     const doFetch = options?.fetch ?? globalThis.fetch;
     try {
       const response = await doFetch(`${baseUrl}${path}`, {
         ...init,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
         cache: "no-store",
         credentials: "omit",
         referrerPolicy: "no-referrer",
@@ -159,64 +182,82 @@ export function createScreenSightBridge(options?: {
     }
   };
 
-  const readJson = async (response: Response): Promise<unknown> => {
-    try {
-      return await response.json();
-    } catch {
-      return null;
-    }
-  };
-
   const handshake = (): Promise<string | null> => {
     handshaking ??= (async () => {
-      const response = await request(
-        "/api/screen-mark/handshake",
-        { method: "POST", headers: { "X-T3-Screen-Sight": "1" } },
-        HANDSHAKE_TIMEOUT_MS,
-      );
-      if (!response?.ok) return null;
-      const body = (await readJson(response)) as { ok?: unknown; token?: unknown } | null;
-      const next = body?.ok === true && typeof body.token === "string" ? body.token : null;
-      token = next && next.length >= 16 && next.length <= 512 ? next : null;
-      return token;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), HANDSHAKE_TIMEOUT_MS);
+      try {
+        const response = await request(
+          "/api/screen-mark/handshake",
+          { method: "POST", headers: { "X-T3-Screen-Sight": "1" } },
+          controller.signal,
+        );
+        if (!response?.ok) return null;
+        const body = (await raceAbort(response.json(), controller.signal)) as {
+          ok?: unknown;
+          token?: unknown;
+        } | null;
+        const next = body?.ok === true && typeof body.token === "string" ? body.token : null;
+        token = next && next.length >= 16 && next.length <= 512 ? next : null;
+        return token;
+      } finally {
+        clearTimeout(timer);
+      }
     })().finally(() => {
       handshaking = null;
     });
     return handshaking;
   };
 
-  /** A call with the token: a 401 earns one fresh handshake, then it gives up. */
+  /** A call with the token: one shared deadline covers handshake, 401 retry and JSON read. */
   const authorized = async (
     path: string,
     method: "GET" | "POST",
     body: unknown,
     timeoutMs: number,
   ): Promise<unknown> => {
-    const send = (bearer: string) =>
-      request(
-        path,
-        {
-          method,
-          headers: {
-            Authorization: `Bearer ${bearer}`,
-            ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const send = (bearer: string) =>
+        request(
+          path,
+          {
+            method,
+            headers: {
+              Authorization: `Bearer ${bearer}`,
+              ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+            },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        },
-        timeoutMs,
-      );
-    const first = token ?? (await handshake());
-    if (!first) return null;
-    let response = await send(first);
-    if (response?.status === 401) {
-      token = null;
-      const again = await handshake();
-      if (!again) return null;
-      response = await send(again);
-      if (response?.status === 401) token = null;
+          controller.signal,
+        );
+      const first = token ?? (await raceAbort(handshake(), controller.signal));
+      if (!first || controller.signal.aborted) {
+        if (controller.signal.aborted) reachable = false;
+        return null;
+      }
+      let response = await send(first);
+      if (response?.status === 401 && !controller.signal.aborted) {
+        token = null;
+        const again = await raceAbort(handshake(), controller.signal);
+        if (!again || controller.signal.aborted) {
+          if (controller.signal.aborted) reachable = false;
+          return null;
+        }
+        response = await send(again);
+        if (response?.status === 401) token = null;
+      }
+      if (!response?.ok || controller.signal.aborted) {
+        if (controller.signal.aborted) reachable = false;
+        return null;
+      }
+      const data = await raceAbort(response.json(), controller.signal);
+      if (controller.signal.aborted) reachable = false;
+      return data;
+    } finally {
+      clearTimeout(timer);
     }
-    if (!response?.ok) return null;
-    return readJson(response);
   };
 
   const destinationBody = (destination: ScreenSightDestination) => ({
@@ -232,7 +273,7 @@ export function createScreenSightBridge(options?: {
         "/api/screen-mark/status",
         "GET",
         undefined,
-        STATUS_TIMEOUT_MS,
+        SCREEN_SIGHT_STATUS_TIMEOUT_MS,
       )) as Record<string, unknown> | null;
       if (!body || body.ok !== true) return null;
       return {
@@ -247,7 +288,7 @@ export function createScreenSightBridge(options?: {
           "/api/screen-mark/pull",
           "POST",
           destinationBody(destination),
-          PULL_TIMEOUT_MS,
+          SCREEN_SIGHT_PULL_TIMEOUT_MS,
         ),
       );
     },
@@ -257,7 +298,7 @@ export function createScreenSightBridge(options?: {
           "/api/screen-mark/voice-snap",
           "POST",
           destinationBody(destination),
-          SNAP_TIMEOUT_MS,
+          SCREEN_SIGHT_SNAP_TIMEOUT_MS,
         ),
       );
     },

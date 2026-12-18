@@ -55,7 +55,11 @@ export function withScreenSight<T extends ScreenSightTurn>(
   skip = false,
 ): Promise<T> {
   if (skip) return Promise.resolve(turn);
-  return turns.withPicture(turn, (text) => speakOnCall(callId, turn, text));
+  return turns.withPicture(
+    turn,
+    (text) => speakOnCall(callId, turn, text),
+    (captured) => useVoiceModeStore.getState().recordScreenSightCapture(captured),
+  );
 }
 
 /** Voice dispatch's `startTurn`, with Screen sight in front of it. */

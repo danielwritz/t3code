@@ -117,6 +117,26 @@ export interface VoiceCallLook {
 // A random start, so the first call of the day is not always the same look.
 let nextCallSeq = Math.floor(Math.random() * 720);
 
+/** How long the "Screen captured" pill stays visible near the voice orbs. */
+export const SCREEN_SIGHT_CAPTURE_PILL_MS = 5_000;
+
+export interface VoiceScreenSightCapture {
+  readonly id: number;
+  readonly snapshotId: string;
+  readonly markCount: number;
+  readonly capturedAtMs: number;
+}
+
+let nextScreenSightCaptureId = 0;
+let screenSightCaptureTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearScreenSightCaptureTimer() {
+  if (screenSightCaptureTimer !== undefined) {
+    clearTimeout(screenSightCaptureTimer);
+    screenSightCaptureTimer = undefined;
+  }
+}
+
 /** The fast helper is deciding, the words stayed in the call, or they went on to the thread. */
 export type VoiceWordsHandled =
   | { readonly to: "helper" }
@@ -182,6 +202,8 @@ export interface VoiceModeState {
   readonly stitchPending: boolean;
   /** Bumped to ask the runtime to send a held clip now. */
   readonly stitchFlushRequest: number;
+  /** Short-lived confirmation shown near the voice orbs after Screen Sight attaches a picture. */
+  readonly screenSightCapture: VoiceScreenSightCapture | null;
 
   joinThread: (input: {
     readonly threadRef: ScopedThreadRef;
@@ -268,6 +290,12 @@ export interface VoiceModeState {
   setStitchPending: (pending: boolean) => void;
   /** Sends a clip held for stitching right away instead of waiting out the pause. */
   flushPendingStitch: () => void;
+  /** Shows the short-lived "Screen captured" pill near the voice orbs; clears after 5 s. */
+  recordScreenSightCapture: (input: {
+    readonly snapshotId?: string;
+    readonly markCount: number;
+  }) => void;
+  clearScreenSightCapture: (id?: number) => void;
   resetAllForTests: () => void;
 }
 
@@ -491,6 +519,7 @@ function createInitialRuntimeState() {
     dockCollapsed: false,
     stitchPending: false,
     stitchFlushRequest: 0,
+    screenSightCapture: null as VoiceScreenSightCapture | null,
   };
 }
 
@@ -588,6 +617,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
         };
       }
 
+      if (nextOrder.length === 0) clearScreenSightCaptureTimer();
       return {
         sessions: nextSessions,
         sessionOrder: nextOrder,
@@ -610,6 +640,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
               speakingCaption: null,
               speakingLevel: 0,
               queuedSpeechCount: 0,
+              screenSightCapture: null,
             }
           : {}),
       };
@@ -667,6 +698,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
   },
 
   leaveAll: () => {
+    clearScreenSightCaptureTimer();
     set(() => createInitialRuntimeState());
   },
 
@@ -855,8 +887,46 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
     );
   },
 
+  recordScreenSightCapture: ({ snapshotId = "", markCount }) => {
+    const cleanSnapshotId = snapshotId.trim();
+    const current = get().screenSightCapture;
+    if (
+      cleanSnapshotId &&
+      cleanSnapshotId !== "snapshot" &&
+      current?.snapshotId === cleanSnapshotId
+    ) {
+      return;
+    }
+    const id = ++nextScreenSightCaptureId;
+    const safeMarks = Number.isFinite(markCount) ? Math.max(0, Math.floor(markCount)) : 0;
+    clearScreenSightCaptureTimer();
+    set({
+      screenSightCapture: {
+        id,
+        snapshotId: cleanSnapshotId,
+        markCount: safeMarks,
+        capturedAtMs: Date.now(),
+      },
+    });
+    screenSightCaptureTimer = setTimeout(() => {
+      screenSightCaptureTimer = undefined;
+      get().clearScreenSightCapture(id);
+    }, SCREEN_SIGHT_CAPTURE_PILL_MS);
+  },
+
+  clearScreenSightCapture: (id) => {
+    set((state) => {
+      if (!state.screenSightCapture) return state;
+      if (id !== undefined && state.screenSightCapture.id !== id) return state;
+      clearScreenSightCaptureTimer();
+      return { screenSightCapture: null };
+    });
+  },
+
   resetAllForTests: () => {
     nextCallSeq = 0;
+    nextScreenSightCaptureId = 0;
+    clearScreenSightCaptureTimer();
     set(() => ({
       settings: DEFAULT_VOICE_MODE_SETTINGS,
       ...createInitialRuntimeState(),
