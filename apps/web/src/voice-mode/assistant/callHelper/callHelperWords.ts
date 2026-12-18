@@ -142,7 +142,7 @@ export const names = (text: string, job: JobWords) =>
   nameWords(job).some((w) => spaced(text).includes(` ${w}`));
 
 const LEAD_IN = /^\s*((and|so|but|ok|okay|oh|um|uh|well|then|also|right|hey|now)\b[\s,]*)*/i;
-const isQuestion = (words: string) =>
+export const isQuestion = (words: string) =>
   /\?\s*$/.test(words.trim()) ||
   /^(what|which|how|where|when|who|why|did|does|do|is|are|was|were|can|could|has|have)\b/i.test(
     words.replace(LEAD_IN, ""),
@@ -229,13 +229,40 @@ const COUNT: Readonly<Record<string, number>> = {
 };
 const RECENT_MS = 5 * 60_000;
 const ENDED = new Set(["done", "failed", "cancelled"]);
+/** Words that make a past-tense line about an ended job a new action: "sent it again". */
+const FRESH =
+  /\b(again|just|another|second|third|next|new|more|other|re-?(sent|started|ran|done))\b/;
+const SAYS_END: Readonly<Record<string, RegExp>> = {
+  failed: /\b(fail\w*|did ?n[o']?t (work|go)|could ?n[o']?t|went wrong|error)\b/,
+  cancelled: /\b(cancel\w*|stopp\w*|dropp\w*|called off)\b/,
+};
+/** The line names the job by its short name or thread, as whole words, not by topic words. */
+const namedWhole = (s: string, job: JobWords) =>
+  `${job.short} ${job.main ? "" : job.thread}`
+    .toLowerCase()
+    .split(/\W+/)
+    .some((w) => w.length > 3 && !(w in COUNT) && spaced(s).includes(` ${w} `));
+/**
+ * A past-tense line about a job that started earlier is true. An ended job makes it true only
+ * when the user asked about work (not for new work), the line names that job, claims no new
+ * action, and, for a failed or cancelled job, says so.
+ */
+const reportsTruly = (s: string, job: JobWords, asksAbout: boolean) =>
+  !ENDED.has(job.state) ||
+  (asksAbout && namedWhole(s, job) && !FRESH.test(s) && (SAYS_END[job.state]?.test(s) ?? true));
 
 /** The sentences of `speech` that claim work, minus those the board already makes true. */
 export function workClaims(
   speech: string,
-  input: { readonly jobs: ReadonlyArray<JobWords>; readonly atMs: number },
+  input: {
+    readonly jobs: ReadonlyArray<JobWords>;
+    readonly atMs: number;
+    /** The user's words this turn, when known: an ended job excuses a line only for a question. */
+    readonly words?: string;
+  },
 ): string[] {
-  const { jobs, atMs } = input;
+  const { jobs, atMs, words } = input;
+  const asksAbout = words === undefined || isQuestion(words) || isSummaryAsk(words);
   const out: string[] = [];
   const running = jobs.filter(
     (job) => job.state === "working" && !job.kid && job.startedAtMs < atMs,
@@ -271,7 +298,8 @@ export function workClaims(
       running.filter((job) => atMs - job.startedAtMs < RECENT_MS).length >= n
     )
       continue;
-    if (!promise && named.some((job) => job.startedAtMs < atMs && !ENDED.has(job.state))) continue;
+    if (!promise && named.some((job) => job.startedAtMs < atMs && reportsTruly(s, job, asksAbout)))
+      continue;
     out.push(sentence.trim());
   }
   return out;
