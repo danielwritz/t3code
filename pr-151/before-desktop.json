@@ -1,0 +1,28 @@
+{
+  "image": "desktop.png",
+  "side": "before",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "browserButton": {
+      "x": 969.78,
+      "y": 8,
+      "w": 96.81,
+      "h": 28
+    }
+  },
+  "visibleText": "Open task\nTasks\nSide by side\nOne big\nBoard\nOpen page\nOpen thread\nQuestion\nGarden shop\n·\nGarden shop\nFinish signing in to the garden shop?\nDone\nSigned in on the open tab.\nChoose\n1\nCancel\nStop and try another shop.\nChoose\n2\nChange something\nSend"
+}

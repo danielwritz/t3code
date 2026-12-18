@@ -1,0 +1,34 @@
+{
+  "image": "mockup-desktop.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "browserButton": {
+      "x": 910.78,
+      "y": 8,
+      "w": 145.67,
+      "h": 28
+    },
+    "hero": {
+      "x": 16,
+      "y": 136,
+      "w": 1248,
+      "h": 464
+    }
+  },
+  "visibleText": "Open task\nTasks\nSide by side\nOne big\nBoard\nShow the browser\nOpen thread\nPick a look\nGarden shop\n·\nPorch lamp\nHow does this brass porch lamp mockup look?\nSee the whole message\nBrass porch lamp\nUse this look\nKeep the brass porch lamp.\nChoose\n1\nTry another\nMake a fresh mockup.\nChoose\n2\nChange something\nSend"
+}
