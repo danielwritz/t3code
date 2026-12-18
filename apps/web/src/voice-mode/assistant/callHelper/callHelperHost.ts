@@ -32,7 +32,8 @@ import {
 } from "../../../state/threads";
 import { DEFAULT_INTERACTION_MODE } from "../../../types";
 import type { CallHelperHost } from "../voiceFastConversation";
-import type { LookSettled, ThreadSettled } from "./callHelper";
+import { matchThreadName, readVoiceEverythingRef } from "../../voiceCallIntents";
+import type { CallHelperThread, LookSettled, ThreadSettled } from "./callHelper";
 import {
   changesWork,
   forgetSecondLookRun,
@@ -53,7 +54,7 @@ const stateOf = (
     : (shell.runtime?.status ?? "idle");
 /** Thread text reaches the helper without braces, so it can never read as one of its tags. */
 const plain = (text: string) => text.replace(/[{}]/g, "");
-/** The board names this many of the project's threads, the working ones first. */
+/** The board names this many of the call project's threads. */
 const BOARD_THREADS = 15;
 const STATE_WORDS: Readonly<Record<string, string>> = {
   idle: "idle",
@@ -108,31 +109,94 @@ function newThreadDefaults(
   return { modelSelection, runtimeMode: resolved.defaultRuntimeMode };
 }
 
-/** The project's threads for the board: working ones first, then the newest, with real states. */
-export function boardThreads(
-  shells: ReadonlyArray<EnvironmentThreadShell>,
-  environmentId: EnvironmentId,
-  projectId: EnvironmentThreadShell["projectId"],
-) {
-  const listed = shells
+/** The board names this many busy threads from the environment's other projects. */
+const OTHER_PROJECT_THREADS = 8;
+/** Waiting for the user first, then working now, then the rest. */
+const rank = (shell: EnvironmentThreadShell) => {
+  const state = stateOf(shell);
+  return state === "waiting" ? 0 : BUSY.has(state) ? 1 : 2;
+};
+
+const isSettled = (shell: EnvironmentThreadShell) =>
+  shell.settledAt !== null || shell.settledOverride === "settled";
+const listedIn = (shells: ReadonlyArray<EnvironmentThreadShell>, environmentId: EnvironmentId) =>
+  shells
     .filter(
       (shell) =>
         shell.environmentId === environmentId &&
-        shell.projectId === projectId &&
         shell.archivedAt === null &&
         isListedThreadLineage(shell.lineage),
     )
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  return [
-    ...listed.filter((shell) => BUSY.has(stateOf(shell))),
-    ...listed.filter((shell) => !BUSY.has(stateOf(shell))),
-  ]
+
+/** The Everything call is the hub: it sees and names threads of every project. */
+export const isHubCall = (call: ScopedThreadRef, everything: ScopedThreadRef | null) =>
+  everything !== null &&
+  everything.environmentId === call.environmentId &&
+  everything.threadId === call.threadId;
+
+/**
+ * The board's threads: the call project's, waiting and working ones first, then the newest. A hub
+ * call adds the busy ones from the environment's other projects, each with its project's name.
+ */
+export function boardThreads(
+  shells: ReadonlyArray<EnvironmentThreadShell>,
+  environmentId: EnvironmentId,
+  projectId: EnvironmentThreadShell["projectId"],
+  options: {
+    readonly crossProject?: boolean;
+    readonly projectTitle?: (projectId: EnvironmentThreadShell["projectId"]) => string | null;
+  } = {},
+): CallHelperThread[] {
+  const listed = listedIn(shells, environmentId);
+  const here = listed
+    .filter((shell) => shell.projectId === projectId)
+    .toSorted((a, b) => rank(a) - rank(b))
     .slice(0, BOARD_THREADS)
     .map((shell) => ({
       threadId: shell.id,
       title: plain(shell.title),
       state: STATE_WORDS[stateOf(shell)] ?? stateOf(shell),
     }));
+  if (!options.crossProject) return here;
+  const elsewhere = listed
+    .filter((shell) => shell.projectId !== projectId && !isSettled(shell) && rank(shell) < 2)
+    .slice(0, OTHER_PROJECT_THREADS)
+    .map((shell) => {
+      const project = plain(options.projectTitle?.(shell.projectId)?.trim() ?? "");
+      const where = project ? `in project "${project}"` : "in another project";
+      return {
+        threadId: shell.id,
+        title: plain(shell.title),
+        state: `${STATE_WORDS[stateOf(shell)] ?? stateOf(shell)} · ${where}`,
+        project,
+      };
+    });
+  return [...here, ...elsewhere];
+}
+
+/**
+ * A hub call's thread for a name the user said, in any project of the environment: whole title
+ * first, then title words. Two that fit are "unclear"; settled threads are never found.
+ */
+export function hubThreadNamed(
+  shells: ReadonlyArray<EnvironmentThreadShell>,
+  environmentId: EnvironmentId,
+  name: string,
+): CallHelperThread | "unclear" | undefined {
+  const open = listedIn(shells, environmentId).filter((shell) => !isSettled(shell));
+  const match = matchThreadName(
+    name,
+    open.map((shell) => ({
+      threadRef: scopeThreadRef(environmentId, shell.id),
+      title: shell.title,
+    })),
+    true,
+  );
+  if (match.kind === "two") return "unclear";
+  if (match.kind === "none") return undefined;
+  const found = match.thread;
+  return { threadId: found.threadRef.threadId, title: plain(found.title) };
 }
 
 /** A stop note goes straight to the turn, even when it is waiting for the user. */
@@ -341,6 +405,7 @@ export const appCallHelperHost =
   (call, settled) => {
     const environmentId = call.environmentId as EnvironmentId;
     const callRef = scopeThreadRef(environmentId, ThreadId.make(call.threadId));
+    const hub = isHubCall(callRef, readVoiceEverythingRef());
     const watches = new Set<() => void>();
     const watch = (ref: ScopedThreadRef, baseline: string | null) => {
       const stop = watchTurn(ref, baseline, (outcome) => {
@@ -434,8 +499,18 @@ export const appCallHelperHost =
       },
       threads() {
         const projectId = readThreadShell(callRef)?.projectId;
-        return projectId ? boardThreads(readThreadShells(), environmentId, projectId) : [];
+        return projectId
+          ? boardThreads(readThreadShells(), environmentId, projectId, {
+              crossProject: hub,
+              projectTitle: (id) => readProject({ environmentId, projectId: id })?.title ?? null,
+            })
+          : [];
       },
+      ...(hub
+        ? {
+            findThread: (name: string) => hubThreadNamed(readThreadShells(), environmentId, name),
+          }
+        : {}),
       latestReply() {
         const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(callRef));
         // A second look's reply is not news of the thread's own work.

@@ -1,5 +1,5 @@
 // Fork-only: the call helper's instructions, ported from the approved Call Lab rules, plus lines that keep the job text out of the speech and send local actions to threads.
-export const CALL_HELPER_VERSION = "voice-instructions@3.0.7";
+export const CALL_HELPER_VERSION = "voice-instructions@3.0.8";
 
 /** The call helper's system text for a call on the thread `title`. */
 export function callHelperInstructions(title: string): string {
@@ -22,6 +22,7 @@ The board
 Reply format
 Start with tags in curly braces, then the words to say. Tags are never spoken. Everything outside the braces is read aloud to the user. The app gives each thread the user's own words by itself, so never write the job, a brief or the user's words again after a tag. One sentence may need several tags: write every one it needs.
 - {work in "Thread name" "topic"} a job for a thread on the board whose purpose fits it, even new work there. Use the thread's exact board name. Topic: 2 to 6 plain words.
+- When the board says "Hub call" and the user names a thread that is not on the board, still use {work in "<the name the user said>" "topic"}. The app finds it.
 - {work new "topic"} a job that no thread on the board is for. The app starts a new thread.
 - {work new "topic" under R2} a new thread for one part of request R2, for example when the user splits a job between helpers.
 - {work same R2} words for request R2: a change, a correction, more detail, a retry after it failed, or anything that needs its result.

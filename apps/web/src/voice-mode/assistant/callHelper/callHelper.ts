@@ -46,6 +46,42 @@ export interface CallHelperThread {
   readonly title: string;
   /** Its state in plain words, like "working now" or "finished its last work". */
   readonly state?: string;
+  /** Set only for a thread in another project: that project's name, or "" when unknown. */
+  readonly project?: string;
+}
+
+/**
+ * The threads as the helper names them. An other-project thread whose title another listed thread
+ * shares is named "Title (Project)", so the call project's thread keeps the bare title.
+ */
+function namedThreads(threads: ReadonlyArray<CallHelperThread>): CallHelperThread[] {
+  const count = new Map<string, number>();
+  for (const t of threads)
+    count.set(t.title.toLowerCase(), (count.get(t.title.toLowerCase()) ?? 0) + 1);
+  return threads.map((t) =>
+    t.project !== undefined && (count.get(t.title.toLowerCase()) ?? 0) > 1
+      ? { ...t, title: `${t.title} (${t.project || "another project"})` }
+      : t,
+  );
+}
+
+/**
+ * The listed thread a name means. The call project's thread wins a shared title; a name that
+ * fits two or more threads of other projects is "unclear" and is asked about, never guessed.
+ */
+export function threadNamed(
+  threads: ReadonlyArray<CallHelperThread>,
+  name: string,
+): CallHelperThread | "unclear" | undefined {
+  const key = name.toLowerCase();
+  const named = namedThreads(threads);
+  const exact = named.filter((t) => t.title.toLowerCase() === key);
+  const here = exact.find((t) => t.project === undefined);
+  if (here || exact.length === 1) return here ?? exact[0];
+  if (exact.length > 1) return "unclear";
+  return threads.some((t) => t.project !== undefined && t.title.toLowerCase() === key)
+    ? "unclear"
+    : undefined;
 }
 
 /** What the host does for the helper. Nothing here deletes, archives, approves or pays. */
@@ -60,6 +96,8 @@ export interface CallHelperActions {
   readonly open: (threadId: string) => void;
   /** The threads the user can name in this project, the call's own included. */
   readonly threads: () => ReadonlyArray<CallHelperThread>;
+  /** Hub calls only: any open thread of the environment, by a name the user said. */
+  readonly findThread?: (name: string) => CallHelperThread | "unclear" | undefined;
   /** The call thread's own latest reply, or null. */
   readonly latestReply: () => string | null;
   /** Watches the thread's next turn to its end; it settles like a thread the helper sent to. */
@@ -223,9 +261,14 @@ export function createCallHelper(deps: CallHelperDeps) {
   const lineJobs = new Map<string, string[]>();
 
   const find = (id: string | undefined) => requests.find((r) => r.id === id);
+  const listed = () => namedThreads(actions.threads());
+  /** The board's thread first; on a hub call, then any open thread that fits the name. */
+  const resolve = (name: string) =>
+    threadNamed(actions.threads(), name) ?? actions.findThread?.(name);
+  /** Names the helper used this turn that fit more than one thread. */
+  let unclear: string[] = [];
   const known = (): BoardThread[] =>
-    actions
-      .threads()
+    listed()
       .filter(
         (t) =>
           t.threadId !== callThread.threadId &&
@@ -235,7 +278,7 @@ export function createCallHelper(deps: CallHelperDeps) {
   const openable = () => [
     ...new Set([
       callThread.title,
-      ...actions.threads().map((t) => t.title),
+      ...listed().map((t) => t.title),
       ...requests.filter((r) => !r.main).map((r) => r.thread),
     ]),
   ];
@@ -244,6 +287,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     screen,
     focus,
     known: known(),
+    hub: actions.findThread !== undefined,
     callLatest: actions.latestReply(),
     requests,
     talk: deps.talk(),
@@ -448,10 +492,12 @@ export function createCallHelper(deps: CallHelperDeps) {
   ): void => {
     if (tag.kind === "work-new" || tag.kind === "work-in") {
       const under = tag.kind === "work-new" && tag.under ? find(tag.under) : undefined;
-      const named =
-        tag.kind === "work-in"
-          ? actions.threads().find((t) => t.title.toLowerCase() === tag.thread.toLowerCase())
-          : undefined;
+      const pick = tag.kind === "work-in" ? resolve(tag.thread) : undefined;
+      if (pick === "unclear" && tag.kind === "work-in") {
+        unclear.push(tag.thread);
+        return;
+      }
+      const named = pick === "unclear" ? undefined : pick;
       const main =
         tag.kind === "work-in" &&
         (tag.thread.toLowerCase() === callThread.title.toLowerCase() ||
@@ -493,8 +539,13 @@ export function createCallHelper(deps: CallHelperDeps) {
     }
     if (tag.kind === "open") {
       const name = openable().find((t) => t.toLowerCase() === tag.ref.toLowerCase()) ?? tag.ref;
+      const pick = resolve(name);
+      if (pick === "unclear") {
+        unclear.push(name);
+        return;
+      }
       const thread =
-        actions.threads().find((t) => t.title.toLowerCase() === name.toLowerCase()) ??
+        pick ??
         requests
           .filter((q) => q.threadId && q.thread.toLowerCase() === name.toLowerCase())
           .map((q) => ({ threadId: q.threadId ?? "", title: q.thread }))[0];
@@ -821,11 +872,26 @@ export function createCallHelper(deps: CallHelperDeps) {
     const did: Did[] = [];
     const stops: Promise<string>[] = [];
     const stopped: Array<Request | undefined> = [];
+    unclear = [];
     for (const tag of tags) {
       if (tag.kind === "stop") {
         stopped.push(find(tag.ref));
         stops.push(stopRequest(tag.ref));
       } else doWork(tag, words, split, started, did);
+    }
+    const unclearName = unclear[0];
+    if (unclearName !== undefined) {
+      const choices = listed()
+        .filter(
+          (t) =>
+            t.project !== undefined &&
+            t.title.toLowerCase().startsWith(`${unclearName.toLowerCase()} (`),
+        )
+        .map((t) => `"${t.title}"`);
+      speech = choices.length
+        ? `Which "${unclearName}" do you mean: ${choices.join(" or ")}?`
+        : `More than one thread fits "${unclearName}". Which one do you mean?`;
+      ownAsk = { text: speech };
     }
     if (stops.length) {
       pump();

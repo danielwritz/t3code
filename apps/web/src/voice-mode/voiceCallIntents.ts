@@ -8,6 +8,7 @@ import {
   everythingDraftTarget,
   everythingKey,
   everythingSchema,
+  type EverythingPointer,
 } from "~/components/chat/duetEverything";
 import { getLocalStorageItem } from "~/hooks/useLocalStorage";
 import { useScreenThreadStore } from "~/screenThread/screenThreadState";
@@ -59,12 +60,16 @@ export function moveVoiceCall(
   return toKey;
 }
 
-/** The saved Everything thread, unless it is still an unsent draft. */
-function readVoiceEverythingRef(): ScopedThreadRef | null {
-  const saved = getLocalStorageItem(everythingKey, everythingSchema);
+/** The Everything thread `saved` points at, unless it is still an unsent draft. */
+export function everythingRefOf(saved: EverythingPointer | null): ScopedThreadRef | null {
   const target = saved ? everythingDraftTarget(saved) : null;
   if (!target || target.draftId) return null;
   return scopeThreadRef(target.environmentId, target.threadId);
+}
+
+/** The saved Everything thread, unless it is still an unsent draft. */
+export function readVoiceEverythingRef(): ScopedThreadRef | null {
+  return everythingRefOf(getLocalStorageItem(everythingKey, everythingSchema));
 }
 
 export interface SpokenMoveDeps {
@@ -231,7 +236,7 @@ type NameMatch =
   | { readonly kind: "two"; readonly threads: readonly [VoiceCallTarget, VoiceCallTarget] }
   | { readonly kind: "none" };
 
-function matchThreadName(
+export function matchThreadName(
   name: string,
   threads: ReadonlyArray<VoiceCallTarget>,
   partOfTitle: boolean,

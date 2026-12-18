@@ -4,6 +4,7 @@ import {
   CALL_HELPER_MAX_THREADS,
   createCallHelper,
   readThreadReply,
+  threadNamed,
   type CallHelperActions,
   type CallHelperThread,
   type LookSettled,
@@ -23,6 +24,7 @@ function setup(
     readonly callThread?: CallHelperThread;
     readonly look?: CallHelperActions["look"];
     readonly secondLook?: boolean;
+    readonly findThread?: CallHelperActions["findThread"];
   } = {},
 ) {
   const followed: string[] = [];
@@ -56,6 +58,7 @@ function setup(
       latestReply: () => null,
       follow: (threadId) => followed.push(threadId),
       ...(extra.look ? { look: extra.look, link: (threadId: string) => `link:${threadId}` } : {}),
+      ...(extra.findThread ? { findThread: extra.findThread } : {}),
     },
     announce: (text) => said.push(text),
     busy: () => false,
@@ -172,6 +175,121 @@ describe("call helper", () => {
     expect(first.speech).toBe('I stayed here. Say "open Kite club" to see it.');
     await call.say("Show me the kite club");
     expect(call.opened).toEqual(["kites"]);
+  });
+
+  it("sends to and opens a busy thread in another project by its name", async () => {
+    const listed: CallHelperThread[] = [
+      { threadId: "garden", title: "Garden plan" },
+      { threadId: "kites", title: "Kite club", state: "idle" },
+      {
+        threadId: "doors",
+        title: "Door colours",
+        state: 'working now · in project "Paint shop"',
+        project: "Paint shop",
+      },
+    ];
+    const call = setup(
+      ['{work in "Door colours" "blue"} On it.', '{open "Door colours"} Here it is.'],
+      [],
+      listed,
+    );
+    await call.say("Tell the door colours thread to use blue");
+    await vi.runAllTicks();
+    expect(call.sent.map((s) => s.threadId)).toEqual(["doors"]);
+    expect(call.started).toEqual([]);
+    expect(call.contexts[0]).toContain('- "Door colours": working now · in project "Paint shop"');
+    await call.say("Show me the door colours");
+    expect(call.opened).toEqual(["doors"]);
+  });
+
+  it("a title shared with another project means the call project's thread", async () => {
+    const lamps = (project?: string): CallHelperThread => ({
+      threadId: project ? `lamps-${project}` : "lamps-here",
+      title: "Lamp list",
+      state: project ? `working now · in project "${project}"` : "idle",
+      ...(project ? { project } : {}),
+    });
+    const call = setup(
+      ['{work in "Lamp list" "brass"} On it.', '{work in "Lamp list (Garden lamps)" "tin"} On it.'],
+      [],
+      [{ threadId: "garden", title: "Garden plan" }, lamps(), lamps("Garden lamps")],
+    );
+    await call.say("Ask the lamp list about brass");
+    await call.say("Ask the garden lamps lamp list about tin");
+    await vi.runAllTicks();
+    expect(call.sent.map((s) => s.threadId)).toEqual(["lamps-here", "lamps-Garden lamps"]);
+    expect(call.contexts[0]).toContain('- "Lamp list (Garden lamps)": working now');
+  });
+
+  it("asks which one when two other projects share a title, and never guesses", async () => {
+    const listed: CallHelperThread[] = [
+      { threadId: "garden", title: "Garden plan" },
+      { threadId: "a", title: "Lamp list", state: "working now", project: "Paint shop" },
+      { threadId: "b", title: "Lamp list", state: "working now", project: "Garden lamps" },
+    ];
+    const call = setup(
+      [
+        '{work in "Lamp list" "brass"} On it.',
+        '{open "Lamp list"} Here it is.',
+        '{work in "Lamp list (Paint shop)" "brass"} On it.',
+      ],
+      [],
+      listed,
+    );
+    const asked = await call.say("Ask the lamp list about brass");
+    expect(asked.speech).toBe(
+      'Which "Lamp list" do you mean: "Lamp list (Paint shop)" or "Lamp list (Garden lamps)"?',
+    );
+    await call.say("Open the lamp list");
+    await vi.runAllTicks();
+    expect(call.sent).toEqual([]);
+    expect(call.started).toEqual([]);
+    expect(call.opened).toEqual([]);
+    await call.say("The paint shop one");
+    await vi.runAllTicks();
+    expect(call.sent.map((s) => s.threadId)).toEqual(["a"]);
+  });
+
+  it("a hub call sends to an open thread that is not on the board, by the name said", async () => {
+    const asked: string[] = [];
+    const findThread = (name: string) => {
+      asked.push(name);
+      return name === "Lamps lead" ? { threadId: "lead", title: "🌿 Lamps lead" } : undefined;
+    };
+    const call = setup(['{work in "Lamps lead" "brass lamps"} On it.'], [], undefined, {
+      findThread,
+    });
+    await call.say("Send this to the lamps lead");
+    await vi.runAllTicks();
+    expect(call.sent.map((s) => s.threadId)).toEqual(["lead"]);
+    expect(call.started).toEqual([]);
+    expect(call.contexts[0]).toContain("Hub call: any open thread can be named");
+    // A name on the board never asks the hub.
+    const onBoard = setup(['{work in "Kite club" "wind"} On it.'], [], undefined, { findThread });
+    await onBoard.say("Ask the kite club about wind");
+    await vi.runAllTicks();
+    expect(onBoard.sent.map((s) => s.threadId)).toEqual(["kites"]);
+    expect(asked).toEqual(["Lamps lead"]);
+  });
+
+  it("a hub call asks when two open threads fit the name, and starts nothing", async () => {
+    const call = setup(['{work in "Lamps lead" "brass lamps"} On it.'], [], undefined, {
+      findThread: () => "unclear",
+    });
+    const reply = await call.say("Send this to the lamps lead");
+    await vi.runAllTicks();
+    expect(reply.speech).toBe('More than one thread fits "Lamps lead". Which one do you mean?');
+    expect(call.sent).toEqual([]);
+    expect(call.started).toEqual([]);
+  });
+
+  it("a normal call never reaches a thread off its board", async () => {
+    const call = setup(['{work in "Lamps lead" "brass lamps"} On it.']);
+    await call.say("Send this to the lamps lead");
+    await vi.runAllTicks();
+    expect(call.sent).toEqual([]);
+    expect(call.started.map((s) => s.title)).toEqual(["Brass lamps"]);
+    expect(call.contexts[0]).not.toContain("Hub call");
   });
 
   it("hands the words to the call's thread when the helper fails or cannot be read", async () => {
@@ -746,5 +864,47 @@ describe("call helper second look", () => {
     expect(second.errors).toEqual(today.errors);
     expect(second.requests).toEqual(today.requests);
     expect(off.look).not.toHaveBeenCalled();
+  });
+});
+
+describe("thread names", () => {
+  const here = (title: string, threadId = title): CallHelperThread => ({ threadId, title });
+  const other = (title: string, project: string): CallHelperThread => ({
+    threadId: `${title}@${project}`,
+    title,
+    project,
+  });
+
+  it("finds one other-project thread by its bare title, never calling it unclear", () => {
+    expect(
+      threadNamed([here("Seed order"), other("Door colours", "Paint shop")], "door colours"),
+    ).toMatchObject({ threadId: "Door colours@Paint shop" });
+    expect(threadNamed([other("Door colours", "")], "Door colours")).toMatchObject({
+      threadId: "Door colours@",
+    });
+  });
+
+  it("keeps the first of two call-project threads with one title, never calling it unclear", () => {
+    expect(threadNamed([here("Seed order", "s1"), here("Seed order", "s2")], "Seed order")).toEqual(
+      here("Seed order", "s1"),
+    );
+    expect(
+      threadNamed(
+        [here("Seed order", "s1"), other("Seed order", "Paint shop"), other("Seed order", "Shed")],
+        "Seed order",
+      ),
+    ).toEqual(here("Seed order", "s1"));
+  });
+
+  it("is unclear only between other projects, and unknown names stay unknown", () => {
+    const two = [other("Lamp list", "Paint shop"), other("Lamp list", "Garden lamps")];
+    expect(threadNamed(two, "lamp list")).toBe("unclear");
+    expect(
+      threadNamed([other("Lamp list", ""), other("Lamp list", "")], "Lamp list (another project)"),
+    ).toBe("unclear");
+    expect(threadNamed(two, "Lamp list (Garden lamps)")).toMatchObject({
+      threadId: "Lamp list@Garden lamps",
+    });
+    expect(threadNamed(two, "Rain gauge")).toBeUndefined();
   });
 });
