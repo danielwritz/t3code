@@ -108,6 +108,7 @@ function InboxView({
   if (
     needs.count === 0 &&
     needs.snoozed.length === 0 &&
+    needs.workflowDecisions.batched.length === 0 &&
     known.length === 0 &&
     tasks.tiles.length === 0 &&
     mail.others.length === 0
