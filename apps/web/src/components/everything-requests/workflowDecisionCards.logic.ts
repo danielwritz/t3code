@@ -236,6 +236,23 @@ export function reviseChoiceForNotes(
   );
 }
 
+export const ASK_BACK_CANCEL_REASON = "Asked back in thread";
+
+/** Only standalone `decision-card` runs auto-cancel on Ask back; multi-step workflows stay open. */
+export function clearsOnAskBack(card: Pick<WorkflowDecisionCard, "workflow">): boolean {
+  return card.workflow === "decision-card";
+}
+
+/** Formats the queued user message sent to the owning thread when clicking Ask back. */
+export function formatAskBackMessage(title: string, note: string, willClearCard: boolean): string {
+  if (willClearCard) {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- message sent to the owning agent thread, not UI copy
+    return `Question about the card "${title}" (not an answer; card cleared from Needs you, open a fresh card if a decision is still needed):\n\n${note}`;
+  }
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- message sent to the owning agent thread, not UI copy
+  return `Question about the open card "${title}" (not an answer to it):\n\n${note}`;
+}
+
 const TITLE_NOISE = /[\s:,·-]+/;
 const titleWords = (text: string) => text.toLowerCase().split(TITLE_NOISE).filter(Boolean);
 const startsWithWords = (long: ReadonlyArray<string>, short: ReadonlyArray<string>) =>

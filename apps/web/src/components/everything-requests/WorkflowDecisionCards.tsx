@@ -28,8 +28,11 @@ import { Textarea } from "../ui/textarea";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { INTERACTIVE, opensFromBody, type DesignHandle } from "./cardDesign";
 import {
+  ASK_BACK_CANCEL_REASON,
   cardDesignQuestion,
   cardHeading,
+  clearsOnAskBack,
+  formatAskBackMessage,
   reviseChoiceForNotes,
   workflowDecisionCards,
   type WorkflowDecisionCard,
@@ -62,14 +65,19 @@ export interface WorkflowAnswerPayload {
 
 export type WorkflowAnswerHandler = (input: WorkflowAnswerPayload) => Promise<string | null>;
 
+export interface WorkflowCancelPayload {
+  readonly runId: string;
+  readonly reason: string;
+}
+
+/** Cancels a standalone decision-card run after Ask back; resolves an error or null. */
+export type WorkflowCancelCardHandler = (input: WorkflowCancelPayload) => Promise<string | null>;
+
 /** Sends `text` to the card's owning thread as a plain user message; resolves an error or null. */
 export type WorkflowAskBackHandler = (
   owner: ScopedThreadRef,
   text: string,
 ) => Promise<string | null>;
-
-const askBackText = (title: string, note: string) =>
-  `Question about the open card "${title}" (not an answer to it):\n\n${note}`;
 
 /** Ask back never answers the card: it starts a normal turn in the owning thread. */
 function useAskOwnerThread(): WorkflowAskBackHandler {
@@ -117,14 +125,18 @@ export function useWorkflowDecisionCards(
 export function WorkflowDecisionCardList({
   cards,
   canAnswer,
+  canCancel,
   onAnswer,
   onAskBack,
+  onCancelCard,
   design,
 }: {
   readonly cards: ReadonlyArray<WorkflowDecisionCard>;
   readonly canAnswer?: boolean;
+  readonly canCancel?: boolean;
   readonly onAnswer?: WorkflowAnswerHandler;
   readonly onAskBack?: WorkflowAskBackHandler;
+  readonly onCancelCard?: WorkflowCancelCardHandler;
   /** Shares one open Design Area with the other Needs you cards. */
   readonly design?: (key: string) => DesignHandle;
 }) {
@@ -138,8 +150,10 @@ export function WorkflowDecisionCardList({
             key={card.key}
             card={card}
             canAnswer={canAnswer ?? true}
+            {...(canCancel === undefined ? {} : { canCancel })}
             onAnswer={onAnswer}
             {...(onAskBack ? { onAskBack } : {})}
+            {...(onCancelCard ? { onCancelCard } : {})}
             {...handle}
           />
         ) : (
@@ -154,13 +168,17 @@ export function WorkflowDecisionCardList({
 export function WorkflowBatchedDecisions({
   cards,
   canAnswer,
+  canCancel,
   onAnswer,
   onAskBack,
+  onCancelCard,
 }: {
   readonly cards: ReadonlyArray<WorkflowDecisionCard>;
   readonly canAnswer?: boolean;
+  readonly canCancel?: boolean;
   readonly onAnswer?: WorkflowAnswerHandler;
   readonly onAskBack?: WorkflowAskBackHandler;
+  readonly onCancelCard?: WorkflowCancelCardHandler;
 }) {
   const [open, setOpen] = useState(false);
   if (cards.length === 0) return null;
@@ -192,8 +210,10 @@ export function WorkflowBatchedDecisions({
                 key={card.key}
                 card={card}
                 canAnswer={canAnswer ?? true}
+                {...(canCancel === undefined ? {} : { canCancel })}
                 onAnswer={onAnswer}
                 {...(onAskBack ? { onAskBack } : {})}
+                {...(onCancelCard ? { onCancelCard } : {})}
               />
             ) : (
               <WorkflowDecisionCardView key={card.key} card={card} />
@@ -216,8 +236,15 @@ export function WorkflowDecisionCardView({
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(card.environmentId),
   );
+  const canCancel = useAtomValue(
+    serverEnvironment.cancelWorkflowRun.permissionAtom(card.environmentId),
+  );
   const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
     label: "workflow decision answer",
+    reportFailure: false,
+  });
+  const cancel = useAtomCommand(serverEnvironment.cancelWorkflowRun, {
+    label: "workflow decision cancel",
     reportFailure: false,
   });
   const askOwnerThread = useAskOwnerThread();
@@ -225,7 +252,15 @@ export function WorkflowDecisionCardView({
     <WorkflowDecisionCardSurface
       card={card}
       canAnswer={canAnswer}
+      canCancel={canCancel}
       onAskBack={askOwnerThread}
+      onCancelCard={async (input) => {
+        const result = await cancel({ environmentId: card.environmentId, input });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          return failureText(result);
+        }
+        return null;
+      }}
       {...(design ? { design } : {})}
       onAnswer={async (input) => {
         const result = await answer({ environmentId: card.environmentId, input });
@@ -242,14 +277,18 @@ export function WorkflowDecisionCardView({
 export function WorkflowDecisionCardSurface({
   card,
   canAnswer,
+  canCancel = true,
   onAnswer,
   onAskBack,
+  onCancelCard,
   design: shared,
 }: {
   readonly card: WorkflowDecisionCard;
   readonly canAnswer: boolean;
+  readonly canCancel?: boolean;
   readonly onAnswer: WorkflowAnswerHandler;
   readonly onAskBack?: WorkflowAskBackHandler;
+  readonly onCancelCard?: WorkflowCancelCardHandler;
   readonly design?: DesignHandle;
 }) {
   const gt = useGT();
@@ -266,7 +305,9 @@ export function WorkflowDecisionCardSurface({
   const titleButton = useRef<HTMLButtonElement>(null);
 
   const askTarget = onAskBack ? card.ownerThread : null;
-  const locked = !canAnswer || pendingChoice !== null;
+  const busy = pendingChoice !== null || asking;
+  const choicesLocked = !canAnswer || busy;
+  const noteDisabled = pendingChoice !== null || (askTarget === null && !canAnswer);
   const heading = cardHeading(card);
   // The viewer needs the owning thread: its pictures, pages and Open thread all come from it.
   const design: DesignHandle | null =
@@ -280,7 +321,7 @@ export function WorkflowDecisionCardSurface({
   };
 
   const submit = async (choice: WorkflowDecisionChoice, reasonOverride?: string) => {
-    if (locked || inFlight.current) return;
+    if (choicesLocked || inFlight.current) return;
     const note = (reasonOverride ?? reason).trim();
     if (choice.requireReason && note === "") {
       setError(gt`Add a short reason before choosing ${{ choice: choice.value }}.`);
@@ -290,37 +331,72 @@ export function WorkflowDecisionCardSurface({
     setPendingChoice(choice.value);
     setArmedChoice(null);
     setError(null);
-    const failure = await onAnswer({
-      runId: card.runId,
-      name: card.waitName,
-      choice: choice.value,
-      ...(note === "" ? {} : { reason: note }),
-    });
-    if (failure !== null) {
-      setError(failure);
+    try {
+      const failure = await onAnswer({
+        runId: card.runId,
+        name: card.waitName,
+        choice: choice.value,
+        ...(note === "" ? {} : { reason: note }),
+      });
+      if (failure !== null) {
+        setError(failure);
+      }
+    } finally {
+      inFlight.current = false;
+      setPendingChoice(null);
     }
-    inFlight.current = false;
-    setPendingChoice(null);
   };
 
   const askBack = async () => {
     const note = reason.trim();
-    if (askTarget === null || !onAskBack || note === "" || asking) return;
+    if (askTarget === null || !onAskBack || note === "" || busy || inFlight.current) return;
+    const shouldCancel = clearsOnAskBack(card) && onCancelCard !== undefined;
+    const canClearCard = shouldCancel && canCancel;
+    const ownerLabel = card.ownerTitle ?? gt`the asking thread`;
+    inFlight.current = true;
     setAsking(true);
     setError(null);
     setSentTo(null);
-    const failure = await onAskBack(askTarget, askBackText(card.title, note));
-    setAsking(false);
-    if (failure !== null) {
-      setError(failure);
-      return;
+    try {
+      const askFailure = await onAskBack(
+        askTarget,
+        formatAskBackMessage(card.title, note, canClearCard),
+      );
+      if (askFailure !== null) {
+        setError(askFailure);
+        return;
+      }
+      setReason("");
+      if (!shouldCancel) {
+        setSentTo(ownerLabel);
+        return;
+      }
+      if (!canClearCard) {
+        setError(
+          gt`Sent to ${{ target: ownerLabel }}, but could not clear the card because cancel permission is unavailable.`,
+        );
+        return;
+      }
+      const cancelFailure = await onCancelCard({
+        runId: card.runId,
+        reason: ASK_BACK_CANCEL_REASON,
+      });
+      if (cancelFailure !== null) {
+        setError(
+          gt`Sent to ${{ target: ownerLabel }}, but could not clear the card: ${{ error: cancelFailure }}`,
+        );
+        return;
+      }
+      setArmedChoice(null);
+      setSentTo(ownerLabel);
+    } finally {
+      inFlight.current = false;
+      setAsking(false);
     }
-    setReason("");
-    setSentTo(card.ownerTitle ?? gt`the asking thread`);
   };
 
   const handleChoiceClick = (choice: WorkflowDecisionChoice) => {
-    if (locked) return;
+    if (choicesLocked || inFlight.current) return;
     setError(null);
     // Anti-reflex wall: one-way / click-only cards always require a second explicit Confirm click.
     if (card.clickOnly) {
@@ -429,7 +505,7 @@ export function WorkflowDecisionCardSurface({
             questionId={card.waitName}
             question={card.title}
             thread={lookThread}
-            disabled={locked}
+            disabled={choicesLocked}
             onChoose={(value) => {
               const match = card.choices.find((choice) => choice.value === value);
               if (match) handleChoiceClick(match);
@@ -458,7 +534,7 @@ export function WorkflowDecisionCardSurface({
                     size="xs"
                     variant={isArmed ? "warning-outline" : showRecommended ? "default" : "outline"}
                     aria-pressed={isArmed}
-                    disabled={locked}
+                    disabled={choicesLocked}
                     onClick={() => handleChoiceClick(choice)}
                   >
                     {isPending ? <Spinner className="size-3" /> : null}
@@ -502,12 +578,12 @@ export function WorkflowDecisionCardSurface({
             <Button
               size="xs"
               variant="outline"
-              disabled={locked}
+              disabled={choicesLocked}
               onClick={() => setArmedChoice(null)}
             >
               <T>Cancel</T>
             </Button>
-            <Button size="xs" disabled={locked} onClick={() => void submit(armedChoice)}>
+            <Button size="xs" disabled={choicesLocked} onClick={() => void submit(armedChoice)}>
               <T>Confirm</T>
             </Button>
           </div>
@@ -524,7 +600,7 @@ export function WorkflowDecisionCardSurface({
                 : gt`Optional note, or a question for the thread`
             }
             aria-label={gt`Note for ${{ title: card.title }}`}
-            disabled={locked}
+            disabled={noteDisabled}
             readOnly={asking}
             onChange={(event) => {
               setReason(event.currentTarget.value);
@@ -542,7 +618,7 @@ export function WorkflowDecisionCardSurface({
               <Button
                 size="xs"
                 variant="outline"
-                disabled={asking || reason.trim() === ""}
+                disabled={busy || reason.trim() === ""}
                 onClick={() => void askBack()}
               >
                 {asking ? <Spinner className="size-3" /> : null}
@@ -584,7 +660,7 @@ export function WorkflowDecisionCardSurface({
           canAdvance={false}
           isLast
           // One-way cards are answered on the card only, with its Confirm step.
-          disabled={locked || card.clickOnly}
+          disabled={choicesLocked || card.clickOnly}
           error={error}
           onPick={(value) => {
             const match = card.choices.find((choice) => choice.value === value);
@@ -609,12 +685,18 @@ export function WorkflowCardInlineDesignAreaView({
   card,
   onClose,
   canAnswer,
+  canCancel,
   onAnswer,
+  onAskBack,
+  onCancelCard,
 }: {
   readonly card: WorkflowDecisionCard;
   readonly onClose: () => void;
   readonly canAnswer?: boolean | undefined;
+  readonly canCancel?: boolean | undefined;
   readonly onAnswer?: WorkflowAnswerHandler | undefined;
+  readonly onAskBack?: WorkflowAskBackHandler | undefined;
+  readonly onCancelCard?: WorkflowCancelCardHandler | undefined;
 }) {
   const gt = useGT();
   const serverCanAnswer = useAtomValue(
@@ -649,7 +731,10 @@ export function WorkflowCardInlineDesignAreaView({
           <WorkflowDecisionCardSurface
             card={card}
             canAnswer={effectiveCanAnswer}
+            {...(canCancel === undefined ? {} : { canCancel })}
             onAnswer={onAnswer}
+            {...(onAskBack ? { onAskBack } : {})}
+            {...(onCancelCard ? { onCancelCard } : {})}
           />
         ) : (
           <WorkflowDecisionCardView card={card} />
