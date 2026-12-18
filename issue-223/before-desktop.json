@@ -1,0 +1,28 @@
+{
+  "image": "desktop.png",
+  "side": "before",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "orb": {
+      "x": 179,
+      "y": 582,
+      "w": 72,
+      "h": 56
+    }
+  },
+  "visibleText": "Everything\nVoice call active\nWorkshop\nStart a thread to fix the kite page, and tell Garden fence to retry the paint check.\nOn it. Started a new thread for the kite page and sent the retry note to Garden fence.\nAsk anything about the workshop threads\nHands-free listening\nStop run\nRequested device not found"
+}
