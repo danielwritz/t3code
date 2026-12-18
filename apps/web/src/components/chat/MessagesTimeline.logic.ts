@@ -1908,7 +1908,14 @@ function secondLookTimelineRuns(
   for (const entry of entries) {
     const runId = entryRunId(entry);
     if (runId === null || !looks.has(runId)) continue;
-    if (entry.kind === "work" && changesWork(entry.entry.structuredPayload)) acted.add(runId);
+    // A created thread counts as much as a sent one, whether it shows as work or as an event.
+    if (
+      (entry.kind === "work" &&
+        (changesWork(entry.entry.structuredPayload) ||
+          changesWork(entry.entry.projectedItem?.item))) ||
+      (entry.kind === "event" && changesWork(entry.projectedItem.item))
+    )
+      acted.add(runId);
     else if (
       entry.kind === "message" &&
       entry.message.role === "assistant" &&

@@ -217,7 +217,6 @@ export function createCallHelper(deps: CallHelperDeps) {
   let newsTimer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
   let looks = 0;
-  let looksOpen = 0;
   /** Voice lines already checked for a cut-off, by their time. */
   const seenCuts = new Set<number>();
   /** Which requests each spoken line told, by its text. */
@@ -668,16 +667,12 @@ export function createCallHelper(deps: CallHelperDeps) {
           waiting: r.state === "queued",
         })),
       });
-      looksOpen += 1;
-      if (looksOpen > 1) report(new Error(`Second look: ${looksOpen} notes open at once.`));
       let settled: LookSettled;
       try {
         settled = await look(text);
       } catch (error) {
         report(error);
         return;
-      } finally {
-        looksOpen -= 1;
       }
       if (closed) return;
       if (settled.kind === "failed") return report(new Error("Second look: the turn failed."));

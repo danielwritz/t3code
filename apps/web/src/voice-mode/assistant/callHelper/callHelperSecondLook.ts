@@ -2,7 +2,10 @@
 // thread gets one note to check the helper's reading. Its reply reaches the call only through the
 // helper: the fixed word is dropped, a correction is told once as news.
 
-import { resolveT3McpSummaryAction } from "@t3tools/shared/t3McpToolPresentation";
+import {
+  resolveT3McpSummaryAction,
+  resolveT3McpToolId,
+} from "@t3tools/shared/t3McpToolPresentation";
 
 /** Starts every note. The voice and the timeline find a second-look turn by it: never change it. */
 export const SECOND_LOOK_HEADER =
@@ -24,6 +27,12 @@ const CHANGES_WORK = new Set([
   "attachment-send",
 ]);
 
+/**
+ * T3 tools that share the "thread-send" action but never move a thread's work: workflow runs
+ * (often only a list or a read) and a task's own result.
+ */
+const NOT_THREAD_WORK = new Set(["t3_workflow", "t3_submit_output"]);
+
 /** A turn item that sent, started or stopped work: what makes a second look a correction. */
 export const changesWork = (
   item:
@@ -32,6 +41,7 @@ export const changesWork = (
 ) =>
   item?.type === "thread_created" ||
   (item?.type === "dynamic_tool" &&
+    !NOT_THREAD_WORK.has(resolveT3McpToolId(item.toolName) ?? "") &&
     CHANGES_WORK.has(resolveT3McpSummaryAction(item.toolName, item.input) ?? ""));
 
 interface ThreadMessage {
@@ -79,8 +89,24 @@ export function markSecondLookRun(runId: string): void {
 export function forgetSecondLookRun(runId: string): void {
   sentRuns.delete(runId);
 }
-export const isSecondLookRun = (runId: string | null | undefined) =>
-  runId != null && sentRuns.has(runId);
+/** Watches of second looks whose run may not be marked yet: each reads its thread once more. */
+const probes = new Set<() => void>();
+/** Lets a look's watch mark its run when a notification asks, before its own update arrives. */
+export function probeSecondLookRun(probe: () => void): () => void {
+  probes.add(probe);
+  return () => {
+    probes.delete(probe);
+  };
+}
+/**
+ * A second-look run this window sent. A look can end before its watch first sees it, so the
+ * watches still open look again first: the run is then known by the time a toast would be shown.
+ */
+export const isSecondLookRun = (runId: string | null | undefined) => {
+  if (runId == null) return false;
+  if (!sentRuns.has(runId)) for (const probe of probes) probe();
+  return sentRuns.has(runId);
+};
 
 /** Only the bare word, in quotes or not, means the reading was right: "Fine, but…" corrects. */
 export const isFineReply = (text: string) => {
