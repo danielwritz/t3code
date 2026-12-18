@@ -1,0 +1,40 @@
+{
+  "image": "debugger-mobile.png",
+  "side": "before",
+  "viewport": "390x844",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "card": {
+      "x": 11,
+      "y": 506.5,
+      "w": 368,
+      "h": 117.5
+    },
+    "trigger": {
+      "x": 247.92,
+      "y": 588,
+      "w": 28,
+      "h": 28
+    },
+    "debugger": {
+      "x": 11,
+      "y": 506.5,
+      "w": 368,
+      "h": 117.5
+    }
+  },
+  "visibleText": "Garden Lamps - Porch Timer\nVoice call active\nPorch timer schedule: Sunset on, 11:00 PM off.\nMessage Garden Lamps...\nGarden Lamps\nListening\nRequested device not found\nMute\nHang up\nRequested device not found"
+}

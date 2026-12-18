@@ -1,0 +1,40 @@
+{
+  "image": "debugger-desktop.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "card": {
+      "x": 456,
+      "y": 8,
+      "w": 368,
+      "h": 564
+    },
+    "trigger": {
+      "x": 679.36,
+      "y": 85.5,
+      "w": 24,
+      "h": 24
+    },
+    "debugger": {
+      "x": 456,
+      "y": 117.5,
+      "w": 368,
+      "h": 454.5
+    }
+  },
+  "visibleText": "Garden Lamps - Porch Timer\nVoice call active\nPorch timer schedule: Sunset on, 11:00 PM off.\nMessage Garden Lamps...\nGarden Lamps\nListening\nRequested device not found\nMute\nHang up\nAssistant debugger\nBurst\nPause\nStop & wipe\nCAPTURE & RAM RING\nFPS\n18.4 / 24.0 fps\nBackend\nWGC · 9.2 ms\nAmbient ring\n15 · 957 KB\nBurst ring\n42 · 2.3 MB\nWindow\nGarden Lamps - Porch Timer (Left screen)\nCURSOR\nRing\n60 Hz · 900\nWindow XY\n(272, 518)\nDwell / speed\n680 ms · 12.4 px/s · circling\nFocus\nButton: \"Save Schedule\"\nTRIGGER\nTier\ntier0_local\nTier 0 / JEV\n0.4 ms / 215 ms\nReason\ndeictic_phrase+cursor_dwell\nJEV scores\nrefers_to_screen_now=0.94\nUtterance\ngen 7 · rev 18\nPRIVACY & GUARDS\nJEV API (daemon)\nOn\nLocal Gemini\nOn\nPassword hook\nActive\nBlocked\n0\nPAPER TRAIL\nRefs\n2 · 72 h\nDisk\n410 KB / 4.66 GB\nGarden Lamps - Porch Timer\nready\nSight · Capturing\nRequested device not found"
+}
