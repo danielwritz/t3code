@@ -119,6 +119,8 @@ import {
   VoiceUserMessageContent,
 } from "../voice/VoiceUserMessageContent";
 import { stripVoiceConciseHint } from "../../voice-mode/voiceMessageFormat";
+import { ScreenSightRefChip } from "./ScreenSightRefChip";
+import { extractScreenSightRefs } from "./screenSightRef.logic";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -708,7 +710,8 @@ function UserTimelineRow({
     ...row.message,
     text: stripVoiceConciseHint(userMessage.text).text,
   });
-  const body = splitUserMessageFileQuotes(resolvedContext.text, resolvedContext.records);
+  const screenSight = extractScreenSightRefs(resolvedContext.text);
+  const body = splitUserMessageFileQuotes(screenSight.cleanText, resolvedContext.records);
   const annotationImages = new Map(
     resolvedContext.records.flatMap((candidate) => {
       const record = asKnownContextRecord(candidate);
@@ -728,7 +731,7 @@ function UserTimelineRow({
   const isAnnotationScreenshot = (image: { readonly id: string }) =>
     annotationScreenshotIds.has(image.id);
   const revertTurnCount = row.revertTurnCount;
-  const attachmentReferences = collectComposerContextReferences(resolvedContext.text).flatMap(
+  const attachmentReferences = collectComposerContextReferences(screenSight.cleanText).flatMap(
     (occurrence) => {
       const record = asKnownContextRecord(resolvedContext.recordsById.get(occurrence.contextId));
       return record?.kind === "file" || record?.kind === "image"
@@ -751,7 +754,8 @@ function UserTimelineRow({
   const mediaOnly =
     !folded &&
     userMessage.attribution !== "guest" &&
-    resolvedContext.text.trim() === "" &&
+    screenSight.cleanText.trim() === "" &&
+    screenSight.refs.length === 0 &&
     userAudio.length === 0 &&
     unchippedFiles.length === 0 &&
     unknownAttachments.length === 0 &&
@@ -780,9 +784,10 @@ function UserTimelineRow({
   const fileCardsOnly =
     !folded &&
     userMessage.attribution !== "guest" &&
+    screenSight.refs.length === 0 &&
     otherUserFiles.length > 0 &&
     regularImages.length + userVideos.length + userAudio.length + unknownAttachments.length === 0 &&
-    replaceComposerContextReferences(resolvedContext.text, (reference) =>
+    replaceComposerContextReferences(screenSight.cleanText, (reference) =>
       attachmentReferences.some(
         (attached) =>
           attached.contextId === reference.contextId &&
@@ -794,10 +799,11 @@ function UserTimelineRow({
   const audioOnly =
     !folded &&
     userMessage.attribution !== "guest" &&
+    screenSight.refs.length === 0 &&
     userAudio.length > 0 &&
     regularImages.length + userVideos.length + otherUserFiles.length + unknownAttachments.length ===
       0 &&
-    replaceComposerContextReferences(resolvedContext.text, (reference) =>
+    replaceComposerContextReferences(screenSight.cleanText, (reference) =>
       attachmentReferences.some(
         (attached) =>
           attached.contextId === reference.contextId &&
@@ -827,15 +833,21 @@ function UserTimelineRow({
     attachmentReferences.find((reference) => reference.attachmentId === file.id)?.source;
   const plainText = voiceClip
     ? (voiceClip.transcript ?? "")
-    : replaceComposerContextReferences(resolvedContext.text, (reference) => reference.label);
+    : replaceComposerContextReferences(screenSight.cleanText, (reference) => reference.label);
   const promptLink = promptLinkFor(plainText);
+  const firstScreenSightRef = screenSight.refs[0];
   const foldSummary = folded
     ? composerFileLinksToPlainText(
         plainText
           .split(/\r?\n/)
           .find((line) => line.trim().length > 0)
           ?.trim() ?? "",
-      ).trim()
+      ).trim() ||
+      (firstScreenSightRef
+        ? firstScreenSightRef.windowTitle
+          ? `Screen Sight · ${firstScreenSightRef.windowTitle}`
+          : "Screen Sight"
+        : "")
     : "";
   const mediaCopyRecords = mediaOnly
     ? resolvedContext.records.flatMap((record) => {
@@ -862,7 +874,7 @@ function UserTimelineRow({
         });
   const copyText = voiceClip
     ? (voiceClip.transcript ?? "")
-    : resolvedContext.text || mediaCopyRecords.map(formatComposerContextReference).join("\n");
+    : screenSight.cleanText || mediaCopyRecords.map(formatComposerContextReference).join("\n");
   const copySnapshot = async (id: string) => {
     const image = userImages.find((candidate) => candidate.id === id);
     const record = resolvedContext.records
@@ -1384,6 +1396,9 @@ function UserTimelineRow({
                     markdownCwd={ctx.markdownCwd}
                     collapsible={!folded}
                   />
+                  {screenSight.refs.map((ref) => (
+                    <ScreenSightRefChip key={ref.refId} parsed={ref} />
+                  ))}
                 </div>
               )}
             </div>

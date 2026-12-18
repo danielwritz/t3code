@@ -9,6 +9,8 @@ import {
   SCREEN_SIGHT_V2_PARTIAL_TIMEOUT_MS,
   SCREEN_SIGHT_V2_SESSION_TIMEOUT_MS,
   createScreenSightBridge,
+  isAllowlistedScreenSightAsset,
+  isSafeScreenSightRefId,
   readSnapshot,
 } from "./screenSightBridge";
 
@@ -591,5 +593,136 @@ describe("screen sight bridge v2", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("fetches ref manifests and allowlisted asset blobs using Bearer header auth and 1x 401 retry", async () => {
+    let refAttempt = 0;
+    const { calls, fetch } = recordingFetch((call) => {
+      const route = path(call);
+      if (route === "/api/screen-mark/handshake") {
+        return json({
+          ok: true,
+          token: refAttempt === 0 ? TOKEN : `${TOKEN}-fresh`,
+          port: 5792,
+          screenSightOn: true,
+          protocolVersion: 2,
+          capabilities: ["v2-session", "v2-ref-assets"],
+        });
+      }
+      if (route === "/api/screen-sight/v2/ref/ss_20261218_163512_a3f1") {
+        refAttempt += 1;
+        if (refAttempt === 1) return json({ ok: false, error: "unauthorized" }, 401);
+        return json({
+          ok: true,
+          manifest: {
+            version: 2,
+            refId: "ss_20261218_163512_a3f1",
+            createdAtIso: "2026-12-18T21:35:12.400Z",
+            target: {
+              windowTitle: "Garden Lamps — Porch Timer",
+              monitorLabel: "Left screen",
+            },
+            capture: { durationMs: 2400 },
+            cursor: {
+              uiaHint: { name: "Save Schedule", controlType: "Button" },
+            },
+            assets: {
+              contactSheet: "contact_2x2.jpg",
+              keyframes: [
+                {
+                  role: "preroll",
+                  tRelMs: -1000,
+                  filename: "kf_01_preroll.jpg",
+                  cursorXY: [10, 20],
+                },
+                { role: "evil", tRelMs: 0, filename: "../secret.jpg", cursorXY: [0, 0] },
+                { role: "peak", tRelMs: 400, filename: "kf_03_peak.jpg", cursorXY: [412, 628] },
+              ],
+              clipMp4: { file: "burst.mp4", status: "ready", bytes: 120_000 },
+            },
+          },
+        });
+      }
+      if (route === "/api/screen-sight/v2/ref/ss_20261218_163512_a3f1/asset/kf_01_preroll.jpg") {
+        return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      }
+      return json({ ok: false, error: "ref not found" }, 404);
+    });
+
+    const bridge = createScreenSightBridge({ fetch });
+    const manifestResult = await bridge.getRefManifest("ss_20261218_163512_a3f1");
+    expect(manifestResult).toEqual({
+      status: "ok",
+      manifest: {
+        refId: "ss_20261218_163512_a3f1",
+        createdAtIso: "2026-12-18T21:35:12.400Z",
+        expiresAtIso: null,
+        windowTitle: "Garden Lamps — Porch Timer",
+        monitorLabel: "Left screen",
+        durationMs: 2400,
+        cursorFocusLabel: "Save Schedule",
+        cursorFocusType: "Button",
+        keyframes: [
+          { role: "preroll", tRelMs: -1000, filename: "kf_01_preroll.jpg", cursorXY: [10, 20] },
+          { role: "peak", tRelMs: 400, filename: "kf_03_peak.jpg", cursorXY: [412, 628] },
+        ],
+        contactSheet: "contact_2x2.jpg",
+        clipMp4: { file: "burst.mp4", status: "ready", bytes: 120_000 },
+      },
+    });
+
+    const assetResult = await bridge.getRefAssetBlob(
+      "ss_20261218_163512_a3f1",
+      "kf_01_preroll.jpg",
+    );
+    expect(assetResult.status).toBe("ok");
+    if (assetResult.status === "ok") {
+      expect(assetResult.contentType).toBe("image/jpeg");
+      expect(assetResult.blob.size).toBe(4);
+    }
+
+    // Token travels strictly in the Authorization header and never in query params.
+    const assetCall = calls.at(-1)!;
+    expect(assetCall.url).not.toContain("?");
+    expect(assetCall.url).not.toContain(TOKEN);
+    expect(header(assetCall, "authorization")).toBe(`Bearer ${TOKEN}-fresh`);
+
+    // 404 returns not_found cleanly.
+    await expect(bridge.getRefManifest("ss_20261218_160000_dead")).resolves.toEqual({
+      status: "not_found",
+    });
+  });
+
+  it("rejects unsafe refIds and non-allowlisted asset filenames without any fetch and degrades offline", async () => {
+    const { calls, fetch } = recordingFetch(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    const bridge = createScreenSightBridge({ fetch });
+
+    expect(isSafeScreenSightRefId("ss_20261218_163512_a3f1")).toBe(true);
+    expect(isSafeScreenSightRefId("../ss_20261218_163512_a3f1")).toBe(false);
+    expect(isSafeScreenSightRefId("ss_1234?token=abc")).toBe(false);
+    expect(isAllowlistedScreenSightAsset("kf_01_preroll.jpg")).toBe(true);
+    expect(isAllowlistedScreenSightAsset("contact_2x2.jpg")).toBe(true);
+    expect(isAllowlistedScreenSightAsset("burst.mp4")).toBe(true);
+    expect(isAllowlistedScreenSightAsset("manifest.json")).toBe(false);
+    expect(isAllowlistedScreenSightAsset("../burst.mp4")).toBe(false);
+
+    await expect(bridge.getRefManifest("../escape")).resolves.toEqual({ status: "not_found" });
+    await expect(
+      bridge.getRefAssetBlob("ss_20261218_163512_a3f1", "manifest.json"),
+    ).resolves.toEqual({ status: "not_found" });
+    await expect(
+      bridge.getRefAssetBlob("ss_20261218_163512_a3f1", "../secret.jpg"),
+    ).resolves.toEqual({ status: "not_found" });
+    expect(calls).toHaveLength(0);
+
+    // Valid refId when daemon is offline degrades cleanly to { status: "offline" }.
+    await expect(bridge.getRefManifest("ss_20261218_163512_a3f1")).resolves.toEqual({
+      status: "offline",
+    });
   });
 });
