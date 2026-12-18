@@ -12,6 +12,7 @@ import {
   everythingRequestNotices,
   everythingRequestThreads,
   everythingSnoozed,
+  needsThreadCount,
 } from "./everythingRequests.logic";
 
 const env = EnvironmentId.make("env");
@@ -445,5 +446,33 @@ describe("a snoozed thread that waits for the user", () => {
       ["helper", iso(600)],
       ["plan", iso(900)],
     ]);
+  });
+});
+
+describe("needsThreadCount", () => {
+  const ref = (id: string, environmentId = env) => ({
+    environmentId,
+    threadId: ThreadId.make(id),
+  });
+  const decision = (key: string, ownerThread: ReturnType<typeof ref> | null) => ({
+    key,
+    ownerThread,
+  });
+
+  it("counts each thread that needs the user once, however many cards it has", () => {
+    const waits = [{ thread: ref("lamps") }, { thread: ref("lamps") }, { thread: ref("garden") }];
+    // A decision from a thread that already asks adds nothing; one from a new thread adds one.
+    expect(
+      needsThreadCount(waits, [decision("d1", ref("lamps")), decision("d2", ref("weather"))]),
+    ).toBe(3);
+  });
+
+  it("keeps threads apart that share an id on two machines, and counts loose decisions alone", () => {
+    const other = EnvironmentId.make("other");
+    expect(needsThreadCount([{ thread: ref("lamps") }, { thread: ref("lamps", other) }], [])).toBe(
+      2,
+    );
+    expect(needsThreadCount([], [decision("d1", null), decision("d2", null)])).toBe(2);
+    expect(needsThreadCount([], [])).toBe(0);
   });
 });

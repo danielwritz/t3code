@@ -272,6 +272,12 @@ export function canSettleTaskShell(
   return (
     (state === "ready" || state === "needs_input" || idleBackground) &&
     !helperDone(state, isHelperShell(shell)) &&
+    nothingHoldsSettling(shell)
+  );
+}
+
+function nothingHoldsSettling(shell: Shell) {
+  return (
     !shell.pendingRuntimeRequest &&
     !backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? []) &&
     // The server refuses to settle while awaited background work runs.
@@ -280,6 +286,19 @@ export function canSettleTaskShell(
     !shell.activityRunStatus &&
     !working.has(shell.status) &&
     shell.status !== "waiting"
+  );
+}
+
+/** A side chat the user stopped: it is no one's helper and not in the sidebar, so its tile settles it. */
+function settlesStoppedSideChat(shell: Shell | null, helper: boolean) {
+  return (
+    shell !== null &&
+    !helper &&
+    shell.lineage.sideChat === true &&
+    shell.settledAt == null &&
+    shell.settledOverride !== "settled" &&
+    shell.archivedAt == null &&
+    nothingHoldsSettling(shell)
   );
 }
 
@@ -327,7 +346,10 @@ function taskFromShell(
     line: lineOf(mark, shell, output, resolve),
     failed,
     remote: agent?.remoteChild,
-    canSettle: state !== "resolved" && canSettleTaskShell(shell, status),
+    canSettle:
+      state !== "resolved"
+        ? canSettleTaskShell(shell, status)
+        : stopped && settlesStoppedSideChat(shell, helper),
     canReopen:
       state === "resolved" &&
       shell?.settledAt != null &&
@@ -554,12 +576,12 @@ export function deriveEverythingTasks(
     if (task.update) task.runId = source.latestRunId;
     tasks.push(entry);
     // Its own job, still open: a tile. It sits in its own group, else in its owner's.
-    // A helper that stopped reported nothing and asks nothing: no tile, never a Done one.
+    // A helper that finished or stopped has no tile: its job reports for it, so no Done tile.
     if (
       job === key &&
       !child.settledAt &&
       child.settledOverride !== "settled" &&
-      !(helper && entry.stopped)
+      !(helper && task.state === "resolved")
     ) {
       const group = child.group ?? byKey.get(scopedThreadKey(owner))?.group ?? null;
       tiles.set(key, { task: place(child, task), helpers: [], group });

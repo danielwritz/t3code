@@ -832,7 +832,7 @@ describe("Everything queue", () => {
     expect(agentMade).toMatchObject([{ task: { threadId: launched.id, mark: "failed" } }]);
   });
 
-  it("gives no tile to a stopped direct helper of Everything, yet keeps every other stop", () => {
+  it("gives no tile to a finished or stopped direct helper of Everything, yet keeps every other", () => {
     const base = makeThreadFixture({ id: ThreadId.make("Launched"), title: "Launched" });
     const launched = {
       ...base,
@@ -843,9 +843,20 @@ describe("Everything queue", () => {
         root,
         helperOf("Lamps", { status: "interrupted" }),
         helperOf("Garden", { status: "cancelled" }),
-        // Not stopped: a finished helper is still a Done tile, and a failed one says Stopped.
+        // Finished or rolled back: Everything reports its result, so no Done tile either.
         helperOf("Weather"),
+        helperOf("Library", { status: "rolled_back" }),
+        // Not finished: a failed helper says Stopped, and one that asks or works keeps its tile.
         helperOf("Broken", { status: "failed" }),
+        helperOf("Shelves", {
+          status: "running",
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("q"),
+            kind: "user_input",
+            createdAt: at(1),
+          },
+        }),
+        helperOf("Lights", { status: "running" }),
         // Not helpers: work the user started and a top-level launched thread keep Stopped tiles.
         added("Mine", { status: "interrupted" }),
         launched,
@@ -857,12 +868,85 @@ describe("Everything queue", () => {
     expect(shown.sort()).toEqual([
       ["Broken", "failed", true],
       ["Launched", "failed", false],
+      ["Lights", "working", false],
       ["Mine", "failed", false],
-      ["Weather", "done", false],
+      ["Shelves", "needs", false],
     ]);
-    // The stopped helpers stay reachable in the lists.
+    // The finished and stopped helpers stay reachable in the lists.
     const listed = [...important, ...resolved].map((task) => task.title);
-    expect(listed).toEqual(expect.arrayContaining(["Lamps", "Garden"]));
+    expect(listed).toEqual(expect.arrayContaining(["Lamps", "Garden", "Weather", "Library"]));
+  });
+
+  it("keeps Done tiles for finished work that is not a direct helper of Everything", () => {
+    const base = makeThreadFixture({ id: ThreadId.make("Launched"), title: "Launched" });
+    // A top-level thread an agent launched: no parent and no owner tag, so its own job.
+    const launched = { ...base, source: { ...base.source, createdBy: "agent" as const } };
+    const other = makeThreadFixture({ id: ThreadId.make("Garden"), title: "Garden" });
+    const { tiles } = deriveEverythingTasks(
+      [root, launched, added("Mine"), other, helperOf("Weather", {}, other.id)],
+      owner,
+      "",
+    );
+    const shown = tiles.map((tile) => [tile.task.title, tile.task.mark, tile.helpers.length]);
+    // A finished helper of another thread never had a tile: it is not added to its owner's either.
+    expect(shown.sort()).toEqual([
+      ["Garden", "done", 0],
+      ["Launched", "done", 0],
+      ["Mine", "done", 0],
+    ]);
+  });
+
+  it("lets a stopped side chat settle from its tile, and no other stopped thread", () => {
+    const side = (title: string, source: Partial<OrchestrationV2ThreadShell> = {}) => {
+      const sideLineage = { ...lineage, sideChat: true };
+      return {
+        ...makeThreadFixture({ id: ThreadId.make(title), title, lineage: sideLineage }),
+        source: child(title, { lineage: sideLineage, status: "interrupted", ...source }),
+      };
+    };
+    const plainFork = (title: string) => ({
+      ...makeThreadFixture({ id: ThreadId.make(title), title, lineage }),
+      source: child(title, { status: "cancelled" }),
+    });
+    const top = makeThreadFixture({ id: ThreadId.make("Top"), title: "Top" });
+    const { tiles } = deriveEverythingTasks(
+      [
+        root,
+        side("Lamps"),
+        side("Garden", { status: "cancelled" }),
+        // A stopped side chat that still waits on an answer is held, as the server holds it.
+        side("Weather", {
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("q"),
+            kind: "user_input",
+            createdAt: at(1),
+          },
+        }),
+        // Not stopped: a finished side chat settles as any Done tile does.
+        side("Library", { status: "completed" }),
+        // Not side chats: a plain fork and a top-level thread the sidebar lists keep no Settle.
+        plainFork("Shelves"),
+        { ...top, source: { ...top.source, status: "interrupted" as const } },
+        added("Mine", { status: "interrupted" }),
+      ],
+      owner,
+      "",
+    );
+    const byTitle = Object.fromEntries(
+      tiles.map((tile) => [tile.task.title, [tile.task.mark, tile.task.canSettle]]),
+    );
+    expect(byTitle).toEqual({
+      Lamps: ["failed", true],
+      Garden: ["failed", true],
+      Weather: ["failed", false],
+      Library: ["done", true],
+      Shelves: ["failed", false],
+      Top: ["failed", false],
+      Mine: ["failed", false],
+    });
+    // Settled, it leaves the map.
+    const settled = { ...side("Lamps"), settledAt: "2026-12-15T10:00:00.000Z" };
+    expect(deriveEverythingTasks([root, settled], owner, "").tiles).toEqual([]);
   });
 
   it("keeps Pending Approval for an offline thread that waits on an approval, as the sidebar does", () => {
