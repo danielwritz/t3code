@@ -4,6 +4,8 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { reconcilePreviewServerSessions, resetPreviewStateForTests } from "~/previewStateStore";
+import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { render } from "../../../test/render";
 import { QuestionDesign } from "./DesignArea";
 import type { TurnEntry } from "./designArea.logic";
@@ -337,7 +339,7 @@ const mockupSvg = (color: string) =>
     `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#f5f1e8"/><circle cx="320" cy="150" r="68" fill="${color}"/><rect x="304" y="218" width="32" height="90" fill="#444"/></svg>`,
   )}`;
 
-it("shows a single visual big above the choices in Side by side, and keeps keys and Open page working", async () => {
+it("shows a single visual big above the choices in Side by side, and keeps keys and Show the browser working", async () => {
   const props = setup();
   const asked = {
     id: "mockup",
@@ -359,7 +361,7 @@ it("shows a single visual big above the choices in Side by side, and keeps keys 
       {...props}
       asked={asked}
       entries={[
-        { kind: "browser" },
+        { kind: "browser", tabId: null },
         { kind: "text", text: `![Porch lamp mockup](${mockupSvg("#c9a227")})` },
       ]}
     />,
@@ -370,7 +372,7 @@ it("shows a single visual big above the choices in Side by side, and keeps keys 
   expect(hero).not.toBeNull();
   await expect.element(area.getByRole("img", { name: "Porch lamp mockup" })).toBeVisible();
   await expect.element(area.getByText("Also shown", { exact: true })).not.toBeInTheDocument();
-  await expect.element(area.getByRole("button", { name: "Open page" })).toBeVisible();
+  await expect.element(area.getByRole("button", { name: "Show the browser" })).toBeVisible();
 
   const heroRect = hero!.getBoundingClientRect();
   const chooseRect = area
@@ -439,4 +441,73 @@ it("lays out two loose visuals beside each other on desktop, stacked on mobile, 
   await screen.rerender(<Opener {...props} entries={[{ kind: "text", text: pairedOnly }]} />);
   expect(area.element().querySelector("[data-design-shown-hero]")).toBeNull();
   await expect.element(area.getByText("Also shown", { exact: true })).not.toBeInTheDocument();
+});
+
+it("opens a browser-only question on the live tab, isolates keys inside it, and keeps Page first when both exist", async () => {
+  const props = setup();
+  window.localStorage.setItem(LAYOUT_KEY, JSON.stringify("board"));
+  reconcilePreviewServerSessions(thread, {
+    sessions: [],
+    serverEpoch: "garden-1",
+    revision: 1,
+  });
+  using _preview = {
+    [Symbol.dispose]: () => resetPreviewStateForTests(),
+  };
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <Opener {...props} entries={[{ kind: "browser", tabId: null }]} />
+    </AppAtomRegistryProvider>,
+  );
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  const area = page.getByRole("dialog", { name: QUESTION });
+
+  expect(area.element().querySelector("[data-live-browser]")).not.toBeNull();
+  await expect
+    .element(area.getByRole("button", { name: "Back to the options" }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect
+    .element(area.getByText("The browser tab for this question is closed.", { exact: true }))
+    .toBeVisible();
+  await expect.element(area.getByRole("button", { name: "Choose Brass" })).toBeVisible();
+
+  // Keys pressed inside the live browser area do not answer the question or close Design Area.
+  const openBrowser = area.getByRole("button", { name: "Open the thread's browser" });
+  (openBrowser.element() as HTMLElement).focus();
+  await userEvent.keyboard("1");
+  await userEvent.keyboard("{Escape}");
+  expect(props.onPick).not.toHaveBeenCalled();
+  await expect.element(area).toBeVisible();
+
+  // Back to the options leaves the live tab and switches the button to Show the browser.
+  await area.getByRole("button", { name: "Back to the options" }).click();
+  expect(area.element().querySelector("[data-live-browser]")).toBeNull();
+  await expect
+    .element(area.getByRole("button", { name: "Show the browser" }))
+    .toHaveAttribute("aria-pressed", "false");
+
+  // With both a rendered page and a browser tab, Page opens first and both controls stay available.
+  const next = { ...question, id: "bench", question: "Which bench goes by the pond?" };
+  await screen.rerender(
+    <AppAtomRegistryProvider>
+      <Opener {...props} asked={next} entries={[{ kind: "browser", tabId: null }, gardenPage]} />
+    </AppAtomRegistryProvider>,
+  );
+  await expect.element(pageArea).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Show the browser" })).toBeVisible();
+  await page.getByRole("button", { name: "Side by side" }).click();
+  await expect.element(page.getByRole("button", { name: "Open page" })).toBeVisible();
+  await page.getByRole("button", { name: "Show the browser" }).click();
+  expect(
+    page
+      .getByRole("dialog", { name: next.question })
+      .element()
+      .querySelector("[data-live-browser]"),
+  ).not.toBeNull();
+  expect(props.onPick).not.toHaveBeenCalled();
 });

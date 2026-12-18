@@ -40,3 +40,28 @@ it("presents a webview in the right panel sheet above the sheet, and its overlay
   expect(onFind).toHaveBeenCalledOnce();
   expect(onClose).not.toHaveBeenCalled();
 });
+
+it("lends a tab to a borrowing slot and takes it back when that slot closes", async () => {
+  const owner = () => useBrowserSurfaceStore.getState().byTabId["lent-tab"];
+  const slots = (borrowing: boolean) => (
+    <>
+      <BrowserSurfaceSlot tabId="lent-tab" visible className="h-40 w-40" />
+      {borrowing ? (
+        <div style={{ position: "fixed", left: 300, top: 0 }}>
+          <BrowserSurfaceSlot tabId="lent-tab" visible borrow zIndex={51} className="h-20 w-20" />
+        </div>
+      ) : null}
+    </>
+  );
+  await using screen = await render(slots(false));
+  expect(owner()?.rect).toMatchObject({ width: 160 });
+
+  await screen.rerender(slots(true));
+  expect(owner()).toMatchObject({ borrowed: true, zIndex: 51, rect: { x: 300, width: 80 } });
+  // A resize makes the panel present again, which must not take the tab back while it is lent.
+  window.dispatchEvent(new Event("resize"));
+  expect(owner()).toMatchObject({ borrowed: true, rect: { x: 300 } });
+
+  await screen.rerender(slots(false));
+  expect(owner()).toMatchObject({ borrowed: false, visible: true, rect: { width: 160 } });
+});
