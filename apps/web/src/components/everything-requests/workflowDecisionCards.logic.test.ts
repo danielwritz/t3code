@@ -2,7 +2,11 @@ import { EnvironmentId, type WorkflowQuestion, type WorkflowRun } from "@t3tools
 import type * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { reviseChoiceForNotes, workflowDecisionCards } from "./workflowDecisionCards.logic";
+import {
+  cardHeading,
+  reviseChoiceForNotes,
+  workflowDecisionCards,
+} from "./workflowDecisionCards.logic";
 
 const env = EnvironmentId.make("local");
 
@@ -200,5 +204,48 @@ describe("workflowDecisionCards", () => {
         },
       ]),
     ).toBeNull();
+  });
+});
+
+describe("cardHeading", () => {
+  const heading = (ownerTitle: string | null, title: string) => cardHeading({ ownerTitle, title });
+
+  it("shows the text once when the titles match apart from case, spaces and punctuation", () => {
+    expect(heading("Paint shop: color pick", "Paint shop, color pick")).toEqual({
+      owner: null,
+      title: "Paint shop, color pick",
+    });
+    expect(heading("Paint shop · color-pick", "paint shop color pick")).toEqual({
+      owner: null,
+      title: "Paint shop · color-pick",
+    });
+  });
+
+  it("shows the longer text once when one title starts with the other", () => {
+    expect(heading("Paint shop: color pick", "Paint shop, color pick for the front door")).toEqual({
+      owner: null,
+      title: "Paint shop, color pick for the front door",
+    });
+    expect(heading("Garden lamps: path and porch", "Garden lamps")).toEqual({
+      owner: null,
+      title: "Garden lamps: path and porch",
+    });
+  });
+
+  it("keeps both when they differ, and the title alone without an owner", () => {
+    expect(heading("Paint shop", "Which blue for the front door?")).toEqual({
+      owner: "Paint shop",
+      title: "Which blue for the front door?",
+    });
+    // Sharing a first word is not a repeat.
+    expect(heading("Paint shop", "Paint drying times")).toEqual({
+      owner: "Paint shop",
+      title: "Paint drying times",
+    });
+    expect(heading("Paint", "Painting the porch")).toEqual({
+      owner: "Paint",
+      title: "Painting the porch",
+    });
+    expect(heading(null, "Which blue?")).toEqual({ owner: null, title: "Which blue?" });
   });
 });

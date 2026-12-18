@@ -5,6 +5,7 @@ import {
 } from "@t3tools/shared/markdownLinks";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import * as DateTime from "effect/DateTime";
 
 type PictureSource = Exclude<MarkdownImageSource, { readonly _tag: "Blocked" }>;
 
@@ -458,4 +459,25 @@ export function designViews(input: {
           ? input.saved
           : "side";
   return { offered, shown };
+}
+
+const CARD_MARK = "\u0000card";
+
+/**
+ * The same step for a card asked from outside the thread, such as a workflow decision card:
+ * the last turn that started by `askedAt`, up to that moment.
+ */
+export function turnBeforeAt(
+  rows: ReadonlyArray<TurnRow & { readonly item: { readonly startedAt: DateTime.Utc | null } }>,
+  askedAt: number,
+  textOf: (itemId: string) => string | null,
+): TurnEntry[] {
+  const later = rows.findIndex(
+    ({ item }) => item.startedAt !== null && DateTime.toEpochMillis(item.startedAt) > askedAt,
+  );
+  const before = later === -1 ? rows : rows.slice(0, later);
+  const runId = before.findLast(({ item }) => item.runId !== null)?.item.runId ?? null;
+  // The card stands where a question would, so the turn reads exactly as a question's does.
+  const card = { item: { type: "user_input_request", id: CARD_MARK, runId, requestId: CARD_MARK } };
+  return turnBefore([...before, card], CARD_MARK, textOf);
 }

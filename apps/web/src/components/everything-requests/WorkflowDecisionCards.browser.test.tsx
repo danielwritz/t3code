@@ -457,3 +457,208 @@ describe("WorkflowDecisionCards Ask back", () => {
     expect(submitted).toEqual([]);
   });
 });
+
+const doorCard = (input: {
+  readonly clickOnly?: boolean;
+  readonly ownerTitle?: string;
+  readonly title?: string;
+  readonly pictures?: boolean;
+}) =>
+  workflowDecisionCards(env, {
+    runs: [makeRun("door-1", "Paint shop")],
+    questions: [
+      makeQuestion("door-1", {
+        title: input.title ?? "Paint shop, color pick for the front door",
+        kind: input.clickOnly ? "one-way" : "pick",
+        choices: ["Sage green", "Barn red"],
+        data: {
+          body: "Three door colors are in the thread.",
+          kind: input.clickOnly ? "one-way" : "pick",
+          clickOnly: input.clickOnly ?? false,
+          ownerThreadId: "thread-paint",
+          ownerThreadTitle: input.ownerTitle ?? "Paint shop: color pick",
+          choiceMeta: [
+            {
+              value: "Sage green",
+              recommended: true,
+              ...(input.pictures ? { preview: lampSvg("#7d9a6f") } : {}),
+            },
+            {
+              value: "Barn red",
+              recommended: false,
+              ...(input.pictures ? { preview: lampSvg("#8c2f2f") } : {}),
+            },
+          ],
+        },
+      }),
+    ],
+  });
+
+const DOOR_TITLE = "Paint shop, color pick for the front door";
+
+describe("WorkflowDecisionCards Design Area", () => {
+  it("opens the viewer from the card text and its title, never from its controls", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const { asked, onAskBack } = askBackRecorder();
+    const groups = doorCard({});
+    await using screen = await render(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async (input) => {
+          submitted.push(input);
+          return null;
+        }}
+        onAskBack={onAskBack}
+      />,
+    );
+    const area = page.getByRole("dialog", { name: DOOR_TITLE });
+    const note = screen.getByLabelText(`Note for ${DOOR_TITLE}`);
+
+    await note.click();
+    await note.fill("Is there a cheaper paint?");
+    await screen.getByRole("button", { name: "Ask back" }).click();
+    expect(asked).toHaveLength(1);
+    await screen.getByText(/Sent to/).click();
+    await screen.getByRole("button", { name: /Barn red/ }).click();
+    expect(submitted).toEqual([{ runId: "door-1", name: "decision", choice: "Barn red" }]);
+    await expect.element(area).not.toBeInTheDocument();
+
+    await screen.getByText("Three door colors are in the thread.").click();
+    await expect.element(area).toBeVisible();
+    await area.getByRole("button", { name: "Tasks" }).click();
+    await expect.element(area).not.toBeInTheDocument();
+
+    await screen.getByRole("button", { name: DOOR_TITLE }).click();
+    await expect.element(area).toBeVisible();
+  });
+
+  it("shows the card's own pictures first and picks from the viewer on a normal card", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const groups = doorCard({ pictures: true });
+    await using screen = await render(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async (input) => {
+          submitted.push(input);
+          return null;
+        }}
+      />,
+    );
+    await screen.getByText("Three door colors are in the thread.").click();
+    const area = page.getByRole("dialog", { name: DOOR_TITLE });
+    await expect.element(area.getByRole("img", { name: "Sage green" }).first()).toBeVisible();
+    await expect.element(area.getByRole("img", { name: "Barn red" }).first()).toBeVisible();
+    await area.getByRole("button", { name: "Choose Barn red" }).click();
+    expect(submitted).toEqual([{ runId: "door-1", name: "decision", choice: "Barn red" }]);
+  });
+
+  it("never answers or arms a one-way card from inside the viewer", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const groups = doorCard({ clickOnly: true, pictures: true });
+    await using screen = await render(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async (input) => {
+          submitted.push(input);
+          return null;
+        }}
+      />,
+    );
+    // Plain text in the confirm row keeps its job too.
+    await screen.getByRole("button", { name: "See Barn red big" }).click();
+    const big = page.getByRole("dialog", { name: DOOR_TITLE });
+    await big.getByRole("button", { name: "Choose Barn red" }).click();
+    await screen.getByText("Confirm Barn red?").click();
+    await expect.element(page.getByRole("dialog", { name: DOOR_TITLE })).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(page.getByRole("dialog", { name: DOOR_TITLE })).not.toBeInTheDocument();
+
+    await screen.getByText("Three door colors are in the thread.").click();
+    const area = page.getByRole("dialog", { name: DOOR_TITLE });
+    await expect.element(area.getByRole("img", { name: "Barn red" }).first()).toBeVisible();
+    await expect.element(area.getByRole("button", { name: "Choose Sage green" })).toBeDisabled();
+    await expect.element(area.getByRole("button", { name: "Choose Barn red" })).toBeDisabled();
+    await expect.element(area.getByText("Recommended")).not.toBeInTheDocument();
+    await userEvent.keyboard("1");
+    await userEvent.keyboard("2");
+    await area.getByRole("button", { name: "Tasks" }).click();
+
+    expect(submitted).toEqual([]);
+    await expect.element(screen.getByText("Confirm Sage green?")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Confirm Barn red?")).not.toBeInTheDocument();
+  });
+
+  it("offers no viewer without an owner thread", async () => {
+    const groups = paintCard({ clickOnly: false, owner: false });
+    await using screen = await render(
+      <WorkflowDecisionCardList cards={groups.active} onAnswer={async () => null} />,
+    );
+    await screen.getByText("Pick a paint color").click();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("button", { name: "Pick a paint color" }))
+      .not.toBeInTheDocument();
+  });
+});
+
+describe("WorkflowDecisionCards header and badge", () => {
+  it("shows a title that repeats its owner once", async () => {
+    const groups = doorCard({});
+    await using screen = await render(
+      <WorkflowDecisionCardList cards={groups.active} onAnswer={async () => null} />,
+    );
+    await expect.element(screen.getByRole("button", { name: DOOR_TITLE })).toBeVisible();
+    await expect.element(screen.getByText("Paint shop: color pick")).not.toBeInTheDocument();
+  });
+
+  it("shows a different owner as its own line above the title", async () => {
+    const groups = doorCard({ ownerTitle: "Garden shed", title: "Which blue for the door?" });
+    await using screen = await render(
+      <WorkflowDecisionCardList cards={groups.active} onAnswer={async () => null} />,
+    );
+    await expect.element(screen.getByText("Garden shed")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Which blue for the door?" }))
+      .toBeVisible();
+    await expect.element(screen.getByText(/Garden shed · /)).not.toBeInTheDocument();
+  });
+
+  it("wraps a long title instead of cutting it off", async () => {
+    const title =
+      "Paint shop, color pick for the front door, the side gate and the little shed by the pond";
+    const groups = doorCard({ ownerTitle: "Garden shed", title });
+    await using screen = await render(
+      <div style={{ width: 260 }}>
+        <WorkflowDecisionCardList cards={groups.active} onAnswer={async () => null} />
+      </div>,
+    );
+    const heading = screen.getByRole("button", { name: title });
+    await expect.element(heading).toBeVisible();
+    const element = heading.element() as HTMLElement;
+    expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth + 1);
+    expect(getComputedStyle(element).textOverflow).not.toBe("ellipsis");
+    expect(element.getBoundingClientRect().height).toBeGreaterThan(30);
+  });
+
+  it("puts the Recommended badge only on the recommended choice", async () => {
+    const groups = doorCard({});
+    await using screen = await render(
+      <WorkflowDecisionCardList cards={groups.active} onAnswer={async () => null} />,
+    );
+    await expect
+      .element(screen.getByRole("button", { name: /Sage green/ }).getByText("Recommended"))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /Barn red/ }).getByText("Recommended"))
+      .not.toBeInTheDocument();
+  });
+
+  it("shows no Recommended badge or highlight on a one-way card", async () => {
+    const groups = doorCard({ clickOnly: true });
+    await using screen = await render(
+      <WorkflowDecisionCardList cards={groups.active} onAnswer={async () => null} />,
+    );
+    await expect.element(screen.getByRole("button", { name: "Sage green" })).toBeVisible();
+    await expect.element(screen.getByText("Recommended")).not.toBeInTheDocument();
+  });
+});
