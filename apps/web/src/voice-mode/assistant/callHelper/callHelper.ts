@@ -739,9 +739,12 @@ export function createCallHelper(deps: CallHelperDeps) {
     void Promise.allSettled(jobs.map((d) => d.r.sending)).then(async () => {
       const kept = jobs.filter((d) => d.r.state !== "failed");
       if (closed || !kept.length) return;
+      const now = board();
       const text = secondLookNote({
         heard: words,
         at: deps.clock(atMs),
+        screen: now.screen,
+        talk: now.talk,
         jobs: kept.map(({ r, how, got }) => ({
           how,
           thread: r.thread,

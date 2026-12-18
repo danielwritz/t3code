@@ -59,7 +59,7 @@ const age = (ms: number, now: number) => {
   const s = Math.max(0, Math.round((now - ms) / 1000));
   return s < 60 ? `${s} s` : `${Math.round(s / 60)} min`;
 };
-const screenLine = (screen: ScreenNow | null) => {
+export const screenLine = (screen: ScreenNow | null) => {
   const title = screen?.title;
   // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
   if (!title && screen?.front === false) return "Screen: T3 not in front";
@@ -89,6 +89,10 @@ function stateWords(r: BoardRequest): string {
       return "working";
   }
 }
+
+/** A talk line for a model outside the helper: who said it aloud and what the user heard. */
+export const saidAloud = (t: TalkLine) =>
+  `${t.who === "user" ? "User" : "Voice"} said aloud: ${asHeard(t)}`;
 
 const threadOf = (input: BoardInput, r: BoardRequest) => (r.main ? input.title : r.thread);
 
@@ -154,7 +158,7 @@ export function boardText(input: BoardInput): string {
     out.push("Recent talk:");
     if (typed.length) {
       out.push(
-        "Typed lines are the user's own words, typed in the call's thread: use them like spoken words.",
+        "Typed lines are the user's own words, typed in the call's thread, which already has them: use them to understand the user, and never hand them off again.",
       );
     }
     for (const t of talk) out.push(t.line);
@@ -169,9 +173,7 @@ export function briefText(input: BoardInput, r: BoardRequest): string {
   const others = input.requests.filter(
     (o) => o.id !== r.id && !["cancelled", "done", "failed"].includes(o.state),
   );
-  const talk = input.talk
-    .slice(-6)
-    .map((t) => `${t.who === "user" ? "User" : "Voice"} said aloud: ${asHeard(t)}`);
+  const talk = input.talk.slice(-6).map(saidAloud);
   const words = r.words;
   return [
     `[Voice call request ${r.id}: "${r.topic}"]`,
@@ -289,6 +291,10 @@ export function cutNote(lines: ReadonlyArray<TalkLine>): string {
   if (!lines.length) return "";
   const one = (line: TalkLine) => {
     const heard = heardPart(line);
+    if (!heard && line.interrupted) {
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+      return `Your line was cut off; how much the user heard is not known: "${line.text}"`;
+    }
     // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
     if (!heard) return `The user did NOT hear this at all: "${line.text}"`;
     const unheard = line.text.slice(line.heardChars).trim();

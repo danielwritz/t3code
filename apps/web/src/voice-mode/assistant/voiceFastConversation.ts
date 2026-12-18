@@ -205,12 +205,16 @@ const callsWithHelper = new Map<string, CallHelper>();
 export const helperSpeaksForCall = (callId: string, threadId: string) =>
   callsWithHelper.get(callId)?.owns(threadId) ?? false;
 
-/** A line as the user heard it: an unplayed helper line was never said. */
-const heardLine = (entry: VoiceExchange): VoiceCallContextLine | null => {
+/** A whole line and how much of it played, so the note can say what the user heard and missed. */
+const heardLine = (entry: VoiceExchange): VoiceCallContextLine => {
   if (entry.role === "user") return { speaker: "user", text: entry.text };
   if (entry.spokenChars === undefined) return { speaker: "helper", text: entry.text };
-  const played = entry.text.slice(0, entry.spokenChars).trim();
-  return played ? { speaker: "helper", text: played, cutOff: true } : null;
+  return {
+    speaker: "helper",
+    text: entry.text,
+    heardChars: entry.spokenChars,
+    ...(entry.interruptionId === undefined ? {} : { interrupted: true }),
+  };
 };
 
 const addUsage = (
@@ -306,6 +310,9 @@ export function createFastConversation(deps: FastConversationDeps) {
           atMs: wallClock() - now() + entry.atMs,
           key: entry.atMs,
           ...(entry.spokenChars === undefined ? {} : { heardChars: entry.spokenChars }),
+          ...(entry.interruptionId === undefined || entry.role === "user"
+            ? {}
+            : { interrupted: true }),
         })),
       now: wallClock,
       clock: (atMs) =>
@@ -527,7 +534,6 @@ export function createFastConversation(deps: FastConversationDeps) {
       const lines = (isRequest ? transcript.slice(0, at) : transcript).flatMap(
         (entry, index): VoiceCallContextLine[] => {
           const line = heardLine(entry);
-          if (!line) return [];
           return [call.sent.has(index) ? { ...line, sent: true } : line];
         },
       );

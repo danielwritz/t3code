@@ -11,7 +11,7 @@ import {
 } from "./callHelper";
 import { SECOND_LOOK_HEADER } from "./callHelperSecondLook";
 import { readTags } from "./callHelperTags";
-import type { TalkLine } from "./callHelperWords";
+import { STT_WORDS_NOTE, type TalkLine } from "./callHelperWords";
 
 /** A call on "Garden plan" whose helper replies come from `script`, by turn. */
 function setup(
@@ -81,7 +81,12 @@ function setup(
 /** A hub call on "Everything" with the second look on; each note's reply is held for the test. */
 function hub(
   script: Array<string | Error>,
-  options: { readonly secondLook?: boolean; readonly title?: string } = {},
+  options: {
+    readonly secondLook?: boolean;
+    readonly title?: string;
+    readonly talk?: TalkLine[];
+    readonly screen?: CallHelperActions["screen"];
+  } = {},
 ) {
   const events: string[] = [];
   const notes: Array<{ text: string; reply: PromiseWithResolvers<LookSettled> }> = [];
@@ -94,12 +99,17 @@ function hub(
   const title = options.title ?? "Everything";
   const call = setup(
     script,
-    [],
+    options.talk ?? [],
     [
       { threadId: "hub", title },
       { threadId: "kites", title: "Kite club", state: "idle" },
     ],
-    { callThread: { threadId: "hub", title }, look, secondLook: options.secondLook ?? true },
+    {
+      callThread: { threadId: "hub", title },
+      look,
+      secondLook: options.secondLook ?? true,
+      ...(options.screen ? { screen: options.screen } : {}),
+    },
   );
   call.start.mockImplementation(async (input) => {
     events.push(`start:${input.title}`);
@@ -767,6 +777,35 @@ describe("call helper", () => {
     expect(call.contexts[0]).toContain('They did NOT hear: "The shed is done."');
   });
 
+  it("says how much was heard is not known when a stopped line measured nothing", async () => {
+    const call = setup(
+      ["Sure."],
+      [
+        {
+          who: "helper",
+          text: "The fence is green. The shed is done.",
+          atMs: 1,
+          heardChars: 0,
+          interrupted: true,
+        },
+        { who: "helper", text: "Lamps at 9.", atMs: 2, heardChars: 0 },
+      ],
+    );
+    await call.say("Wait");
+    const board = call.contexts[0] ?? "";
+    expect(board).toContain(
+      'You said aloud (9:15 AM): [CUT OFF; how much the user heard is not known: "The fence is green. The shed is done."]',
+    );
+    expect(board).toContain(
+      'Your line was cut off; how much the user heard is not known: "The fence is green. The shed is done."',
+    );
+    expect(board).not.toContain('NOT HEARD by the user: "The fence');
+    expect(board).not.toContain('did NOT hear this at all: "The fence');
+    // A line that never started is still never heard.
+    expect(board).toContain('[NOT HEARD by the user: "Lamps at 9."]');
+    expect(board).toContain('The user did NOT hear this at all: "Lamps at 9."');
+  });
+
   it("reports a cut-off line once, even when its call-clock time moves by 1 ms", async () => {
     let turn = 0;
     const call = setup(["Sure.", "Fine.", "Ok."], () => [
@@ -836,7 +875,10 @@ describe("call helper", () => {
     expect(board).toContain(
       'Its latest reply (on screen, not read aloud): "Shed painted, photos below."',
     );
-    expect(board).toContain("Typed lines are the user's own words");
+    expect(board).toContain(
+      "Typed lines are the user's own words, typed in the call's thread, which already has them: use them to understand the user, and never hand them off again.",
+    );
+    expect(board).not.toContain("use them like spoken words");
     // Oldest first, typed lines in their place.
     expect(board.indexOf("User said aloud")).toBeLessThan(board.indexOf("User typed"));
     expect(board.indexOf("User typed")).toBeLessThan(board.indexOf("You said aloud"));
@@ -938,6 +980,69 @@ describe("call helper second look", () => {
     // The note is no request of the user's: nothing on the board, nothing said.
     expect(call.helper.requests().map((r) => r.topic)).toEqual(["Sunday wind", "lamp list"]);
     expect(call.said).toEqual([]);
+  });
+
+  it("shows the second look the screen and the last 2 talk lines, labelled as the board does", async () => {
+    const words = "Make a lamp list";
+    const call = hub(['{work new "lamp list"} On it.'], {
+      talk: [
+        { who: "user", text: "How is the shed?", atMs: 1 },
+        { who: "helper", text: "The fence is green. The shed is done.", atMs: 2, heardChars: 19 },
+        { who: "user", text: words, atMs: 3 },
+      ],
+      screen: () => ({ title: "Kite club", front: true }),
+    });
+    await call.say(words);
+    await vi.advanceTimersByTimeAsync(0);
+    const note = call.notes[0]?.text ?? "";
+    expect(note).toContain('\nScreen: "Kite club" (in front)\n');
+    expect(note).toContain(
+      'Last talk on the call, oldest first:\nVoice said aloud: The fence is green. [CUT OFF. The user did not hear the rest: "The shed is done."]\nUser said aloud: Make a lamp list\n',
+    );
+    // Only the last 2 lines.
+    expect(note).not.toContain("How is the shed?");
+    expect(note.split(STT_WORDS_NOTE)).toHaveLength(2);
+  });
+
+  it("flattens and caps each second-look talk line, and says so when heard is not known", async () => {
+    const words = "Make a lamp list";
+    const call = hub(['{work new "lamp list"} On it.'], {
+      talk: [
+        {
+          who: "helper",
+          text: "The fence\nis green.",
+          atMs: 1,
+          heardChars: 0,
+          interrupted: true,
+        },
+        { who: "user", text: `${"lamp ".repeat(100)}${words}`, atMs: 2 },
+      ],
+    });
+    await call.say(words);
+    await vi.advanceTimersByTimeAsync(0);
+    const note = call.notes[0]?.text ?? "";
+    expect(note).toContain(
+      '\nVoice said aloud: [CUT OFF; how much the user heard is not known: "The fence is green."]\n',
+    );
+    const user = note.split("\n").find((line) => line.startsWith("User said aloud: lamp"));
+    expect(user?.length).toBe(300);
+    expect(user?.endsWith("…")).toBe(true);
+  });
+
+  it("falls back as the board does when the second look has no screen or talk", async () => {
+    const call = hub(['{work new "lamp list"} On it.']);
+    await call.say("Make a lamp list");
+    await vi.advanceTimersByTimeAsync(0);
+    const note = call.notes[0]?.text ?? "";
+    expect(note).toContain("\nScreen: no thread open\n");
+    expect(note).not.toContain("Last talk on the call");
+    expect(note).not.toContain("said aloud");
+    const behind = hub(['{work new "lamp list"} On it.'], {
+      screen: () => ({ title: "Kite club", front: false }),
+    });
+    await behind.say("Make a lamp list");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(behind.notes[0]?.text).toContain('\nScreen: T3 not in front; last showed "Kite club"\n');
   });
 
   it("names the words a thread got only when the turn was split between threads", async () => {

@@ -3,6 +3,14 @@
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 
 import { stripScreenThreadNote } from "../screenThread/screenThreadState";
+import {
+  heardPart,
+  isCut,
+  LINE_CHARS,
+  oneLine,
+  STT_WORDS_NOTE,
+  unheardPart,
+} from "./assistant/callHelper/callHelperWords";
 import type { VoiceReplyStyle } from "./voiceModeStore";
 
 // Each note is a standing note: it tells the agent the thread stays on a call for every turn that
@@ -64,12 +72,18 @@ const VOICE_TEXT_HINTS: ReadonlyArray<string> = [
   ...LEGACY_VOICE_TEXT_HINTS,
 ];
 
-/** One line of a call's conversation, as the user heard it. */
+/** One line of a call's conversation, with how much of it the user heard. */
 export interface VoiceCallContextLine {
   readonly speaker: "user" | "helper";
+  /** The whole line, played or not. */
   readonly text: string;
-  /** The helper was cut off; `text` is only what played. */
-  readonly cutOff?: boolean;
+  /**
+   * Set when the helper was stopped: how much of `text` played. 0 means it never played, unless
+   * `interrupted`: then how much played is not known.
+   */
+  readonly heardChars?: number;
+  /** Stopped while playing (barge-in, mute or a voice error); how much played is not measured. */
+  readonly interrupted?: boolean;
   /** A request an earlier hand-off already sent to the thread. */
   readonly sent?: boolean;
 }
@@ -85,21 +99,35 @@ export interface VoiceCallHandoffContext {
 }
 
 const CALL_CONTEXT_OPEN = "[Voice call context:";
-const CALL_CONTEXT_HEAD = `${CALL_CONTEXT_OPEN} what was said on this call before the request above, oldest first. The fast helper is the call's quick assistant for small talk; it does no work. This is background only: act on the request above.`;
+const CALL_CONTEXT_HEAD = `${CALL_CONTEXT_OPEN} what was said on this call before the request above, oldest first. "Voice" is the fast helper, the call's quick assistant for small talk; it does no work. This is background only: act on the request above.`;
 const CALL_CONTEXT_NONE = `${CALL_CONTEXT_OPEN} nothing was said on this call before the request above.]`;
 const CALL_CONTEXT_MAX_LINES = 20;
 const CALL_CONTEXT_MAX_CHARS = 2_400;
-const CALL_CONTEXT_LINE_CHARS = 300;
 
 const clockTime = (epochMs: number) =>
   new Date(epochMs).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
-const oneLine = (text: string) => {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > CALL_CONTEXT_LINE_CHARS
-    ? `${flat.slice(0, CALL_CONTEXT_LINE_CHARS - 1).trimEnd()}…`
-    : flat;
-};
+/** One line with the board's labels: who said it aloud, and what the user heard of it. */
+function contextLine(line: VoiceCallContextLine): string | null {
+  const text = oneLine(line.text);
+  if (!text) return null;
+  if (line.speaker === "user") {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+    return `User said aloud${line.sent ? " (already sent)" : ""}: ${text}`;
+  }
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  if (!isCut(line)) return `Voice said aloud: ${text}`;
+  const heard = oneLine(heardPart(line));
+  if (!heard && line.interrupted) {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+    return `Voice line, cut off (how much the user heard is not known): "${text}"`;
+  }
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  if (!heard) return `Voice line, never played (the user heard none of it): "${text}"`;
+  const unheard = oneLine(unheardPart(line), LINE_CHARS - heard.length);
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  return `Voice said aloud (cut off; heard: "${heard}" / not heard: "${unheard}")`;
+}
 
 /**
  * The call's earlier lines, sent after the request so the thread sees what it builds on. The
@@ -107,13 +135,7 @@ const oneLine = (text: string) => {
  * thread can tell "nothing was said" from "the history was lost".
  */
 export function voiceCallContextNote(context: VoiceCallHandoffContext): string {
-  const rendered = context.lines.flatMap((line) => {
-    const text = oneLine(line.text);
-    if (!text) return [];
-    const who =
-      line.speaker === "helper" ? "Fast helper" : line.sent ? "User (already sent)" : "User";
-    return [`${who}${line.cutOff ? " (cut off)" : ""}: ${text}`];
-  });
+  const rendered = context.lines.flatMap((line) => contextLine(line) ?? []);
   const kept: string[] = [];
   let chars = 0;
   for (let index = rendered.length - 1; index >= 0; index -= 1) {
@@ -132,6 +154,7 @@ export function voiceCallContextNote(context: VoiceCallHandoffContext): string {
   if (kept.length === 0 && gap === null) return CALL_CONTEXT_NONE;
   const dropped = rendered.length - kept.length;
   const body = [
+    ...(kept.some((line) => line.startsWith("User said aloud")) ? [STT_WORDS_NOTE] : []),
     ...(gap === null ? [] : [gap]),
     ...(dropped > 0 ? [`(${dropped} earlier lines left out)`] : []),
     ...kept,
