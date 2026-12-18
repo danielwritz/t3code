@@ -8,8 +8,8 @@ import { chromium } from "playwright";
 
 const distDir = NodeURL.fileURLToPath(new URL("../dist/", import.meta.url));
 const origin = "http://t3-boot.test";
-// With no server, the client retries its session for about 15s before it renders.
-const timeoutMs = 60_000;
+// With no server, non-transient 404 fails fast so the client mounts React without the 15s 503 retry loop.
+const timeoutMs = 30_000;
 
 if (!NodeFS.existsSync(NodePath.join(distDir, "index.html"))) {
   console.error(`No web build at ${distDir}. Run the web build first.`);
@@ -34,7 +34,7 @@ try {
       file.startsWith(distDir) && NodeFS.statSync(file, { throwIfNoEntry: false })?.isFile();
     if (isAsset) return route.fulfill({ path: file });
     if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/.well-known/")) {
-      return route.fulfill({ status: 503 });
+      return route.fulfill({ status: 404 });
     }
     return route.fulfill({ path: NodePath.join(distDir, "index.html") });
   });

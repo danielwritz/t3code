@@ -110,6 +110,13 @@ const unitTestProject = {
 const namedTestFiles = await cliTestFiles();
 const namesBrowserTest = namedTestFiles?.some((file) => /\.browser\.test\.tsx?$/.test(file));
 const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.test(file));
+// Heavy Office/PDF/SQL/TIFF/Diff/Clerk deps cost ~4s on cold Vitest browser pre-bundling;
+// only pre-bundle them when running the full suite or a test file that exercises those domains.
+const needsHeavyBrowserDeps =
+  !namedTestFiles ||
+  namedTestFiles.some((file) =>
+    /(?:office|docx|pptx|xlsx|excel|pdf|epub|markdown|diff|preview|clerk|sql|tiff)/i.test(file),
+  );
 
 // Hash checkout paths to ports 20000-23999; Vitest's fixed port collides under inherited strictPort.
 // Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
@@ -119,37 +126,46 @@ const browserTestProject = {
   extends: true,
   // Pre-bundle lazy browser and worker dependencies to avoid mid-run reloads.
   optimizeDeps: {
-    include: [
-      "vite-plus/test/browser",
-      "@base-ui/react/autocomplete",
-      "@effect/vitest",
-      "@pierre/diffs/ssr",
-      "effect/crypto",
-      "effect/testing",
-      "saxes",
-      "@noble/ciphers/aes.js",
-      "@noble/hashes/hmac.js",
-      "@noble/hashes/legacy.js",
-      "@noble/hashes/pbkdf2.js",
-      "@noble/hashes/sha2.js",
-      "@noble/hashes/utils.js",
-      "@betteroffice/docx/editor",
-      "@betteroffice/docx/layout",
-      "@betteroffice/docx/layout/render",
-      "@betteroffice/docx/yrs",
-      "@betteroffice/fonts",
-      "@betteroffice/pptx",
-      "@betteroffice/xlsx",
-      "@betteroffice/xlsx/headless",
-      "fast-xml-parser",
-      "parse5",
-      "entities",
-      "dompurify",
-      "jszip",
-      "pdfjs-dist",
-      "sql.js",
-      "tiff",
-    ],
+    include: needsHeavyBrowserDeps
+      ? [
+          "vite-plus/test/browser",
+          "@base-ui/react/autocomplete",
+          "@effect/vitest",
+          "@pierre/diffs/ssr",
+          "effect/crypto",
+          "effect/testing",
+          "saxes",
+          "@noble/ciphers/aes.js",
+          "@noble/hashes/hmac.js",
+          "@noble/hashes/legacy.js",
+          "@noble/hashes/pbkdf2.js",
+          "@noble/hashes/sha2.js",
+          "@noble/hashes/utils.js",
+          "@betteroffice/docx/editor",
+          "@betteroffice/docx/layout",
+          "@betteroffice/docx/layout/render",
+          "@betteroffice/docx/yrs",
+          "@betteroffice/fonts",
+          "@betteroffice/pptx",
+          "@betteroffice/xlsx",
+          "@betteroffice/xlsx/headless",
+          "fast-xml-parser",
+          "parse5",
+          "entities",
+          "dompurify",
+          "jszip",
+          "pdfjs-dist",
+          "sql.js",
+          "tiff",
+        ]
+      : [
+          "vite-plus/test/browser",
+          "@base-ui/react/autocomplete",
+          "@effect/vitest",
+          "effect/crypto",
+          "effect/testing",
+          "dompurify",
+        ],
   },
   test: {
     name: "browser",
@@ -438,18 +454,21 @@ export default defineConfig(({ command, mode }) => {
       bundledDev ? bundledDevStableNamesPlugin() : undefined,
     ],
     optimizeDeps: {
-      include: [
-        "@clerk/clerk-js",
-        "@clerk/react/internal",
-        "@pierre/diffs",
-        "@pierre/diffs/edit",
-        "@pierre/diffs/react",
-        "@pierre/diffs/worker/worker.js",
-        "@t3tools/client-runtime > @zip.js/zip.js/index-native.cjs",
-        "effect/Array",
-        "effect/Order",
-        "react-dom/client",
-      ],
+      include:
+        mode === "test" && !needsHeavyBrowserDeps
+          ? ["effect/Array", "effect/Order", "react-dom/client"]
+          : [
+              "@clerk/clerk-js",
+              "@clerk/react/internal",
+              "@pierre/diffs",
+              "@pierre/diffs/edit",
+              "@pierre/diffs/react",
+              "@pierre/diffs/worker/worker.js",
+              "@t3tools/client-runtime > @zip.js/zip.js/index-native.cjs",
+              "effect/Array",
+              "effect/Order",
+              "react-dom/client",
+            ],
     },
     define: {
       "import.meta.env.VITE_WS_URL": JSON.stringify(configuredWsUrl ?? ""),
