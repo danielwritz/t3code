@@ -24,6 +24,7 @@ import {
   dropRepeats,
   heardJobs,
   isSummaryAsk,
+  isQuestion,
   isVague,
   names,
   nounPhraseFromWords,
@@ -187,12 +188,21 @@ interface Did {
 
 const NEW_TASK =
   /^\s*(?:(?:ok(?:ay)?|and|also|now)[,\s]+)?(?:(?:a|one\s+more)\s+)?(?:new\s+(?:task|job|request)|start\s+(?:a\s+)?new\s+(?:task|job|one)|another\s+(?:task|job))\s*(?:[:,.-]|please\b)[\s:,.-]*/i;
+/** A plain yes to an offer, with nothing else asked. */
+const YES_WORD = String.raw`(yes|yeah|yep|sure|ok(ay)?|please|do it|go ahead|go for it|start it|i want (it|that))`;
+const SAYS_YES = new RegExp(String.raw`^\W*${YES_WORD}(\W+${YES_WORD})*[\s.!,]*$`, "i");
 const NEXT_STEP = /\b(then|after that|once (it|that|they|those|the)|next)\b/i;
 const STARTED_SAID =
   /\b(start(s|ed|ing)?|began|begun|on it|working on|under way|underway|running|sent)\b/i;
 const FOR_ALL = /\b(all|every|everyone|each|both|same for|the rest|them too|for them)\b/i;
 const NEWS_WORK = new Set(["work-new", "work-in", "work-same", "resume"]);
 const DOES = new Set([...NEWS_WORK, "stop"]);
+const NOT_STARTED = "I have not started that yet. Say it again if you want it.";
+const ENDED_SAID: Readonly<Partial<Record<string, string>>> = {
+  done: "was sent earlier and is done.",
+  failed: "failed earlier.",
+  cancelled: "was cancelled earlier.",
+};
 const STOP_REPEAT = "That's already off my list.";
 const STOP_ENDED = "That request already ended.";
 const STOP_QUEUED = "Dropped it before it started.";
@@ -246,7 +256,10 @@ export function createCallHelper(deps: CallHelperDeps) {
   let screen: string | null = null;
   let focus: { id: string | null; name: string } | null = null;
   let asking: { reqs: string[]; text: string } | null = null;
-  let ownAsk: { text: string } | null = null;
+  /** `start`: the words a fallback offered to start, for one following "yes". */
+  let ownAsk: { text: string; start?: string } | null = null;
+  /** The fallback line the last turn spoke, so it is never spoken twice in a row. */
+  let lastFallback: string | null = null;
   let lastVague: { words: string; did: string } | null = null;
   let lastQuiet: string | null = null;
   /** A second look's question the helper put to the user, until the user speaks again. */
@@ -764,9 +777,14 @@ export function createCallHelper(deps: CallHelperDeps) {
             text: asking.text,
           }
         : null;
+    const offered = ownAsk?.start && SAYS_YES.test(words.trim()) ? ownAsk.start : null;
+    if (ownAsk?.start) ownAsk = { text: ownAsk.text };
     const notes =
       (ownAsk
         ? `\n\nYour last turn asked the user: "${ownAsk.text}". If these words answer it, act on that answer too, also when they hold other jobs.`
+        : "") +
+      (offered
+        ? `\n\nThe user said yes to your offer to start: "${offered}". Do it now with the right work tag.`
         : "") +
       shortAnswerNote({ words, ownAsk: Boolean(ownAsk), lastVague, threadAsk }) +
       cutNote(cuts) +
@@ -810,13 +828,19 @@ export function createCallHelper(deps: CallHelperDeps) {
       ];
       speech = "Starting that as a new task.";
     }
+    // A yes to the fallback's offer starts the offered words, if the reply still started nothing.
+    if (offered && !tags.some((t) => DOES.has(t.kind))) {
+      tags = [{ kind: "work-new", ref: offered.replace(/[.!?]+$/, "").trim() }, ...tags];
+      speech = "Starting that now.";
+    }
     speech = dropNotes(speech).speech;
     // A refusal of something a thread could do: the call's own thread has the tools, so it does it.
     if (!tags.some((t) => DOES.has(t.kind)) && REFUSES.test(speech)) return handOff(words);
     // A spoken promise of work with no work in the turn: ask once more, then say what is true.
     const promised = tags.some((t) => DOES.has(t.kind))
       ? []
-      : workClaims(speech, { jobs: requests, atMs });
+      : workClaims(speech, { jobs: requests, atMs, words });
+    let fallback: string | null = null;
     if (promised.length && !signal.aborted) {
       let again: string | null = null;
       try {
@@ -839,25 +863,45 @@ export function createCallHelper(deps: CallHelperDeps) {
         read2 &&
         !read2.guard &&
         (read2.tags.some((t) => DOES.has(t.kind)) ||
-          !workClaims(read2.speech, { jobs: requests, atMs }).length)
+          !workClaims(read2.speech, { jobs: requests, atMs, words }).length)
       ) {
         read = read2;
         tags = read2.tags;
         speech = read2.speech;
         raw = again ?? raw;
       } else {
+        // Say what is true: a job the words name that already ended is told as ended.
+        const ended = requests.filter(
+          (q) =>
+            !q.kid && ENDED_SAID[q.state] && (names(words, q) || promised.some((s) => names(s, q))),
+        );
         const runningNow = requests.filter((q) => q.state === "working" && !q.kid && !q.main);
-        speech = runningNow.length
-          ? `Nothing new started. Running now: ${runningNow.map((q) => q.short).join(", ")}.`
-          : "I have not started that yet. Say it again if you want it.";
+        fallback = ended.length
+          ? [
+              ...(isQuestion(words) ? [] : ["Nothing new started."]),
+              ...ended.map((q) => `"${q.short}" ${ENDED_SAID[q.state]}`),
+            ].join(" ")
+          : runningNow.length
+            ? `Nothing new started. Running now: ${runningNow.map((q) => q.short).join(", ")}.`
+            : NOT_STARTED;
+        if (fallback === lastFallback) {
+          lastFallback = null;
+          return handOff(words);
+        }
+        speech = fallback;
       }
     }
+    lastFallback = fallback;
     if (signal.aborted) return { speech: "", hold: false, handoff: false };
     ({ tags, speech } = keepShortAnswer(tags, speech, words));
     const quietOnly =
       tags.length > 0 && tags.every((t) => t.kind === "quiet" || t.kind === "silent");
     if (!quietOnly) {
-      ownAsk = tags.some((t) => t.kind === "ask") ? { text: speech } : null;
+      ownAsk = tags.some((t) => t.kind === "ask")
+        ? { text: speech }
+        : fallback === NOT_STARTED
+          ? { text: speech, ...(isQuestion(words) ? {} : { start: words }) }
+          : null;
       lastVague =
         isVague(words) &&
         !ownAsk &&

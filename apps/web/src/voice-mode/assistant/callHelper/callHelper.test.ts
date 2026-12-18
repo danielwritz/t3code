@@ -598,6 +598,143 @@ describe("call helper", () => {
     expect(call.started).toEqual([]);
   });
 
+  /** A call where "paint shop note" was sent and its thread is done. */
+  async function doneJob(script: string[]) {
+    const call = setup([
+      '{work new "paint shop note"} On it.',
+      "{told R1} Your note reached the Paint shop thread. Both parts went through.",
+      ...script,
+    ]);
+    await call.say("Send a note to the paint shop");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", {
+      kind: "done",
+      text: "Spoken: Both parts went through.",
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    return call;
+  }
+
+  it("speaks a true line about a done job as is, without asking again", async () => {
+    const call = await doneJob(["Yes, I sent it straight to the Paint shop thread."]);
+    const asked = call.contexts.length;
+    const reply = await call.say("Wait, so you did send it straight to that thread?");
+    expect(reply.speech).toBe("Yes, I sent it straight to the Paint shop thread.");
+    expect(call.contexts).toHaveLength(asked + 1);
+  });
+
+  it("never says a done job has not started: it says the job is done", async () => {
+    const call = await doneJob([
+      "I'll send it to the Paint shop thread.",
+      "I'll send it to the Paint shop thread.",
+    ]);
+    const reply = await call.say("Did that go to the paint shop?");
+    expect(reply.speech).toMatch(/^"[^"]+" was sent earlier and is done\.$/);
+    expect(call.started).toHaveLength(1);
+  });
+
+  it("says nothing new started when the user asked to send done work again", async () => {
+    const call = await doneJob([
+      "I'll send it to the Paint shop thread.",
+      "I'll send it to the Paint shop thread.",
+    ]);
+    const reply = await call.say("Send the paint shop note once more");
+    expect(reply.speech).toMatch(/^Nothing new started\. "[^"]+" was sent earlier and is done\.$/);
+    expect(call.started).toHaveLength(1);
+  });
+
+  it("starts the offered work on a yes, and the model's own tag wins", async () => {
+    const call = setup([
+      "Started the shed plan.",
+      "Started the shed plan.",
+      '{work new "shed plan"} On it.',
+    ]);
+    await call.say("Plan the shed");
+    const reply = await call.say("Yes. Yes, I want that.");
+    expect(call.contexts.at(-1)).toContain(
+      'The user said yes to your offer to start: "Plan the shed".',
+    );
+    expect(reply.speech).toBe("On it.");
+    expect(call.started.map((s) => s.title)).toEqual(["Shed plan"]);
+  });
+
+  it("starts the offered words itself when the reply to the yes still starts nothing", async () => {
+    const call = setup(["Started the shed plan.", "Started the shed plan.", "Sure."]);
+    await call.say("Plan the shed");
+    const reply = await call.say("Do it");
+    expect(reply.speech).toBe("Starting that now.");
+    expect(call.started).toHaveLength(1);
+    expect(call.started[0]?.text).toContain("Plan the shed");
+  });
+
+  it("starts nothing for a no, a yes with no offer, or a yes after the offer moved on", async () => {
+    for (const words of [
+      "No, leave it",
+      "Okay, never mind.",
+      "Okay, forget it.",
+      "Please leave it.",
+      "Okay, what is running now?",
+      "Sure, but first tell me the time.",
+    ]) {
+      const no = setup(["Started the shed plan.", "Started the shed plan.", "Okay."]);
+      await no.say("Plan the shed");
+      expect((await no.say(words)).speech).toBe("Okay.");
+      expect(no.started).toEqual([]);
+    }
+
+    const asked = setup(["Started the shed plan.", "Started the shed plan.", "Okay."]);
+    await asked.say("Did you plan the shed?");
+    await asked.say("Yes");
+    expect(asked.started).toEqual([]);
+    expect(asked.contexts.at(-1)).not.toContain("said yes to your offer");
+
+    const plain = setup(["Sure thing."]);
+    await plain.say("Yes");
+    expect(plain.started).toEqual([]);
+    expect(plain.contexts[0]).not.toContain("said yes to your offer");
+
+    const later = setup(["Started the shed plan.", "Started the shed plan.", "Noon.", "Okay."]);
+    await later.say("Plan the shed");
+    await later.say("What time is it?");
+    await later.say("Yes");
+    expect(later.started).toEqual([]);
+    expect(later.contexts.at(-1)).not.toContain("said yes to your offer");
+  });
+
+  it("hands the words to the call thread rather than say the same fallback twice", async () => {
+    const call = setup(Array.from({ length: 4 }, () => "Started the shed plan."));
+    const first = await call.say("Plan the shed");
+    expect(first.speech).toBe("I have not started that yet. Say it again if you want it.");
+    const second = await call.say("Wait, what about the shed?");
+    expect(second).toEqual({ speech: "", hold: false, handoff: true });
+    expect(call.followed).toEqual(["garden"]);
+  });
+
+  it("speaks a fallback again when another line came between, or the line differs", async () => {
+    const between = setup([
+      "Started the shed plan.",
+      "Started the shed plan.",
+      "Noon.",
+      "Started the shed plan.",
+      "Started the shed plan.",
+    ]);
+    await between.say("Plan the shed");
+    await between.say("What time is it?");
+    const again = await between.say("Plan the shed");
+    expect(again.speech).toBe("I have not started that yet. Say it again if you want it.");
+
+    const other = await doneJob([
+      "Started the shed plan.",
+      "Started the shed plan.",
+      "I'll send it to the Paint shop thread.",
+      "I'll send it to the Paint shop thread.",
+    ]);
+    expect((await other.say("Plan the shed")).speech).toBe(
+      "I have not started that yet. Say it again if you want it.",
+    );
+    expect((await other.say("Did that go to the paint shop?")).handoff).toBe(false);
+  });
+
   it("holds an unfinished thought, and says nothing for a bare reaction", async () => {
     const call = setup(["{quiet}", '{work new "lamp overlap"} On it.', "Glad it helps."]);
     expect(await call.say("Obviously, if we get the other")).toEqual({
