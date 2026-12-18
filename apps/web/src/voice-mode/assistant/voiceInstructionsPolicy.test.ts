@@ -20,6 +20,29 @@ describe("isHoldOrUnfinished", () => {
   ])("%j -> %s", (utterance, expected) => {
     expect(isHoldOrUnfinished(utterance)).toBe(expected);
   });
+
+  it("holds every quiet or unfinished synthetic turn", () => {
+    for (const utterance of [
+      "Open the garden thread actually I meant",
+      "Please just listen while I work this out",
+      "I'd like to start a call in",
+      "Stay quiet for now",
+      "Tell the garden team to",
+      "I need a second to think",
+      "Hold on while I look",
+      "Don't respond yet",
+      "Wait I'm still reading this",
+      "Let me finish",
+      "Hang on a moment",
+      "Can you move the call to the",
+      "Did the librarian reply about",
+      "Take me to the next one unless",
+      "Switch back to",
+      "What I was going to ask is",
+    ]) {
+      expect(isHoldOrUnfinished(utterance), utterance).toBe(true);
+    }
+  });
 });
 
 describe("isSilentReply", () => {

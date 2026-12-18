@@ -25,10 +25,10 @@ import { VoiceSettingsPopover } from "./VoiceSettingsPopover";
 import { VoiceUserMessageContent } from "./VoiceUserMessageContent";
 import {
   ORB_CANVAS,
-  ORB_PRESET,
   buildWavePath,
   readBarHalfHeights,
   readWavePeak,
+  waveAmplitude,
 } from "./voiceOrbModel";
 
 const envId = "env-local" as EnvironmentId;
@@ -50,8 +50,14 @@ function useCleanVoiceStore(): Disposable {
   };
 }
 
+async function ensureDesktopViewport() {
+  if (window.innerWidth === 1280 && window.innerHeight === 800) return;
+  await page.viewport(1280, 800);
+}
+
 describe("Voice Mode UI indicators & mute controls", () => {
   it("shows idle Voice button in header, joins call on click, shows speaking & muted states", async () => {
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     await using _screen = await render(
       <div>
@@ -112,6 +118,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("supports multiple concurrent voice threads with distinct listening vs watching indicators", async () => {
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     await using _screen = await render(
       <div>
@@ -151,6 +158,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("draws a distinct mouth and colour for every orb state", async () => {
+    await ensureDesktopViewport();
     const states = [
       "idle",
       "user-speaking",
@@ -226,7 +234,6 @@ describe("Voice Mode UI indicators & mute controls", () => {
     });
 
     // Daniel's preset: a 48px shape with 12px of mouth overhang on a 72×56 canvas, 3px strokes.
-    await page.viewport(1280, 800);
     const box = orb("speaking").getBoundingClientRect();
     expect(box.width).toBe(72);
     expect(box.height).toBe(56);
@@ -239,11 +246,14 @@ describe("Voice Mode UI indicators & mute controls", () => {
     );
     // A full speaking wave reaches past the old 15.5px cap yet stays inside the canvas.
     expect(wavePeak("speaking")).toBeLessThan(ORB_CANVAS.cy - 1.5);
+    const peakAmplitude = Math.max(
+      ...Array.from({ length: 64 }, (_, i) => waveAmplitude("speaking", 1, i * 0.1)),
+    );
     const maxSampledPeak = Math.max(
       ...Array.from({ length: 16 }, (_, i) =>
         readWavePeak(
           buildWavePath({
-            amplitude: ORB_PRESET.waveMaxAmp,
+            amplitude: peakAmplitude,
             phase: (i / 16) * Math.PI * 2,
             palette: "peach",
             frame: 0,
@@ -257,6 +267,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("pairs any colour with any shape", async () => {
+    await ensureDesktopViewport();
     await using _screen = await render(
       <div>
         <VoiceOrbGlyph palette="cyan" shape="hexagon" state="idle" />
@@ -284,6 +295,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("picks orb shapes and colours in Settings → Voice and shows them live", async () => {
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     await using screen = await render(<VoiceOrbAppearanceSettings />);
     const settings = () => useVoiceModeStore.getState().settings;
@@ -350,6 +362,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("shows each Thread Voice session as its own coloured orb; the … button opens full cards that pin", async () => {
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
     useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
@@ -503,7 +516,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("drags the orb cluster within the viewport and a double-click on the grip sends it home", async () => {
-    await page.viewport(1280, 800);
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
     useVoiceModeStore.getState().setMicMuted(true);
@@ -560,6 +573,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("clicks a Thread Voice orb to mute and unmute the mic in one click without opening a popover", async () => {
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
     // Mute before render so headless browser does not prompt for a real mic before the click.
@@ -611,6 +625,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   };
 
   it("hovering an orb shows a small card: the call's name, Mute or Unmute, and Hang up", async () => {
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     const garden = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Garden" });
     const library = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
@@ -657,6 +672,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("says under the orbs and in the card who has the words after the fast helper", async () => {
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     const store = () => useVoiceModeStore.getState();
     const handOffAt = new Date("2026-06-01T21:00:00Z").getTime();
@@ -687,6 +703,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("moves a call from its card to the thread on screen and back to Everything, mute kept", async () => {
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Everything" });
     // Muted, so the headless browser never asks for a mic or plays the spoken line.
@@ -731,6 +748,7 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("starting a second call, clicking orbs, and hanging up keeps only the chosen orb live", async () => {
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     const first = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Garden" });
     useVoiceModeStore.getState().setMicMuted(true);
@@ -870,6 +888,7 @@ function useCleanTranscripts(): Disposable {
 
 describe("Voice turns in the timeline", () => {
   it("shows a Direct Provider Audio turn as its transcript with the clip tucked away", async () => {
+    await ensureDesktopViewport();
     using _transcripts = useCleanTranscripts();
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
     useVoiceTranscriptStore.getState().setReadyTranscript(
@@ -910,6 +929,7 @@ describe("Voice turns in the timeline", () => {
   });
 
   it("shows a pending note, offers Transcribe for an old clip, and strips the concise hint", async () => {
+    await ensureDesktopViewport();
     using _transcripts = useCleanTranscripts();
     useVoiceTranscriptStore
       .getState()
@@ -938,6 +958,7 @@ describe("Voice turns in the timeline", () => {
   });
 
   it("transcribes an old clip on request and shows a gentle note when no speech model is ready", async () => {
+    await ensureDesktopViewport();
     using _transcripts = useCleanTranscripts();
     const clip = {
       type: "file" as const,
@@ -990,6 +1011,7 @@ describe("Voice turns in the timeline", () => {
   });
 
   it("lets Transcribe ask again after the clip's URL lookup failed", async () => {
+    await ensureDesktopViewport();
     using _transcripts = useCleanTranscripts();
     const seen: string[] = [];
     let lookups = 0;
@@ -1034,6 +1056,7 @@ describe("Voice turns in the timeline", () => {
   });
 
   it("offers the new pause lengths and the Stitch pauses switch", async () => {
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     await using _screen = await render(
       <VoiceSettingsPopover
@@ -1077,6 +1100,7 @@ describe("Voice turns in the timeline", () => {
   });
 
   it("shows a Screen captured status pill near the voice orb for 0, 1, and 2 marks and clears cleanly", async () => {
+    await ensureDesktopViewport();
     using _voiceStore = useCleanVoiceStore();
     await act(async () => {
       useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Garden Lamps" });
