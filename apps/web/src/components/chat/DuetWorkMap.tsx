@@ -287,16 +287,18 @@ function MarkChips({
   tiles,
   hidden,
   toggle,
+  needs,
   children,
 }: {
   tiles: readonly DuetTile[];
   hidden: ReadonlySet<string>;
   toggle: (id: string) => void;
+  needs?: number | undefined;
   children?: ReactNode;
 }) {
   const gt = useGT();
   const words = useMarkWords();
-  const counts = countMarks(tiles);
+  const counts = { ...countMarks(tiles), ...(needs === undefined ? {} : { needs }) };
   return (
     <MapChips
       label={gt`Show threads that are`}
@@ -354,6 +356,7 @@ export function DuetWorkMap({
   selected,
   mail,
   chips,
+  needs,
   children,
 }: {
   tiles: readonly DuetTile[];
@@ -367,6 +370,8 @@ export function DuetWorkMap({
   mail: ReadonlyMap<string, readonly Mail[]>;
   /** Sits at the end of the chips. */
   chips?: ReactNode;
+  /** The Needs you chip's count, the same number as the Needs you heading. */
+  needs?: number | undefined;
   /** The sections between the chips and the tiles. */
   children?: ReactNode;
 }) {
@@ -374,7 +379,7 @@ export function DuetWorkMap({
   return (
     <>
       {tiles.length > 0 && (
-        <MarkChips tiles={tiles} hidden={hidden} toggle={toggle}>
+        <MarkChips tiles={tiles} hidden={hidden} toggle={toggle} needs={needs}>
           {chips}
         </MarkChips>
       )}

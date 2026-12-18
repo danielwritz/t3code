@@ -328,3 +328,18 @@ export function sameRequestNotices(
     })
   );
 }
+
+/**
+ * How many threads and helpers need the user: Needs you and its chip share this number. A thread
+ * with two cards counts once; a workflow decision with no thread counts on its own.
+ */
+export function needsThreadCount(
+  waits: ReadonlyArray<{ readonly thread: ScopedThreadRef }>,
+  decisions: ReadonlyArray<{ readonly key: string; readonly ownerThread: ScopedThreadRef | null }>,
+) {
+  const at = (ref: ScopedThreadRef) => `thread\u0000${ref.environmentId}\u0000${ref.threadId}`;
+  return new Set([
+    ...waits.map((wait) => at(wait.thread)),
+    ...decisions.map((card) => (card.ownerThread ? at(card.ownerThread) : `card\u0000${card.key}`)),
+  ]).size;
+}

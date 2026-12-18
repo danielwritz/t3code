@@ -89,6 +89,7 @@ import {
   everythingRequestNotices,
   everythingRequestThreads,
   everythingSnoozed,
+  needsThreadCount,
   sameRequestCards,
   sameRequestNotices,
   sameSnoozedNeeds,
@@ -176,6 +177,8 @@ export function useEverythingNeeds(everything: ScopedThreadRef | null) {
     snoozed,
     workflowDecisions,
     count: cards.length + notices.length + workflowDecisions.active.length,
+    /** Threads and helpers, not cards: the number Needs you and its chip show. */
+    threads: needsThreadCount([...cards, ...notices], workflowDecisions.active),
   };
 }
 

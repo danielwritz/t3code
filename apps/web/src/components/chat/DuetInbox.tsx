@@ -135,6 +135,7 @@ function InboxView({
         open={open}
         selected={selected}
         mail={mail.byJob}
+        needs={needs.threads}
         chips={
           mail.toRead > 0 && (
             <span className="ms-auto flex items-center gap-1.5 text-xs text-info-foreground">
@@ -146,10 +147,10 @@ function InboxView({
       >
         <h2 className={cn(heading, "mt-4")}>
           <T>Needs you</T>
-          {needs.count > 0 && (
+          {needs.threads > 0 && (
             <>
               <span aria-hidden>·</span>
-              <span className="text-warning-foreground tabular-nums">{needs.count}</span>
+              <span className="text-warning-foreground tabular-nums">{needs.threads}</span>
             </>
           )}
         </h2>
