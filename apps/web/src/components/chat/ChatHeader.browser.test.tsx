@@ -22,16 +22,17 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
 }));
 
 import { render } from "../../../test/render";
+import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { ChatHeader } from "./ChatHeader";
 
-function header(title: string) {
+function header(title: string, isServerThread = true) {
   return (
     <>
       <ChatHeader
         activeThreadEnvironmentId={EnvironmentId.make("environment")}
         activeThreadId={ThreadId.make("thread")}
         activeThreadTitle={title}
-        isServerThread
+        isServerThread={isServerThread}
         activeProject={null}
         parentThreadLink={null}
         onOpenThread={() => {}}
@@ -85,3 +86,22 @@ it.each(["blur", "Enter"] as const)(
     expect(persisted.title).toBe("My edited title");
   },
 );
+
+// a new thread can start by talking. The call starts on the draft; nothing is created yet.
+it("offers a call on a draft thread and starts it without creating the thread", async () => {
+  persisted.title = "untouched";
+  await using screen = await render(header("New thread", false));
+  const call = screen.getByRole("button", { name: "Start a call" });
+  await expect.element(call).toBeInTheDocument();
+  await call.click();
+  const key = Object.keys(useVoiceModeStore.getState().sessions).find((k) => k.includes("thread"));
+  expect(key).toBeDefined();
+  await expect.element(screen.getByRole("button", { name: /End call/ })).toBeInTheDocument();
+  expect(persisted.title).toBe("untouched");
+  useVoiceModeStore.getState().leaveAll();
+});
+
+it("still offers a call on a server thread", async () => {
+  await using screen = await render(header("Garden lamps"));
+  await expect.element(screen.getByRole("button", { name: "Start a call" })).toBeInTheDocument();
+});

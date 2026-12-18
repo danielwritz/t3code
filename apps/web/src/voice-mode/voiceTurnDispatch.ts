@@ -17,11 +17,13 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
+import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { encodeSpeechPcm16 } from "@t3tools/shared/speech";
 
 import { mSource as m, msg } from "gt-react";
 
 import { newMessageId } from "../lib/utils";
+import { resolveDraftFirstSend, sendToThreadOrDraft } from "../lib/draftFirstSend";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
 import { readPreparedConnection } from "../state/session";
@@ -65,6 +67,8 @@ export interface VoiceDispatchDrivers {
   readonly startTurn: (input: StartTurnInput, fallbackMessage: string) => Promise<void>;
   readonly transcribeInBackground: VoiceBackgroundTranscriber;
   readonly newMessageId: typeof newMessageId;
+  /** A draft's first-send settings, when the call's thread is still an unsent draft. */
+  readonly resolveDraft: typeof resolveDraftFirstSend;
 }
 
 export interface VoiceDispatchContext {
@@ -278,6 +282,7 @@ const DEFAULT_DISPATCH_DRIVERS: VoiceDispatchDrivers = {
   startTurn: startTurnViaAtom,
   transcribeInBackground: transcribeVoiceClipInBackground,
   newMessageId,
+  resolveDraft: (threadRef) => resolveDraftFirstSend(threadRef),
 };
 
 /**
@@ -388,25 +393,28 @@ export async function dispatchVoiceUtterance(
     const threadId = context.threadRef.threadId;
     traceHandoff({ threadId, route: "direct-audio", request: "", history: null, content: text });
     try {
-      await drivers.startTurn(
-        {
-          environmentId: context.threadRef.environmentId,
-          input: {
-            threadId: context.threadRef.threadId,
-            message: {
-              messageId,
-              role: "user",
-              text,
-              attachments: [attachment],
-            },
-            ...(context.modelSelection ? { modelSelection: context.modelSelection } : {}),
-            runtimeMode,
-            interactionMode: DEFAULT_INTERACTION_MODE,
-            dispatchMode,
+      await sendToThreadOrDraft({
+        threadRef: context.threadRef,
+        titleSeed: deriveThreadTitleSeed({ text: "", attachments: [attachment] }),
+        turn: (draft) => ({
+          threadId: context.threadRef.threadId,
+          message: {
+            messageId,
+            role: "user",
+            text,
+            attachments: [attachment],
           },
-        },
-        "Could not send voice clip to thread.",
-      );
+          ...(context.modelSelection ? { modelSelection: context.modelSelection } : {}),
+          runtimeMode,
+          interactionMode: DEFAULT_INTERACTION_MODE,
+          dispatchMode,
+          ...(draft
+            ? { modelSelection: draft.modelSelection, runtimeMode: draft.runtimeMode }
+            : {}),
+        }),
+        send: (target) => drivers.startTurn(target, "Could not send voice clip to thread."),
+        resolve: drivers.resolveDraft,
+      });
     } catch (error) {
       background.abort();
       throw error;
@@ -479,25 +487,26 @@ export async function dispatchVoiceUtterance(
   const history = callContext ?? null;
   traceHandoff({ threadId, route: transcribed.route, request, history, content: outgoingText });
 
-  await drivers.startTurn(
-    {
-      environmentId: context.threadRef.environmentId,
-      input: {
-        threadId: context.threadRef.threadId,
-        message: {
-          messageId: drivers.newMessageId(),
-          role: "user",
-          text: outgoingText,
-          attachments: [],
-        },
-        ...(context.modelSelection ? { modelSelection: context.modelSelection } : {}),
-        runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
-        dispatchMode,
+  await sendToThreadOrDraft({
+    threadRef: context.threadRef,
+    titleSeed: deriveThreadTitleSeed({ text: transcribed.text, attachments: [] }),
+    turn: (draft) => ({
+      threadId: context.threadRef.threadId,
+      message: {
+        messageId: drivers.newMessageId(),
+        role: "user",
+        text: outgoingText,
+        attachments: [],
       },
-    },
-    "Could not send voice message to thread.",
-  );
+      ...(context.modelSelection ? { modelSelection: context.modelSelection } : {}),
+      runtimeMode,
+      interactionMode: DEFAULT_INTERACTION_MODE,
+      dispatchMode,
+      ...(draft ? { modelSelection: draft.modelSelection, runtimeMode: draft.runtimeMode } : {}),
+    }),
+    send: (target) => drivers.startTurn(target, "Could not send voice message to thread."),
+    resolve: drivers.resolveDraft,
+  });
 
   return {
     route: transcribed.route,

@@ -54,6 +54,14 @@ export function useRememberedWorktreeRepositories(
   );
 }
 
+/** The same choice outside React, read when a voice call's first send creates a draft's thread. */
+export function readRememberedWorktreeRepositories(project: {
+  readonly environmentId: EnvironmentId;
+  readonly id: ProjectId;
+}): ReadonlyArray<string> | undefined {
+  return useWorktreeRepositoryChoiceStore.getState().chosenByProject[projectKey(project)];
+}
+
 /** Empty until the user names one: each repository then starts from its own default branch. */
 export function useWorktreeBaseBranch(
   project: { readonly environmentId: EnvironmentId; readonly id: ProjectId } | null,

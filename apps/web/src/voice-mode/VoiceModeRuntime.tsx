@@ -51,6 +51,8 @@ import { moveVoiceCallBySpeech, openAppVoiceThreadBySpeech } from "./voiceCallIn
 import { createVoiceToneTracker } from "./voiceTone";
 import { voiceCallContextNote } from "./voiceMessageFormat";
 import { dispatchVoiceUtterance } from "./voiceTurnDispatch";
+import { useComposerDraftStore } from "../composerDraftStore";
+import { resolveDraftFirstSend } from "../lib/draftFirstSend";
 
 export interface VoiceRuntimeDrivers {
   readonly readThreadProjection?: (
@@ -163,8 +165,15 @@ function VoiceThreadWatcher({
   readonly drivers: VoiceRuntimeDrivers;
 }) {
   const { threadKey, threadRef } = session;
-  const threadState = useEnvironmentThread(threadRef.environmentId, threadRef.threadId);
   const liveShell = useThreadShell(threadRef);
+  // A draft's thread does not exist yet: its detail is read once the server has it, as on
+  // screen.
+  const isDraft = useComposerDraftStore((store) => store.getDraftSessionByRef(threadRef) !== null);
+  const waitsForThread = isDraft && liveShell === null;
+  const threadState = useEnvironmentThread(
+    threadRef.environmentId,
+    waitsForThread ? null : threadRef.threadId,
+  );
   const providersByEnv = useEnvironmentProviders();
 
   const projection = drivers.readThreadProjection
@@ -180,6 +189,8 @@ function VoiceThreadWatcher({
   const whisperThinking = useVoiceModeStore((s) => s.settings.whisperThinking);
 
   const initializedRef = useRef(false);
+  /** The call began before its thread existed, so everything the thread shows is from it. */
+  const startedOnDraftRef = useRef(waitsForThread);
   const joinMaxOrdinalRef = useRef(-1);
   const joinMaxTimestampMsRef = useRef(0);
   const joinMaxRequestTimeMsRef = useRef(0);
@@ -318,6 +329,8 @@ function VoiceThreadWatcher({
     );
 
     // First hydration: snapshot existing items & join watermark so older history loaded on scroll-up never speaks.
+    // A thread born during this call has no older history: its first reply is spoken too.
+    if (!initializedRef.current && startedOnDraftRef.current) initializedRef.current = true;
     if (!initializedRef.current) {
       initializedRef.current = true;
       let maxOrdinal = -1;
@@ -700,14 +713,16 @@ function createVoiceUtteranceQueue(initial: {
         try {
           const drivers = refs.drivers.current;
           const shell = drivers.getShell(threadRef) ?? refs.targetShell.current;
+          // A call on a draft sends with the model and mode its first send creates it with.
+          const draft = shell ? null : resolveDraftFirstSend(threadRef);
           const providers = drivers.readProviders
             ? drivers.readProviders(threadRef.environmentId)
             : refs.providers.current.get(threadRef.environmentId);
           const dest = refs.speechDest.current;
           const result = await drivers.dispatchUtterance(next.utterance, {
             threadRef,
-            modelSelection: shell?.modelSelection,
-            runtimeMode: shell?.runtimeMode,
+            modelSelection: shell?.modelSelection ?? draft?.modelSelection,
+            runtimeMode: shell?.runtimeMode ?? draft?.runtimeMode,
             threadRunning: threadRuntimeIsActive(shell?.runtime),
             providers,
             inputMode: store.settings.inputMode,
