@@ -13,6 +13,7 @@ import {
   everythingRequestThreads,
   everythingSnoozed,
   needsThreadCount,
+  tasksBadgeCount,
 } from "./everythingRequests.logic";
 
 const env = EnvironmentId.make("env");
@@ -474,5 +475,27 @@ describe("needsThreadCount", () => {
     );
     expect(needsThreadCount([], [decision("d1", null), decision("d2", null)])).toBe(2);
     expect(needsThreadCount([], [])).toBe(0);
+  });
+});
+
+describe("tasksBadgeCount", () => {
+  const ref = (id: string) => ({ environmentId: env, threadId: ThreadId.make(id) });
+
+  it("counts a thread waiting on two approvals once, like Needs you", () => {
+    const cards = [{ thread: ref("lamps") }, { thread: ref("lamps") }];
+    const needs = { count: cards.length, threads: needsThreadCount(cards, []) };
+    expect(needs.count).toBe(2);
+    expect(tasksBadgeCount(needs)).toBe(1);
+  });
+
+  it("counts two waiting threads as two", () => {
+    const cards = [{ thread: ref("lamps") }, { thread: ref("lamps") }, { thread: ref("garden") }];
+    expect(tasksBadgeCount({ threads: needsThreadCount(cards, []) })).toBe(2);
+  });
+
+  it("shows no badge when nothing waits, or for a broken negative count", () => {
+    expect(tasksBadgeCount({ threads: needsThreadCount([], []) })).toBeNull();
+    expect(tasksBadgeCount({ threads: 0 })).toBeNull();
+    expect(tasksBadgeCount({ threads: -1 })).toBeNull();
   });
 });

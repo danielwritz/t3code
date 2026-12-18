@@ -93,6 +93,7 @@ import {
   sameRequestCards,
   sameRequestNotices,
   sameSnoozedNeeds,
+  tasksBadgeCount,
   type RequestCard,
   type RequestNotice,
   type SnoozedNeed,
@@ -286,10 +287,10 @@ export function EverythingNeeds({ needs }: { needs: ReturnType<typeof useEveryth
   );
 }
 
-/** The header's Tasks count: the same number as the quiet line and Needs you. */
+/** The header's Tasks count: threads and helpers, the same number as Needs you and its chip. */
 export function EverythingNeedsCount({ everything }: { everything: ScopedThreadRef }) {
-  const { count } = useEverythingNeeds(everything);
-  if (count === 0) return null;
+  const count = tasksBadgeCount(useEverythingNeeds(everything));
+  if (count === null) return null;
   return (
     <span className="flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-warning px-1 text-3xs font-semibold text-black tabular-nums">
       {count}

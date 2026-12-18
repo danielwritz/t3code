@@ -343,3 +343,11 @@ export function needsThreadCount(
     ...decisions.map((card) => (card.ownerThread ? at(card.ownerThread) : `card\u0000${card.key}`)),
   ]).size;
 }
+
+/**
+ * The Tasks badge's number: threads and helpers, never cards, so it matches Needs you. A thread
+ * waiting on two approvals shows 1. Nothing waiting shows no badge.
+ */
+export function tasksBadgeCount(needs: { readonly threads: number }): number | null {
+  return needs.threads > 0 ? needs.threads : null;
+}
