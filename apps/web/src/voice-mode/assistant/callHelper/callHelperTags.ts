@@ -1,21 +1,40 @@
 // Fork-only: reads the call helper's curly tags, as the Call Lab does. The server hands back the
 // model's own text, so a later change to these rules needs no new server.
 
+/** "hard": stop the thread now, then send. "soft": send; it reads the words at its next chance. */
+export type Steer = "hard" | "soft";
+
 export type HelperTag =
-  | { readonly kind: "work-in"; readonly thread: string; readonly ref: string }
+  | {
+      readonly kind: "work-in";
+      readonly thread: string;
+      readonly ref: string;
+      readonly steer?: Steer;
+    }
   | { readonly kind: "work-new"; readonly ref: string; readonly under?: string }
-  | { readonly kind: "work-same"; readonly ref: string; readonly text?: string }
+  | {
+      readonly kind: "work-same";
+      readonly ref: string;
+      readonly text?: string;
+      readonly steer?: Steer;
+    }
   | { readonly kind: "stop" | "resume" | "open"; readonly ref: string }
   | { readonly kind: "ask" | "hold" | "silent" | "quiet" };
 
 const Q = String.raw`["“]([^"”]*)["”]`;
 const id = (s: string | undefined) => (s ?? "").toUpperCase();
 const text = (s: string | undefined) => (s ?? "").trim();
+/** An optional last word: "hard" or "soft" steer. Any other word is read and ignored. */
+const LAST = String.raw`(?:\s+([a-z]+))?`;
+const steerOf = (s: string | undefined): { readonly steer?: Steer } => {
+  const word = (s ?? "").toLowerCase();
+  return word === "hard" || word === "soft" ? { steer: word } : {};
+};
 
 const FORMS: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => HelperTag]> = [
   [
-    new RegExp(String.raw`^work\s+in\s+${Q}\s+${Q}$`, "i"),
-    (m) => ({ kind: "work-in", thread: text(m[1]), ref: text(m[2]) }),
+    new RegExp(String.raw`^work\s+in\s+${Q}\s+${Q}${LAST}$`, "i"),
+    (m) => ({ kind: "work-in", thread: text(m[1]), ref: text(m[2]), ...steerOf(m[3]) }),
   ],
   [
     new RegExp(String.raw`^work\s+new\s+${Q}(?:\s+under\s+(R\d+))?$`, "i"),
@@ -23,10 +42,13 @@ const FORMS: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => HelperTag]>
   ],
   [/^work\s+new\s+([^"“”{}]+?)$/i, (m) => ({ kind: "work-new", ref: text(m[1]) })],
   [
-    new RegExp(String.raw`^work\s+same\s+(R\d+)\s+${Q}$`, "i"),
-    (m) => ({ kind: "work-same", ref: id(m[1]), text: text(m[2]) }),
+    new RegExp(String.raw`^work\s+same\s+(R\d+)\s+${Q}${LAST}$`, "i"),
+    (m) => ({ kind: "work-same", ref: id(m[1]), text: text(m[2]), ...steerOf(m[3]) }),
   ],
-  [/^work\s+same\s+(R\d+)$/i, (m) => ({ kind: "work-same", ref: id(m[1]) })],
+  [
+    new RegExp(String.raw`^work\s+same\s+(R\d+)${LAST}$`, "i"),
+    (m) => ({ kind: "work-same", ref: id(m[1]), ...steerOf(m[2]) }),
+  ],
   [/^stop\s+(R\d+)$/i, (m) => ({ kind: "stop", ref: id(m[1]) })],
   [/^resume\s+(R\d+)$/i, (m) => ({ kind: "resume", ref: id(m[1]) })],
   [new RegExp(String.raw`^open\s+${Q}$`, "i"), (m) => ({ kind: "open", ref: text(m[1]) })],

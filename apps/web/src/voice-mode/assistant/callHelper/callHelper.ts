@@ -20,7 +20,14 @@ import {
   SECOND_LOOK_THREAD,
   type LookJob,
 } from "./callHelperSecondLook";
-import { readNewsTags, readReply, readTags, spokenPart, type HelperTag } from "./callHelperTags";
+import {
+  readNewsTags,
+  readReply,
+  readTags,
+  spokenPart,
+  type HelperTag,
+  type Steer,
+} from "./callHelperTags";
 import {
   dropNotes,
   dropRepeats,
@@ -95,6 +102,8 @@ export interface CallHelperActions {
     readonly threadId: string;
     readonly text: string;
     readonly stop?: boolean;
+    /** A spoken "hard steer" or "soft steer"; without one the host picks by the thread's state. */
+    readonly steer?: Steer;
   }) => Promise<void>;
   readonly open: (threadId: string) => void;
   /** The threads the user can name in this project, the call's own included. */
@@ -375,12 +384,12 @@ export function createCallHelper(deps: CallHelperDeps) {
       );
     });
   };
-  const sendThread = (r: Request, text: string) => {
+  const sendThread = (r: Request, text: string, steer?: Steer) => {
     const run = ++r.run;
     whenFree(r, () => {
       const threadId = r.threadId;
       if (!threadId) return fail(r, run, new Error("The thread has not started yet."));
-      r.sending = actions.send({ threadId, text });
+      r.sending = actions.send({ threadId, text, ...(steer ? { steer } : {}) });
       void r.sending.catch((error: unknown) => fail(r, run, error));
     });
   };
@@ -470,11 +479,11 @@ export function createCallHelper(deps: CallHelperDeps) {
       if (n.req === r.id && n.kind === "question" && n.state !== "answered") n.state = "answered";
   };
 
-  const answerThread = (r: Request, text: string) => {
+  const answerThread = (r: Request, text: string, steer?: Steer) => {
     const q = r.question ?? r.qa.at(-1)?.q ?? "";
     if (q) r.qa.push({ q, a: text });
     clearQuestion(r);
-    sendThread(r, q ? `Your question was: "${q}" The answer: ${text}` : text);
+    sendThread(r, q ? `Your question was: "${q}" The answer: ${text}` : text, steer);
   };
 
   const stopRequest = async (id: string) => {
@@ -553,7 +562,8 @@ export function createCallHelper(deps: CallHelperDeps) {
       });
       if (under) nameParts(under.id);
       did.push({ r, how: r.threadId ? "existing" : "new" });
-      if (r.threadId) sendThread(r, briefText(board(), r));
+      const steer = tag.kind === "work-in" ? tag.steer : undefined;
+      if (r.threadId) sendThread(r, briefText(board(), r), steer);
       else startThread(r);
       started.push(r);
       focus = { id: r.id, name: r.short };
@@ -592,16 +602,17 @@ export function createCallHelper(deps: CallHelperDeps) {
     }
     // work-same: each thread gets only its part; a news turn has no user words.
     const tagText = tag.kind === "work-same" ? tag.text : undefined;
+    const steer = tag.kind === "work-same" ? tag.steer : undefined;
     const text = tagText ?? (words || `Go on with your request: ${r.topic}`);
     did.push({ r, how: "more", got: tagText });
-    if (r.state === "question") return answerThread(r, text);
+    if (r.state === "question") return answerThread(r, text, steer);
     r.question = undefined;
     const part =
       tagText ??
       (split
         ? `${words}\n(Only the part about "${r.topic}" is for you. The rest goes to other threads: do not do it or report on it.)`
         : text);
-    if (r.threadId) sendThread(r, part);
+    if (r.threadId) sendThread(r, part, steer);
     else startThread(r);
     started.push(r);
   };
