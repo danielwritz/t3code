@@ -18,6 +18,7 @@ import type { VoiceNarrationQueue } from "../voiceNarrationQueue";
 import { appCallHelperHost } from "./callHelper/callHelperHost";
 import { createFastConversation } from "./voiceFastConversation";
 import { createNarrationSpeaker } from "./voiceNarrationSpeaker";
+import { withScreenSightConverse } from "../screenSight/screenSightApp";
 import { withCurrentGroup } from "./voiceStatusPort";
 
 export function createAppFastConversation(
@@ -27,14 +28,16 @@ export function createAppFastConversation(
   return createFastConversation({
     callHelper: appCallHelperHost(openThread),
     secondLook: () => useVoiceModeStore.getState().settings.secondLook,
-    converse: recordConverse((environmentId, payload, signal) => {
-      const prepared = readPreparedConnection(environmentId as EnvironmentId);
-      if (!prepared) return Promise.reject(new Error("Environment is disconnected."));
-      return runEnvironmentSpeech(
-        converseEnvironmentVoice(prepared, payload, () => !signal.aborted),
-        { signal },
-      );
-    }),
+    converse: withScreenSightConverse(
+      recordConverse((environmentId, payload, signal) => {
+        const prepared = readPreparedConnection(environmentId as EnvironmentId);
+        if (!prepared) return Promise.reject(new Error("Environment is disconnected."));
+        return runEnvironmentSpeech(
+          converseEnvironmentVoice(prepared, payload, () => !signal.aborted),
+          { signal },
+        );
+      }),
+    ),
     setSession: async (environmentId, payload) => {
       const prepared = readPreparedConnection(environmentId as EnvironmentId);
       if (!prepared) return;

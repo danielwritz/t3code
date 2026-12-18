@@ -42,6 +42,8 @@ import {
 import { DEFAULT_INTERACTION_MODE } from "../../../types";
 import { isDirectAudioBoilerplateText, withoutVoiceCallNotes } from "../../voiceMessageFormat";
 import type { CallHelperHost } from "../voiceFastConversation";
+import { withScreenSight } from "../../screenSight/screenSightApp";
+import type { ScreenSightTurn } from "../../screenSight/screenSightTurn";
 import { matchThreadName, readVoiceEverythingRef } from "../../voiceCallIntents";
 import type { CallHelperThread, LookSettled, ThreadSettled } from "./callHelper";
 import type { ScreenNow, TypedLine } from "./callHelperBoard";
@@ -501,6 +503,9 @@ export const appCallHelperHost =
       );
       watches.add(stop);
     };
+    /** A turn the helper sends for the user, with Screen sight's picture when it may go. */
+    const runTurn = async (stop: boolean | undefined, turn: ScreenSightTurn) =>
+      run(threadEnvironment.startTurn, await withScreenSight(turn, call.callId, stop === true));
     return {
       async start({ title, text }) {
         const defaults = newThreadDefaults(environmentId, readThreadShell(callRef) ?? null);
@@ -511,7 +516,7 @@ export const appCallHelperHost =
         const createdAt = new Date().toISOString();
         const ref = scopeThreadRef(environmentId, threadId);
         watch(ref, null);
-        await run(threadEnvironment.startTurn, {
+        await runTurn(false, {
           environmentId,
           input: {
             threadId,
@@ -573,7 +578,7 @@ export const appCallHelperHost =
         if (!stop) watch(ref, plan.baselineRunId, plan.dispatchMode === "restart");
         const messageId = newMessageId();
         ours.add(messageId);
-        await run(threadEnvironment.startTurn, {
+        await runTurn(stop, {
           environmentId,
           input: {
             ...sendTurnInput(shell, text, messageId, new Date().toISOString()),

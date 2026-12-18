@@ -41,6 +41,7 @@ import {
   type LiveSpeechStreamHandle,
 } from "./voiceLiveTranscriber";
 import { currentScreenThreadNote, withScreenThreadNote } from "../screenThread/screenThreadState";
+import { withScreenSightStartTurn } from "./screenSight/screenSightApp";
 import { traceHandoff, traceWindowAction } from "./recording/evaluation";
 import { directAudioPromptForStyle, voiceTextHintForStyle } from "./voiceMessageFormat";
 import type { CapturedVoiceUtterance } from "./voiceMicCapture";
@@ -279,7 +280,7 @@ const transcribeVoiceClipInBackground: VoiceBackgroundTranscriber = async (input
 
 const DEFAULT_DISPATCH_DRIVERS: VoiceDispatchDrivers = {
   uploadWav: uploadVoiceWavAttachment,
-  startTurn: startTurnViaAtom,
+  startTurn: withScreenSightStartTurn(startTurnViaAtom),
   transcribeInBackground: transcribeVoiceClipInBackground,
   newMessageId,
   resolveDraft: (threadRef) => resolveDraftFirstSend(threadRef),
