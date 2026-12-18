@@ -145,9 +145,12 @@ export interface CallHelperDeps {
   readonly secondLook?: () => boolean;
 }
 
-/** A thread's turn ended: what it said, as the host read it from the thread. */
+/**
+ * A thread's turn ended: what it said, as the host read it from the thread. "question" waits for
+ * an answer the user can speak; "approval" for the user's own click or entry in the thread.
+ */
 export interface ThreadSettled {
-  readonly kind: "done" | "failed" | "approval";
+  readonly kind: "done" | "failed" | "approval" | "question";
   readonly text: string;
 }
 
@@ -254,6 +257,11 @@ export function readThreadReply(settled: ThreadSettled): {
     };
   if (settled.kind === "approval")
     return { state: "question", line: "Waiting for the user to approve in the thread." };
+  if (settled.kind === "question")
+    return {
+      state: "question",
+      line: "Waiting for the user's answer to its question in the thread.",
+    };
   const question = /^Question:\s*(.+)$/im.exec(settled.text)?.[1]?.trim();
   if (question) return { state: "question", line: question };
   const spoken = /^Spoken:\s*(.+)$/im.exec(settled.text)?.[1]?.trim();
@@ -513,6 +521,10 @@ export function createCallHelper(deps: CallHelperDeps) {
     }
   };
 
+  /** Only the user's own words this turn can stop a thread: the model's tag alone never does. */
+  const spokenSteer = (steer: Steer | undefined, words: string) =>
+    steer === "hard" && !/\bhard\b/i.test(words) ? undefined : steer;
+
   /** One action from the helper's tags. `words` is "" on a news turn. */
   const doWork = (
     tag: HelperTag,
@@ -562,7 +574,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       });
       if (under) nameParts(under.id);
       did.push({ r, how: r.threadId ? "existing" : "new" });
-      const steer = tag.kind === "work-in" ? tag.steer : undefined;
+      const steer = spokenSteer(tag.kind === "work-in" ? tag.steer : undefined, words);
       if (r.threadId) sendThread(r, briefText(board(), r), steer);
       else startThread(r);
       started.push(r);
@@ -602,7 +614,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     }
     // work-same: each thread gets only its part; a news turn has no user words.
     const tagText = tag.kind === "work-same" ? tag.text : undefined;
-    const steer = tag.kind === "work-same" ? tag.steer : undefined;
+    const steer = spokenSteer(tag.kind === "work-same" ? tag.steer : undefined, words);
     const text = tagText ?? (words || `Go on with your request: ${r.topic}`);
     did.push({ r, how: "more", got: tagText });
     if (r.state === "question") return answerThread(r, text, steer);
@@ -766,7 +778,9 @@ export function createCallHelper(deps: CallHelperDeps) {
       const line =
         settled.kind === "approval"
           ? "The main thread's second look waits for your approval in the thread."
-          : readThreadReply(settled).line;
+          : settled.kind === "question"
+            ? "The main thread's second look waits for your answer to its question in the thread."
+            : readThreadReply(settled).line;
       if (settled.kind === "done" && (!settled.text.trim() || isFineReply(settled.text))) return;
       const where = kept.map((d) => `"${d.r.short}" in "${d.r.thread}"`);
       const names = [...new Set(where)].join(", ");
@@ -1224,7 +1238,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       if (!r || closed) return;
       // The call thread already answered the user as today: the helper only records the end.
       if (r.handed) {
-        if (settled.kind === "approval") {
+        if (settled.kind === "approval" || settled.kind === "question") {
           r.state = "question";
           r.question = readThreadReply(settled).line;
         } else r.state = settled.kind === "failed" ? "failed" : "done";

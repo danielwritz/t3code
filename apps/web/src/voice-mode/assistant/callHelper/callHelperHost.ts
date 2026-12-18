@@ -67,6 +67,35 @@ const stateOf = (
   shell.hasPendingApprovals || shell.hasPendingUserInput
     ? "waiting"
     : (shell.runtime?.status ?? "idle");
+type CardShell = Pick<EnvironmentThreadShell, "hasPendingApprovals" | "hasPendingUserInput"> & {
+  readonly source: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
+};
+/**
+ * The turn stops on a question only the user's answer moves on. A Codex async question lets the
+ * run keep working, and a secret or link card needs the user's own entry: neither counts.
+ */
+const blockedOnQuestion = (shell: CardShell) => {
+  const request = shell.source.pendingRuntimeRequest;
+  return request?.kind === "user_input" && request.blocking !== false && request.userOnly !== true;
+};
+/** What the thread waits for: an answer it can take as words, or the user's own click or entry. */
+export const waitKind = (shell: CardShell) => {
+  const request = shell.source.pendingRuntimeRequest;
+  return !shell.hasPendingApprovals && request?.kind === "user_input" && request.userOnly !== true
+    ? ("question" as const)
+    : ("approval" as const);
+};
+/**
+ * After a hard steer, the card it dropped is not news. Nor is the run's `waiting` just after the
+ * card goes: the run moves on a moment later. A card with another id is a new wait.
+ */
+export const isDroppedWait = (
+  shell: Pick<EnvironmentThreadShell, "runtime"> & Pick<CardShell, "source">,
+  droppedCard: string | null,
+) => {
+  const card = shell.source.pendingRuntimeRequest?.id ?? null;
+  return card === null ? shell.runtime?.status === "waiting" : card === droppedCard;
+};
 /** Thread text reaches the helper without braces, so it can never read as one of its tags. */
 const plain = (text: string) => text.replace(/[{}]/g, "");
 /** The board names this many of the call project's threads. */
@@ -218,21 +247,21 @@ export function hubThreadNamed(
 
 /**
  * Hard steer stops the turn and sends the words as its new input; an open card is dropped, never
- * answered. Soft steer joins a working turn or waits behind a card. Unspoken: a question gets hard,
- * an approval alone keeps its card. A stop note goes straight to the turn.
+ * answered. Soft steer joins a working turn or waits behind a card. Unspoken: a turn blocked on a
+ * question gets hard; any other card keeps it. A stop note goes straight to the turn.
  */
 export function sendPlan(
-  shell: Pick<
-    EnvironmentThreadShell,
-    "runtime" | "latestRun" | "hasPendingApprovals" | "hasPendingUserInput"
-  >,
+  shell: Pick<EnvironmentThreadShell, "runtime" | "latestRun"> & CardShell,
   stop = false,
   steer?: Steer,
 ) {
   const state = stateOf(shell);
   const busy = BUSY.has(state);
   const active = busy || state === "waiting";
-  const how = steer ?? (shell.hasPendingUserInput ? "hard" : busy ? "soft" : null);
+  const how = steer ?? (blockedOnQuestion(shell) ? "hard" : busy ? "soft" : null);
+  const runLive = [shell.runtime?.status, shell.latestRun?.status].some(
+    (status) => status !== undefined && (BUSY.has(status) || status === "waiting"),
+  );
   const dispatchMode = stop
     ? ("steer" as const)
     : active && how === "hard"
@@ -242,8 +271,10 @@ export function sendPlan(
         : ("queue" as const);
   return {
     dispatchMode,
-    // A restart goes on in the same run, so the watch follows that run, not the next one.
-    baselineRunId: busy || dispatchMode === "restart" ? null : (shell.latestRun?.runId ?? null),
+    // A restart goes on in the same run, so the watch follows that run, not the next one. With no
+    // live run the server starts a new one, so the old run's reply is never this send's answer.
+    baselineRunId:
+      busy || (dispatchMode === "restart" && runLive) ? null : (shell.latestRun?.runId ?? null),
   };
 }
 
@@ -290,6 +321,9 @@ function watchTurn(
 ): () => void {
   let done = false;
   let cardGone = !pastOpenCard;
+  const droppedCard = pastOpenCard
+    ? (readThreadShell(ref)?.source.pendingRuntimeRequest?.id ?? null)
+    : null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const stops: Array<() => void> = [];
   const stop = () => {
@@ -320,11 +354,11 @@ function watchTurn(
     const runId = shell?.latestRun?.runId;
     if (done || timer || !shell || !runId || runId === baselineRunId) return;
     if (!cardGone) {
-      if (shell.hasPendingApprovals || shell.hasPendingUserInput) return;
+      if (isDroppedWait(shell, droppedCard)) return;
       cardGone = true;
     }
     if (shell.hasPendingApprovals || shell.hasPendingUserInput || stateOf(shell) === "waiting")
-      return finish({ kind: "approval", text: "" });
+      return finish({ kind: waitKind(shell), text: "" });
     const status = shell.latestRun?.status ?? "completed";
     if (BUSY.has(status) || BUSY.has(stateOf(shell))) return;
     waitForText(runId, status === "failed", shell.runtime?.lastError ?? "");
@@ -416,7 +450,7 @@ function watchMessageRun(
     if (run.state === "waiting") {
       const shell = readThreadShell(ref);
       if (shell?.hasPendingApprovals || shell?.hasPendingUserInput)
-        finish({ kind: "approval", text: "" });
+        finish({ kind: waitKind(shell), text: "" });
       return;
     }
     if (run.state === "busy") return;

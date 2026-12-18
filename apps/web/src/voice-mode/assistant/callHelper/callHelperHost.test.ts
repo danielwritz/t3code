@@ -9,12 +9,14 @@ import { everythingRefOf } from "../../voiceCallIntents";
 import {
   boardThreads,
   hubThreadNamed,
+  isDroppedWait,
   isHubCall,
   lookRunOutcome,
   screenNow,
   sendPlan,
   sendTurnInput,
   typedSince,
+  waitKind,
 } from "./callHelperHost";
 import { BRIEF_VOICE_TEXT_HINT } from "../../voiceMessageFormat";
 import { SECOND_LOOK_HEADER, secondLookRuns } from "./callHelperSecondLook";
@@ -315,40 +317,87 @@ it("a hub call names any open thread by part of its title, never a settled one",
   expect(hubThreadNamed([...shells, twin], env, "lamps lead")).toBe("unclear");
 });
 
+type Card = NonNullable<EnvironmentThreadShell["source"]["pendingRuntimeRequest"]>;
+/** A thread's open card as the server sends it: a blocking question unless told otherwise. */
+const card = (over: Partial<Omit<Card, "id">> & { readonly id?: string } = {}) => ({
+  pendingRuntimeRequest: {
+    kind: "user_input",
+    createdAt: DateTime.makeUnsafe("2026-03-02T07:00:00Z"),
+    blocking: true,
+    ...over,
+    id: over.id ?? "request-1",
+  } as Card,
+});
+const noCard = { pendingRuntimeRequest: null };
+
 it("steers a stop note even while the thread waits for approval or input", () => {
   const busy = {
     runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
     latestRun: null,
     hasPendingApprovals: false,
     hasPendingUserInput: false,
+    source: noCard,
   };
   for (const shell of [
     busy,
-    { ...busy, hasPendingApprovals: true },
-    { ...busy, hasPendingUserInput: true },
+    { ...busy, hasPendingApprovals: true, source: card({ kind: "permission" }) },
+    { ...busy, hasPendingUserInput: true, source: card() },
   ]) {
     expect(sendPlan(shell, true).dispatchMode).toBe("steer");
   }
 });
 
 describe("hard and soft steer", () => {
-  const latestRun = { runId: "run-3" } as EnvironmentThreadShell["latestRun"];
+  const run = (status: string) =>
+    ({ runId: "run-3", status }) as EnvironmentThreadShell["latestRun"];
+  const latestRun = run("completed");
   const running = { status: "running" } as EnvironmentThreadShell["runtime"];
-  const idle = { runtime: null, latestRun, hasPendingApprovals: false, hasPendingUserInput: false };
-  const busy = { ...idle, runtime: running };
-  const question = { ...busy, hasPendingUserInput: true };
-  const approval = { ...busy, hasPendingApprovals: true };
-  const both = { ...busy, hasPendingApprovals: true, hasPendingUserInput: true };
+  const waiting = { status: "waiting" } as EnvironmentThreadShell["runtime"];
+  const idle = {
+    runtime: null,
+    latestRun,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    source: noCard,
+  };
+  const busy = { ...idle, runtime: running, latestRun: run("running") };
+  // A turn blocked on a question: its run waits, with a blocking card open.
+  const question = {
+    ...idle,
+    runtime: waiting,
+    latestRun: run("waiting"),
+    hasPendingUserInput: true,
+    source: card(),
+  } as const;
+  const approval = {
+    ...question,
+    hasPendingApprovals: true,
+    hasPendingUserInput: false,
+    source: card({ kind: "permission" }),
+  };
 
-  it("stops a thread waiting on a question and sends the words as its new input", () => {
+  it("stops a thread blocked on a question and sends the words as its new input", () => {
     // The same run goes on after a restart, so the watch never waits for a later run.
     expect(sendPlan(question)).toEqual({ dispatchMode: "restart", baselineRunId: null });
-    expect(sendPlan({ ...question, runtime: null })).toEqual({
-      dispatchMode: "restart",
-      baselineRunId: null,
-    });
-    // A question wins over an approval waiting with it.
-    expect(sendPlan(both).dispatchMode).toBe("restart");
+    // A server that predates the flag: an open question still counts as blocking.
+    expect(sendPlan({ ...question, source: card({ blocking: undefined }) }).dispatchMode).toBe(
+      "restart",
+    );
+  });
+
+  it("never stops a thread for a card that does not block its turn", () => {
+    // A Codex async question: the run keeps working, so the words queue behind it, as before.
+    const asyncAsk = { ...busy, hasPendingUserInput: true, source: card({ blocking: false }) };
+    expect(sendPlan(asyncAsk)).toEqual({ dispatchMode: "queue", baselineRunId: "run-3" });
+    // An async card left by a finished run: a plain send, watched past the old run.
+    const leftOver = { ...idle, hasPendingUserInput: true, source: card({ blocking: false }) };
+    expect(sendPlan(leftOver)).toEqual({ dispatchMode: "queue", baselineRunId: "run-3" });
+    // A background wait only the user can finish has no card to drop.
+    const userWait = { ...idle, hasPendingUserInput: true };
+    expect(sendPlan(userWait)).toEqual({ dispatchMode: "queue", baselineRunId: "run-3" });
+    // A secret or link card waits for the user's own entry: it is kept, never dropped.
+    const secret = { ...question, source: card({ userOnly: true }) };
+    expect(sendPlan(secret)).toEqual({ dispatchMode: "queue", baselineRunId: "run-3" });
   });
 
   it("leaves an approval card alone unless the user said hard steer", () => {
@@ -375,11 +424,16 @@ describe("hard and soft steer", () => {
       dispatchMode: "queue",
       baselineRunId: "run-3",
     });
-    expect(sendPlan(both, false, "soft").dispatchMode).toBe("queue");
+    // Hard with no live run: the server starts a new run, so the old run's reply is not news.
+    const leftOver = { ...idle, hasPendingUserInput: true, source: card({ blocking: false }) };
+    expect(sendPlan(leftOver, false, "hard")).toEqual({
+      dispatchMode: "restart",
+      baselineRunId: "run-3",
+    });
   });
 
   it("keeps a stop note a plain steer, whatever word or card", () => {
-    for (const shell of [busy, question, approval, both]) {
+    for (const shell of [busy, question, approval]) {
       expect(sendPlan(shell, true).dispatchMode).toBe("steer");
       expect(sendPlan(shell, true, "hard").dispatchMode).toBe("steer");
       expect(sendPlan(shell, true, "soft").dispatchMode).toBe("steer");
@@ -387,9 +441,45 @@ describe("hard and soft steer", () => {
   });
 });
 
+it("after a hard steer, waits out the dropped card and the run's last waiting moment", () => {
+  const at = (status: string, source: ReturnType<typeof card> | typeof noCard) => ({
+    runtime: { status } as EnvironmentThreadShell["runtime"],
+    source,
+  });
+  // The dropped card is still open, or just went while the run still says waiting.
+  expect(isDroppedWait(at("waiting", card()), "request-1")).toBe(true);
+  expect(isDroppedWait(at("waiting", noCard), "request-1")).toBe(true);
+  // The run moved on, or the new words brought a new card: that is the new turn's own news.
+  expect(isDroppedWait(at("running", noCard), "request-1")).toBe(false);
+  expect(isDroppedWait(at("waiting", card({ id: "request-2" })), "request-1")).toBe(false);
+  // A hard steer into a running turn had no card: its first wait is new.
+  expect(isDroppedWait(at("waiting", card()), null)).toBe(false);
+});
+
+it("names a question card a question, and every other card a wait for the user's click", () => {
+  const plain = { hasPendingApprovals: false, hasPendingUserInput: true };
+  expect(waitKind({ ...plain, source: card() })).toBe("question");
+  expect(waitKind({ ...plain, source: card({ blocking: false }) })).toBe("question");
+  expect(waitKind({ ...plain, source: card({ userOnly: true }) })).toBe("approval");
+  expect(waitKind({ ...plain, source: noCard })).toBe("approval");
+  expect(
+    waitKind({
+      hasPendingApprovals: true,
+      hasPendingUserInput: false,
+      source: card({ kind: "permission" }),
+    }),
+  ).toBe("approval");
+});
+
 it("steers words into a busy thread's running turn and queues them in an idle one", () => {
   const latestRun = { runId: "run-7" } as EnvironmentThreadShell["latestRun"];
-  const idle = { runtime: null, latestRun, hasPendingApprovals: false, hasPendingUserInput: false };
+  const idle = {
+    runtime: null,
+    latestRun,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    source: noCard,
+  };
   const busy = { ...idle, runtime: { status: "running" } as EnvironmentThreadShell["runtime"] };
   expect(sendPlan(busy)).toEqual({
     dispatchMode: "steer",
