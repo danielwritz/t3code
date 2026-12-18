@@ -348,7 +348,7 @@ function spokenLines(marks: readonly Mark[]) {
  */
 function splitHeard(line: Line, charsPerMs: number | null) {
   if (charsPerMs === null || line.play === undefined || !line.end) return null;
-  const reach = Math.round((line.end.t - line.play) * charsPerMs);
+  const reach = Math.max(0, Math.round((line.end.t - line.play) * charsPerMs));
   if (reach >= line.text.length) return { heard: line.text, unheard: "" };
   const space = line.text.lastIndexOf(" ", reach);
   const cut = space > 0 ? space : 0;
@@ -356,7 +356,7 @@ function splitHeard(line: Line, charsPerMs: number | null) {
 }
 
 /* oxlint-disable t3code/no-untranslated-copy -- the report is a file for agents, like log output */
-/** A time-ordered replay in the user's terms: spoke, heard, cut off, silence, app acted. */
+/** A time-ordered replay in the user's terms: spoke, heard, cut off, silence, what the app did. */
 function experienced(marks: readonly Mark[], turns: readonly Turn[], joined: ReadonlySet<number>) {
   const events: Step[] = [];
   let blips = 0;
@@ -391,7 +391,7 @@ function experienced(marks: readonly Mark[], turns: readonly Turn[], joined: Rea
           ACTING.has(str((tag as Record<string, unknown> | null)?.kind)),
         );
         if (acts.length)
-          events.push({ t: mark.t, label: `**app acted:** ${acts.map(tagLabel).join(", ")}` });
+          events.push({ t: mark.t, label: `**helper asked:** ${acts.map(tagLabel).join(", ")}` });
       }
     }
   }
@@ -426,7 +426,7 @@ function experienced(marks: readonly Mark[], turns: readonly Turn[], joined: Rea
         label: !split
           ? `**${how}** (${who}) ${after}; heard part not measured: ${quote(line.text)}`
           : split.unheard
-            ? `**${how}** (${who}) ${after}: heard about ${quote(split.heard)} · **unheard:** ${quote(split.unheard)}`
+            ? `**${how}** (${who}) ${after}: heard about ${quote(split.heard)} · **unheard (estimate):** ${quote(split.unheard)}`
             : `**${how}** (${who}) ${after}, near its end: ${quote(line.text)}`,
       });
     }
@@ -689,7 +689,7 @@ export function buildCallReport(
     "",
     "## What the user experienced",
     "",
-    "In time order, as the user lived it. *Spoke* is the mic's words; *heard* is a line that played. A cut-off line's unheard part is estimated from its playing time. Typed messages are not recorded.",
+    "In time order, as the user lived it. *Spoke* is the mic's words; *heard* is a line that played. A cut-off line's unheard part is estimated from its playing time. *Helper asked* is a tag in the helper's reply: the app may refuse it. *App acted* is something the window did. Typed messages are not recorded.",
     "",
     ...experienced(marks, turns, new Set(joinedInto.keys())),
     "",

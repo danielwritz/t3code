@@ -447,6 +447,9 @@ describe("call report", () => {
         "| 5 | 1 | open the garden plan | window opened a thread | 1500 ms | 1820 ms |",
       );
       expect(report).toContain("(window, reply): Opening Garden plan.");
+      // Only what the window itself did counts as the app acting.
+      expect(report).toContain("0:38.8 · **app acted:** opened a thread");
+      expect(report).toContain("0:05.4 · **app acted:** sent the words to a thread");
       expect(report).toContain("| 6 | 1 | (no words) | - | - | - | - | no end of speech |");
       expect(report.match(/Exact message:/g)).toHaveLength(2);
       const lampTurn = report.slice(report.indexOf("### Turn 2"), report.indexOf("### Turn 3"));
@@ -552,9 +555,11 @@ describe("call report, as the user lived it", () => {
     expect(report).toContain("| 4 | 1 | how is the paint shop | helper: none |");
     expect(report).toContain("The window read the tags from the model's text: none;");
     const lived = experienced(report);
-    expect(lived).toContain('0:03.6 · **app acted:** started work "garden fence"');
-    // Small talk and a hold are not the app acting.
-    expect(lived.match(/app acted/g)).toHaveLength(1);
+    // A tag is what the helper asked for; the app may still refuse it.
+    expect(lived).toContain('0:03.6 · **helper asked:** started work "garden fence"');
+    expect(lived).not.toContain("app acted");
+    // Small talk and a hold are not asks for work.
+    expect(lived.match(/helper asked/g)).toHaveLength(1);
   });
 
   it("replays lines outside a turn in time order, with a cut-off line's unheard part", () => {
@@ -580,8 +585,8 @@ describe("call report, as the user lived it", () => {
       '- 0:00.6 · **heard** (thread, unprompted): "The bakery opens at nine today"',
       '- 0:01.0 · **spoke** (turn 1): "water the fern please"',
       "- 0:02.0 · **silence 7.0 s** before the first line played",
-      '- 0:03.6 · **app acted:** started work "fern care"',
-      '- 0:09.0 · **cut off** (helper) after 0.4 s: heard about "Fern care" · **unheard:** "is started and running"',
+      '- 0:03.6 · **helper asked:** started work "fern care"',
+      '- 0:09.0 · **cut off** (helper) after 0.4 s: heard about "Fern care" · **unheard (estimate):** "is started and running"',
       '- 0:09.3 · **spoke** over the assistant (turn 2): "stop that"',
       "- 0:10.3 · **no sound came back** for these words",
       '- 0:12.0 · **not heard** (thread, unprompted, never played): "Rain is due at noon"',
