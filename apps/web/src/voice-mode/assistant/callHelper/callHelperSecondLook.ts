@@ -34,14 +34,39 @@ export const changesWork = (
   (item?.type === "dynamic_tool" &&
     CHANGES_WORK.has(resolveT3McpSummaryAction(item.toolName, item.input) ?? ""));
 
-/** The runs a second-look note started, by run id. */
+interface ThreadMessage {
+  readonly id: string;
+  readonly role: string;
+  readonly text: string;
+  readonly runId?: string | null;
+}
+
+/**
+ * Words the user sent to a busy thread are steered into its running turn. When that turn is a
+ * second look, it is no longer one: its answer is the user's, so it is read and shown as usual.
+ */
+export const takesOtherWords = (
+  messages: ReadonlyArray<ThreadMessage>,
+  runId: string,
+  noteId: string,
+) => messages.some((m) => m.role === "user" && m.runId === runId && m.id !== noteId);
+
+/** The runs a second-look note started and that took no other user message, by run id. */
 export function secondLookRuns(thread: {
   readonly runs: ReadonlyArray<{ readonly id: string; readonly userMessageId: string }>;
-  readonly messages: ReadonlyArray<{ readonly id: string; readonly text: string }>;
+  readonly messages: ReadonlyArray<ThreadMessage>;
 }): ReadonlySet<string> {
   const notes = new Set(thread.messages.filter((m) => isSecondLookNote(m.text)).map((m) => m.id));
   if (!notes.size) return notes;
-  return new Set(thread.runs.filter((run) => notes.has(run.userMessageId)).map((run) => run.id));
+  return new Set(
+    thread.runs
+      .filter(
+        (run) =>
+          notes.has(run.userMessageId) &&
+          !takesOtherWords(thread.messages, run.id, run.userMessageId),
+      )
+      .map((run) => run.id),
+  );
 }
 
 const sentRuns = new Set<string>();
@@ -49,6 +74,10 @@ const sentRuns = new Set<string>();
 export function markSecondLookRun(runId: string): void {
   sentRuns.add(runId);
   if (sentRuns.size > 200) sentRuns.delete(sentRuns.values().next().value ?? "");
+}
+/** A run that turned out to be the user's own turn: its finish notifies as usual again. */
+export function forgetSecondLookRun(runId: string): void {
+  sentRuns.delete(runId);
 }
 export const isSecondLookRun = (runId: string | null | undefined) =>
   runId != null && sentRuns.has(runId);

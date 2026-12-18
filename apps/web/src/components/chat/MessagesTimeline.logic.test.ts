@@ -4085,4 +4085,21 @@ describe("call helper second look", () => {
       "turn-fold:look-4",
     ]);
   });
+
+  it("shows a look the user steered words into as their own turn, in full", () => {
+    const steered = [
+      note("look-5"),
+      message("look-5-steer", "user", "And the roses?", "look-5"),
+      message("look-5-reply", "assistant", "Fine. The roses want water too.", "look-5"),
+    ];
+    const rows = deriveMessagesTimelineRows({
+      ...input,
+      timelineEntries: steered,
+      latestRun: { ...input.latestRun, runId: RunId.make("look-5") },
+    });
+    expect(rows.some((row) => row.kind === "turn-fold")).toBe(false);
+    expect(rows.map((row) => row.id)).toEqual(
+      expect.arrayContaining(["look-5-note-entry", "look-5-steer-entry", "look-5-reply-entry"]),
+    );
+  });
 });

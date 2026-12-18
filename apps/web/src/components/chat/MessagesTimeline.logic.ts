@@ -1893,14 +1893,14 @@ function secondLookTimelineRuns(
   resolve: MessageResolver,
 ): ReadonlyMap<RunId, string> {
   const looks = new Set<RunId>();
-  for (const entry of entries)
-    if (
-      entry.kind === "message" &&
-      entry.message.role === "user" &&
-      entry.message.runId &&
-      isSecondLookNote(entry.message.text)
-    )
-      looks.add(entry.message.runId);
+  const steered = new Set<RunId>();
+  for (const entry of entries) {
+    if (entry.kind !== "message" || entry.message.role !== "user" || !entry.message.runId) continue;
+    if (isSecondLookNote(entry.message.text)) looks.add(entry.message.runId);
+    else steered.add(entry.message.runId);
+  }
+  // Words the user steered into a look make it their own turn: it shows as one, in full.
+  for (const runId of steered) looks.delete(runId);
   const runs = new Map<RunId, string>();
   if (!looks.size) return runs;
   const replies = new Map<RunId, string>();

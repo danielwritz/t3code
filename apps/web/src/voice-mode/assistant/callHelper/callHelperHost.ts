@@ -33,7 +33,13 @@ import {
 import { DEFAULT_INTERACTION_MODE } from "../../../types";
 import type { CallHelperHost } from "../voiceFastConversation";
 import type { LookSettled, ThreadSettled } from "./callHelper";
-import { changesWork, markSecondLookRun, secondLookRuns } from "./callHelperSecondLook";
+import {
+  changesWork,
+  forgetSecondLookRun,
+  markSecondLookRun,
+  secondLookRuns,
+  takesOtherWords,
+} from "./callHelperSecondLook";
 
 /** A finished turn's reply may still be loading; past this the helper hears what is there. */
 const REPLY_WAIT_MS = 10_000;
@@ -234,6 +240,35 @@ function watchTurn(
 }
 
 /**
+ * Where the run that note `messageId` started stands: not there yet (null), still going, or how
+ * it ended. A run that also took the user's own words is theirs, and the look ends with nothing.
+ */
+export function lookRunOutcome(
+  thread: {
+    readonly runs: ReadonlyArray<{
+      readonly id: string;
+      readonly userMessageId: string;
+      readonly status: string;
+    }>;
+    readonly messages: Parameters<typeof takesOtherWords>[0];
+  },
+  messageId: string,
+) {
+  const run = thread.runs.find((r) => r.userMessageId === messageId);
+  if (!run) return null;
+  const state = takesOtherWords(thread.messages, run.id, messageId)
+    ? ("steered" as const)
+    : run.status === "waiting"
+      ? ("waiting" as const)
+      : BUSY.has(run.status)
+        ? ("busy" as const)
+        : run.status === "completed"
+          ? ("completed" as const)
+          : ("failed" as const);
+  return { runId: run.id, state };
+}
+
+/**
  * Calls `settled` once, when the run that message `messageId` started has ended. A queued note
  * waits behind a busy turn, so it is found by its own message, never by "the next run".
  */
@@ -264,25 +299,27 @@ function watchMessageRun(
   };
   const check = () => {
     if (done) return;
-    const run = appAtomRegistry
-      .get(environmentThreadDetails.threadAtom(ref))
-      ?.projection.runs.find((r) => r.userMessageId === messageId);
+    const projection = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref))?.projection;
+    const run = projection ? lookRunOutcome(projection, messageId) : null;
     if (!run) return;
-    runId = run.id;
-    markSecondLookRun(run.id);
-    if (run.status === "waiting") {
+    runId = run.runId;
+    if (run.state === "steered") {
+      forgetSecondLookRun(run.runId);
+      return finish({ kind: "done", text: "" });
+    }
+    markSecondLookRun(run.runId);
+    if (run.state === "waiting") {
       const shell = readThreadShell(ref);
       if (shell?.hasPendingApprovals || shell?.hasPendingUserInput)
         finish({ kind: "approval", text: "" });
       return;
     }
-    if (BUSY.has(run.status)) return;
-    const failed = run.status !== "completed";
-    const text = readReply(ref, run.id);
-    if (failed) return finish({ kind: "failed", text: text ?? "" });
+    if (run.state === "busy") return;
+    const text = readReply(ref, run.runId);
+    if (run.state === "failed") return finish({ kind: "failed", text: text ?? "" });
     if (text?.trim()) return finish({ kind: "done", text });
     timer ??= setTimeout(
-      () => finish({ kind: "done", text: readReply(ref, run.id) ?? "" }),
+      () => finish({ kind: "done", text: readReply(ref, run.runId) ?? "" }),
       REPLY_WAIT_MS,
     );
   };

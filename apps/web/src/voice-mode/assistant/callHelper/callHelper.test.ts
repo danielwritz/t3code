@@ -583,15 +583,22 @@ describe("call helper second look", () => {
   });
 
   it("says nothing and tells no news when the main thread answers with the fixed word", async () => {
-    const call = hub(['{work new "lamp list"} On it.', '{work new "bird book"} On it.']);
+    const call = hub([
+      '{work new "lamp list"} On it.',
+      '{work new "bird book"} On it.',
+      '{work new "fern spray"} On it.',
+    ]);
     await call.say("Make a lamp list");
     await call.say("Find a bird book");
+    await call.say("Mix a fern spray");
     await vi.advanceTimersByTimeAsync(0);
     call.notes[0]?.reply.resolve({ kind: "done", text: "Fine.", acted: false });
     call.notes[1]?.reply.resolve({ kind: "done", text: " “fine!” ", acted: false });
+    // A look the user's own words were steered into ends with nothing to tell.
+    call.notes[2]?.reply.resolve({ kind: "done", text: "", acted: false });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(call.said).toEqual([]);
-    expect(call.contexts).toHaveLength(2);
+    expect(call.contexts).toHaveLength(3);
   });
 
   it("treats a reply that only starts with the fixed word as a correction", async () => {
