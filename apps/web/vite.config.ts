@@ -18,6 +18,7 @@ import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
+import { withGtTransformCache } from "./vite/gtTransformCache";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
@@ -446,7 +447,13 @@ export default defineConfig(({ command, mode }) => {
       tanstackRouter({ autoCodeSplitting: true }),
       // Precompute before React Compiler, without loading GT's compiler in dev or tests (generaltranslation/gt#3093).
       command === "build"
-        ? import("@generaltranslation/compiler").then(({ vite }) => vite())
+        ? import("@generaltranslation/compiler").then(({ vite }) =>
+            withGtTransformCache(vite(), {
+              cacheDir: process.env.T3CODE_GT_CACHE_DIR,
+              webDir: import.meta.dirname,
+              buildSourcemap,
+            }),
+          )
         : undefined,
       react({ compiler: true }),
       tailwindPlugins(bundledDev),
