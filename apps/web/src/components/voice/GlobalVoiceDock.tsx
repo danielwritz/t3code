@@ -17,7 +17,6 @@ import { everythingDraftTarget, useEverythingThread } from "~/components/chat/du
 import { cn } from "~/lib/utils";
 import { useThreadShell } from "../../state/entities";
 import {
-  evaluationIndicator,
   noteHumanCall,
   noteVisibleThread,
   pruneAtLaunch,
@@ -27,6 +26,14 @@ import { VoiceModeRuntime } from "../../voice-mode/VoiceModeRuntime";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
+import {
+  RecordingBadge,
+  RecordingDot,
+  useRecordedCall,
+  useRecordingWords,
+  useShownBadges,
+  type RecordingStatus,
+} from "./VoiceRecordingMark";
 import {
   ORB_CARD_WIDTH,
   ORB_MINI_CARD_WIDTH,
@@ -75,11 +82,16 @@ export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
   );
 }
 
-/** The mark a recorded call shows. Recording runs only while this mark is on screen. */
+/**
+ * What a recorded call says to screen readers, and the lone dot when no orb badge is on screen.
+ * The mark itself sits on the recorded call's orb (VoiceRecordingMark.tsx), clear of header controls.
+ */
 export function VoiceEvaluationStatus(props: { readonly overDialog?: boolean }) {
   const gt = useGT();
   const status = useEvaluationStatus((s) => s.status);
   const title = useVoiceModeStore((s) => s.micTargetKey && s.sessions[s.micTargetKey]?.title);
+  const shownBadges = useShownBadges((s) => s.count);
+  const words = useRecordingWords(status);
   const { shownTarget } = useShownThreadRouteTarget();
   const screen = shownTarget?.kind === "server" ? scopedThreadKey(shownTarget.threadRef) : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- removes expired recordings once after launch
@@ -90,32 +102,15 @@ export function VoiceEvaluationStatus(props: { readonly overDialog?: boolean }) 
   }, [screen, status]);
   if (status === "off") return null;
   return (
-    <div
-      ref={evaluationIndicator}
-      role="status"
-      data-voice-recording-mark={status}
-      className={
-        // Over a page or dialog it sits bottom-left, clear of close buttons. Always above a backdrop.
-        (props.overDialog ? "bottom-3 left-3 " : "top-14 right-3 ") +
-        "pointer-events-none fixed z-[70] flex max-w-[80vw] items-center gap-1.5 rounded-md border bg-background px-2 py-1 text-xs shadow-sm"
-      }
-    >
-      <span
-        aria-hidden
-        className={
-          status === "active"
-            ? "size-2 shrink-0 rounded-full bg-destructive"
-            : "size-2 shrink-0 rounded-full border border-muted-foreground"
-        }
-      />
-      <span className="min-w-0 truncate">
+    <>
+      {/* Visually hidden: never the recording mark, which must pass checkVisibility. */}
+      <span role="status" className="sr-only">
         {status === "active"
           ? gt`Recording this call on this PC · ${{ name: title ?? "" }}`
-          : status === "failed"
-            ? gt`Recording stopped. The call report says why.`
-            : gt`Recording paused`}
+          : words}
       </span>
-    </div>
+      {props.overDialog || shownBadges === 0 ? <RecordingDot status={status} /> : null}
+    </>
   );
 }
 
@@ -132,7 +127,7 @@ interface DragStart {
   };
 }
 
-function VoiceOrbCluster() {
+export function VoiceOrbCluster() {
   const gt = useGT();
   const { shownTarget } = useShownThreadRouteTarget();
   const shownThreadRef = shownTarget?.kind === "server" ? shownTarget.threadRef : null;
@@ -185,6 +180,7 @@ function VoiceOrbCluster() {
   }, []);
 
   const anchor = useVoiceOrbAnchor(sessionOrder.length > 0);
+  const recorded = useRecordedCall();
 
   if (sessionOrder.length === 0) return null;
 
@@ -406,6 +402,7 @@ function VoiceOrbCluster() {
               compact={compact}
               expanded={shownKey === key}
               pinned={pinnedKey === key}
+              recording={recorded?.key === key ? recorded.status : null}
               onHoverIn={() => hoverIn(key)}
               onHoverOut={hoverOut}
               onClick={() => handleOrbClick(key)}
@@ -522,7 +519,12 @@ function OrbButton(
 }
 
 function ThreadOrb(
-  props: OrbButtonProps & { readonly threadKey: string; readonly appearance: VoiceOrbAppearance },
+  props: OrbButtonProps & {
+    readonly threadKey: string;
+    readonly appearance: VoiceOrbAppearance;
+    /** This orb carries the recording mark. */
+    readonly recording: RecordingStatus | null;
+  },
 ) {
   const gt = useGT();
   const session = useVoiceModeStore((s) => s.sessions[props.threadKey]);
@@ -573,6 +575,7 @@ function ThreadOrb(
         micOff={micOff}
         {...(props.compact ? { className: "h-9 w-11.5 max-sm:h-9 max-sm:w-11.5" } : {})}
       />
+      {props.recording ? <RecordingBadge status={props.recording} /> : null}
       {speaking && helperSpeaking ? (
         <VoiceSpeakerDot
           helper
