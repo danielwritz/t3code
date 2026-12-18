@@ -358,7 +358,7 @@ export function AssistantDebuggerPanel(props: AssistantDebuggerPanelProps) {
               testId="privacy-jev"
             />
             <DebugRow
-              label={gt`Local Gemini`}
+              label={gt`Gemini threads`}
               value={
                 snapshot.privacy.allowLocalGemini && localGeminiAllowed
                   ? gt`On`

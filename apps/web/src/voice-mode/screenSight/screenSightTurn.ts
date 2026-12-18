@@ -207,9 +207,39 @@ export function keyframeAttachments(
 export const SCREEN_SIGHT_NOT_CLAUDE_LINE =
   "No picture went to that thread. Screen sight only sends pictures to Claude threads, so ask in a Claude thread.";
 
-/** Spoken when v2 blocks a destination while local Gemini is also allowed. */
+/** Spoken when v2 blocks a destination while Gemini is also allowed. */
 export const SCREEN_SIGHT_NOT_ALLOWED_LINE =
-  "No clip went to that thread. Screen sight only sends clips to Claude or local Gemini threads.";
+  "No clip went to that thread. Screen sight only sends clips to Claude or Gemini threads.";
+
+const SCREEN_SIGHT_REF_BRACKET = /\[Screen\s+Sight\s+ref\b[^\]]*\]/gi;
+
+/** Removes copied `[Screen Sight ref ...]` brackets so blocked providers get no screen text. */
+function stripScreenSightRefBrackets(value: string): string {
+  if (!SCREEN_SIGHT_REF_BRACKET.test(value)) return value;
+  SCREEN_SIGHT_REF_BRACKET.lastIndex = 0;
+  return value
+    .replace(SCREEN_SIGHT_REF_BRACKET, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function withoutScreenSightRef<T extends ScreenSightTurn>(turn: T): T {
+  const original = turn.input.message.text;
+  const cleaned = stripScreenSightRefBrackets(original);
+  if (cleaned === original) return turn;
+  return {
+    ...turn,
+    input: {
+      ...turn.input,
+      message: {
+        ...turn.input.message,
+        text: cleaned,
+      },
+    },
+  };
+}
 
 const SENT_TO_CLAUDE =
   "It goes with the next job you send to a Claude thread. You never see the picture.";
@@ -523,7 +553,7 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
       if (wanted) {
         notice(allowLocalGemini ? SCREEN_SIGHT_NOT_ALLOWED_LINE : SCREEN_SIGHT_NOT_CLAUDE_LINE);
       }
-      return turn;
+      return withoutScreenSightRef(turn);
     }
 
     const hadAsk = pending !== null || asked(text, true);
@@ -542,7 +572,7 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
 
     if (res.forbidden || !res.allowed) {
       if (hadAsk && res.error) notice(res.error);
-      return turn;
+      return withoutScreenSightRef(turn);
     }
 
     if (!res.hasRef) {

@@ -800,4 +800,25 @@ describe("Screen sight v2 reference hand-off", () => {
     ]);
     expect(states.at(-1)?.state).toBe("paused_private");
   });
+
+  it("strips [Screen Sight ref ...] bracket text on blocked destinations while keeping normal brackets", async () => {
+    const { turns } = setupV2({
+      allowLocalGemini: true,
+      commitRef: async () => null,
+    });
+    const codexWithRef = turn(
+      CODEX_THREAD,
+      'Fix the weather timer [priority 1]\n\n[Screen Sight ref ss_20261218_163512_a3f1 | "Garden Lamps - Porch Timer" | cursor over "Save Schedule"]',
+    );
+    const stripped = await turns.withPicture(codexWithRef);
+    expect(stripped.input.message.text).toBe("Fix the weather timer [priority 1]");
+    expect(stripped.input.message.text).not.toContain("Garden Lamps");
+    expect(stripped.input.message.text).not.toContain("Save Schedule");
+    expect(stripped.input.message.attachments).toHaveLength(0);
+
+    // Negative case: a blocked turn with no Screen Sight ref bracket is returned unchanged.
+    const normalCodex = turn(CODEX_THREAD, "Check the [weather] schedule [2]");
+    const untouched = await turns.withPicture(normalCodex);
+    expect(untouched).toBe(normalCodex);
+  });
 });

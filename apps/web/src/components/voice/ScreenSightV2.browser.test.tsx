@@ -305,6 +305,7 @@ describe("Screen Sight v2 voice hook, quiet orb sign, and Assistant Debugger", (
     expect(panel.textContent).toContain("Save Schedule");
     expect(panel.textContent).toContain("tier0_local");
     expect(panel.textContent).toContain("JEV API (daemon)");
+    expect(panel.textContent).toContain("Gemini threads");
     expect(panel.textContent).toContain("2 · 72 h");
 
     // Advance 1 poll interval while open -> polls once more.
