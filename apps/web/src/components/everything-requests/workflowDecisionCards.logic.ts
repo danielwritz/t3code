@@ -8,6 +8,7 @@ import {
   type WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
 import { classifyMarkdownImageSource } from "@t3tools/shared/markdownLinks";
+import { classifyCardLink } from "../design-area/designArea.logic";
 import type { Look } from "../pick-a-look/pickALook.logic";
 
 export interface WorkflowDecisionChoice {
@@ -131,6 +132,18 @@ export function workflowDecisionCards(
   return { active, batched, all };
 }
 
+function parseCardLinks(
+  raw: unknown,
+): ReadonlyArray<{ readonly label: string; readonly url: string }> {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry) => {
+    const label = nonEmptyString(recordField(entry, "label"));
+    const url = nonEmptyString(recordField(entry, "url"));
+    if (label === null || url === null) return [];
+    return classifyCardLink(url).kind === "blocked" ? [] : [{ label, url }];
+  });
+}
+
 function toCard(
   environmentId: EnvironmentId,
   question: WorkflowQuestion,
@@ -205,7 +218,7 @@ function toCard(
     ownerTitle,
     askedAt: question.askedAt,
     choices,
-    links: view.links,
+    links: parseCardLinks(recordField(question.request, "links")),
     looks: resolveLooks(choices, clickOnly),
     batching,
     isBatched,

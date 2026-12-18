@@ -1,0 +1,159 @@
+import { EnvironmentId, type WorkflowQuestion, type WorkflowRun } from "@t3tools/contracts";
+import type * as Schema from "effect/Schema";
+import { describe, expect, it } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import { render } from "../../../test/render";
+import { WorkflowDecisionCardList, type WorkflowAnswerPayload } from "./WorkflowDecisionCards";
+import { workflowDecisionCards } from "./workflowDecisionCards.logic";
+
+const env = EnvironmentId.make("local");
+const lampSvg = (color: string) =>
+  `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#f4f0e8"/><circle cx="160" cy="85" r="42" fill="${color}"/><rect x="150" y="128" width="20" height="52" fill="#444"/></svg>`,
+  )}`;
+
+const makeRun = (runId: string, title: string): WorkflowRun => ({
+  runId,
+  workflow: "decision-card",
+  version: 1,
+  title,
+  status: "waiting",
+  detail: null,
+  result: null,
+  pauses: 0,
+  retired: false,
+  resumesAt: null,
+  parentRunId: null,
+  parentStep: null,
+  startedAt: "2026-12-18T12:00:00.000Z",
+  updatedAt: "2026-12-18T12:00:00.000Z",
+  endedAt: null,
+});
+
+const makeQuestion = (runId: string, request: Schema.Json): WorkflowQuestion => ({
+  runId,
+  name: "decision",
+  request,
+  askedAt: "2026-12-18T12:01:00.000Z",
+  thread: null,
+});
+
+describe("WorkflowDecisionCards Design Area context (#196)", () => {
+  it("passes card links, body above pictures, and one-way reason into Design Area while keeping clickOnly locked", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const groups = workflowDecisionCards(env, {
+      runs: [makeRun("gate-1", "Garden gate")],
+      questions: [
+        makeQuestion("gate-1", {
+          title: "Order the new cedar garden gate?",
+          kind: "one-way",
+          choices: ["Place order", "Hold"],
+          links: [
+            { label: "Gate listing", url: "https://example.com/cedar-gate" },
+            { label: "Review page", url: "file:///D:/garden/gate-review.html" },
+          ],
+          data: {
+            body: "Total is $240 with delivery on Friday. Cannot cancel after checkout.",
+            kind: "one-way",
+            clickOnly: true,
+            ownerThreadId: "thread-gate",
+            ownerThreadTitle: "Garden gate lead",
+            choiceMeta: [
+              { value: "Place order", preview: lampSvg("#3f7d4e"), recommended: true },
+              { value: "Hold", preview: lampSvg("#c9a227"), recommended: false },
+            ],
+          },
+        }),
+      ],
+    });
+
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <WorkflowDecisionCardList
+          cards={groups.active}
+          onAnswer={async (input) => {
+            submitted.push(input);
+            return null;
+          }}
+        />
+      </AppAtomRegistryProvider>,
+    );
+
+    await screen.getByRole("button", { name: "Order the new cedar garden gate?" }).click();
+    const area = page.getByRole("dialog", { name: "Order the new cedar garden gate?" });
+
+    await expect
+      .element(area.getByRole("link", { name: "Gate listing" }))
+      .toHaveAttribute("href", "https://example.com/cedar-gate");
+    await expect
+      .element(area.getByRole("link", { name: "Review page" }))
+      .toHaveAttribute("href", "file:///D:/garden/gate-review.html");
+    await expect
+      .element(
+        area.getByText("Total is $240 with delivery on Friday. Cannot cancel after checkout."),
+      )
+      .toBeVisible();
+    await expect
+      .element(area.getByRole("note"))
+      .toHaveTextContent(
+        "One-way action: buttons stay locked here. Pick your choice on the card in Tasks, then click Confirm.",
+      );
+    await expect.element(area.getByRole("button", { name: "Choose Place order" })).toBeDisabled();
+    await expect.element(area.getByRole("button", { name: "Choose Hold" })).toBeDisabled();
+    await expect.element(area.getByText("Suggested")).not.toBeInTheDocument();
+
+    await userEvent.keyboard("1");
+    expect(submitted).toEqual([]);
+  });
+
+  it("shows no links and no one-way line on a pick card without links", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const groups = workflowDecisionCards(env, {
+      runs: [makeRun("shed-1", "Garden shed")],
+      questions: [
+        makeQuestion("shed-1", {
+          title: "Pick roof trim for the garden shed",
+          kind: "pick",
+          choices: ["Slate", "Cedar"],
+          data: {
+            body: "Both trims cost the same and ship next Tuesday.",
+            kind: "pick",
+            clickOnly: false,
+            ownerThreadId: "thread-shed",
+            ownerThreadTitle: "Shed build",
+            choiceMeta: [
+              { value: "Slate", recommended: true },
+              { value: "Cedar", recommended: false },
+            ],
+          },
+        }),
+      ],
+    });
+
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <WorkflowDecisionCardList
+          cards={groups.active}
+          onAnswer={async (input) => {
+            submitted.push(input);
+            return null;
+          }}
+        />
+      </AppAtomRegistryProvider>,
+    );
+
+    await screen.getByRole("button", { name: "Pick roof trim for the garden shed" }).click();
+    const area = page.getByRole("dialog", { name: "Pick roof trim for the garden shed" });
+
+    await expect
+      .element(area.getByText("Both trims cost the same and ship next Tuesday."))
+      .toBeVisible();
+    expect(area.element().querySelector("[data-design-card-links]")).toBeNull();
+    expect(area.element().querySelector("[data-design-one-way]")).toBeNull();
+    await area.getByRole("button", { name: "Choose Cedar" }).click();
+    expect(submitted).toEqual([{ runId: "shed-1", name: "decision", choice: "Cedar" }]);
+  });
+});

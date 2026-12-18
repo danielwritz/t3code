@@ -23,6 +23,16 @@ import type { DuetTask } from "../chat/duetTasksPanel.logic";
 import SideThreadPane from "../chat/SideThreadPane";
 import { useSideChat } from "../chat/useSideChat";
 import { DuetStartEverything } from "../sidebar/DuetSidebar";
+import {
+  RequestCardInlineDesignAreaView,
+  useEverythingNeeds,
+} from "../everything-requests/EverythingRequests";
+import {
+  waitingCardForTask,
+  type WaitingTaskCard,
+} from "../everything-requests/everythingRequests.logic";
+import { WorkflowCardInlineDesignAreaView } from "../everything-requests/WorkflowDecisionCards";
+import type { WorkflowDecisionCard } from "../everything-requests/workflowDecisionCards.logic";
 import { Button, InlineButton } from "../ui/button";
 import { SidebarInset } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
@@ -68,14 +78,16 @@ function GlobalAdd({ saved }: { saved: ScopedThreadRef | null }) {
   );
 }
 
-function Inspector({
+export function TaskInspector({
   task,
   items,
+  waitingCard = null,
   select,
   close,
 }: {
   task: DuetTask;
   items: DuetTask[];
+  waitingCard?: WaitingTaskCard<WorkflowDecisionCard> | null | undefined;
   select: (task: DuetTask) => void;
   close: () => void;
 }) {
@@ -83,7 +95,7 @@ function Inspector({
   const navigate = useNavigate();
   const { ref, owner, remote } = task.context!;
   const action = useDuetRowAction(ref.environmentId);
-  const index = items.indexOf(task);
+  const index = Math.max(0, items.indexOf(task));
   const open = () => {
     const target = remote ? ref : owner;
     if (!remote) useRightPanelStore.getState().openThread(owner, ref.threadId);
@@ -129,7 +141,15 @@ function Inspector({
         </Button>
         {action(task, true)}
       </div>
-      {remote ? (
+      {waitingCard !== null ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {waitingCard.kind === "workflow" ? (
+            <WorkflowCardInlineDesignAreaView card={waitingCard.card} onClose={close} />
+          ) : (
+            <RequestCardInlineDesignAreaView card={waitingCard.card} onClose={close} />
+          )}
+        </div>
+      ) : remote ? (
         <div className="p-6">
           <h2 className="text-sm font-medium">{task.title}</h2>
           <p className="mt-2 text-xs text-muted-foreground">
@@ -184,16 +204,27 @@ function EnabledTasksPage() {
   const env = saved?.environmentId ?? primary;
   const [query, setQuery] = useState<string | null>(null);
   const queue = useEverythingQueue(saved, query ?? "");
-  const { important, resolved } = queue.tasks;
+  const needs = useEverythingNeeds(saved);
+  const { important, resolved, tiles } = queue.tasks;
+  const tileTasks = tiles.flatMap((tile) => [tile.task, ...tile.helpers]);
   const [wide, setWide] = useState(false);
   const [dismissed, dismiss] = useState(false);
   const current = task
     ? (important.find((t) => t.key === task) ??
       resolved.find((t) => t.key === task) ??
+      tileTasks.find((t) => t.key === task) ??
       important[0])
     : wide && !dismissed
       ? important[0]
       : undefined;
+  const currentItems = current
+    ? resolved.includes(current)
+      ? resolved
+      : important.includes(current)
+        ? important
+        : [current]
+    : important;
+  const waitingCard = current?.context ? waitingCardForTask(current.context.ref, needs) : null;
   const select = (row?: DuetTask) => {
     dismiss(!row);
     void navigate({ to: "/tasks", search: row ? { task: row.key } : {}, replace: true });
@@ -244,10 +275,11 @@ function EnabledTasksPage() {
           )}
         >
           {current ? (
-            <Inspector
+            <TaskInspector
               key={current.key}
               task={current}
-              items={current.state === "resolved" ? resolved : important}
+              items={currentItems}
+              waitingCard={waitingCard}
               select={select}
               close={() => select()}
             />

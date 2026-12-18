@@ -351,3 +351,31 @@ export function needsThreadCount(
 export function tasksBadgeCount(needs: { readonly threads: number }): number | null {
   return needs.threads > 0 ? needs.threads : null;
 }
+
+export type WaitingTaskCard<W extends { readonly ownerThread: ScopedThreadRef | null }> =
+  | { readonly kind: "workflow"; readonly card: W }
+  | { readonly kind: "request"; readonly card: RequestCard };
+
+/**
+ * The open decision, question, or approval card that belongs to a task's thread, if any.
+ * Used by `/tasks` so clicking a waiting task opens the Design Area instead of raw thread chat.
+ */
+export function waitingCardForTask<W extends { readonly ownerThread: ScopedThreadRef | null }>(
+  ref: ScopedThreadRef,
+  needs: {
+    readonly cards: ReadonlyArray<RequestCard>;
+    readonly workflowDecisions: { readonly active: ReadonlyArray<W> };
+  },
+): WaitingTaskCard<W> | null {
+  const target = key(ref.environmentId, ref.threadId);
+  const workflow = needs.workflowDecisions.active.find(
+    (card) =>
+      card.ownerThread !== null &&
+      key(card.ownerThread.environmentId, card.ownerThread.threadId) === target,
+  );
+  if (workflow) return { kind: "workflow", card: workflow };
+  const request = needs.cards.find(
+    (card) => key(card.thread.environmentId, card.thread.threadId) === target,
+  );
+  return request ? { kind: "request", card: request } : null;
+}

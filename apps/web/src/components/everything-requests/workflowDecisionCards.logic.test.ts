@@ -249,3 +249,28 @@ describe("cardHeading", () => {
     expect(heading(null, "Which blue?")).toEqual({ owner: null, title: "Which blue?" });
   });
 });
+
+describe("workflowDecisionCards links", () => {
+  it("keeps web and local file links while dropping unsafe schemes", () => {
+    const groups = workflowDecisionCards(env, {
+      runs: [makeRun("r-links", "Review")],
+      questions: [
+        makeQuestion("r-links", "2026-12-18T12:00:00.000Z", {
+          title: "Check the garden review",
+          kind: "pick",
+          choices: ["Approve", "Revise"],
+          links: [
+            { label: "Listing", url: "https://example.com/listing" },
+            { label: "Review sheet", url: "file:///D:/garden/review.html" },
+            { label: "Bad link", url: "javascript:alert(1)" },
+          ],
+          data: { kind: "pick" },
+        }),
+      ],
+    });
+    expect(groups.active[0]!.links).toEqual([
+      { label: "Listing", url: "https://example.com/listing" },
+      { label: "Review sheet", url: "file:///D:/garden/review.html" },
+    ]);
+  });
+});

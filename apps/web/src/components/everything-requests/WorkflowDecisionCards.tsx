@@ -7,7 +7,7 @@ import {
 import { RuntimeRequestId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, Var, msg, part, plural, useGT, useMessages } from "gt-react";
-import { ChevronRightIcon, ClockIcon, ExternalLinkIcon, ShieldAlertIcon } from "lucide-react";
+import { ChevronRightIcon, ClockIcon, ShieldAlertIcon } from "lucide-react";
 import { useRef, useState, type MouseEvent } from "react";
 import { cn, newMessageId } from "~/lib/utils";
 import { readThreadShell } from "~/state/entities";
@@ -18,6 +18,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import ChatMarkdown from "../ChatMarkdown";
+import { CardLinks } from "../design-area/CardLinks";
 import { WorkflowCardDesignArea } from "../design-area/WorkflowCardDesignArea";
 import { PickALookChoices } from "../pick-a-look/PickALook";
 import { Badge } from "../ui/badge";
@@ -413,22 +414,13 @@ export function WorkflowDecisionCardSurface({
           </div>
         ) : null}
 
-        {card.links.length > 0 ? (
-          <div className="mt-1.5 flex flex-wrap gap-2 px-3">
-            {card.links.map((link) => (
-              <a
-                key={link.url}
-                href={link.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground hover:underline"
-              >
-                {link.label}
-                <ExternalLinkIcon aria-hidden className="size-3" />
-              </a>
-            ))}
-          </div>
-        ) : null}
+        <CardLinks
+          links={card.links}
+          environmentId={card.environmentId}
+          thread={card.ownerThread}
+          className="mt-1.5 px-3"
+          linkClassName="text-2xs"
+        />
 
         {canRenderPickALook && card.looks ? (
           <PickALookChoices
@@ -581,6 +573,8 @@ export function WorkflowDecisionCardSurface({
           onClose={design.onClose}
           askedAt={card.askedAt}
           body={card.body}
+          links={card.links}
+          oneWay={card.clickOnly}
           asker={heading.owner ?? card.ownerTitle ?? heading.title}
           requestId={RuntimeRequestId.make(`workflow:${card.runId}:${card.waitName}`)}
           questions={[cardDesignQuestion(card, gt`Decision`)]}
@@ -607,5 +601,89 @@ export function WorkflowDecisionCardSurface({
         />
       ) : null}
     </section>
+  );
+}
+
+/** Connected inline Design Area for `/tasks` when a waiting task owns a durable decision card. */
+export function WorkflowCardInlineDesignAreaView({
+  card,
+  onClose,
+}: {
+  readonly card: WorkflowDecisionCard;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const canAnswer = useAtomValue(
+    serverEnvironment.answerWorkflowQuestion.permissionAtom(card.environmentId),
+  );
+  const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
+    label: "workflow decision answer",
+    reportFailure: false,
+  });
+  const inFlight = useRef(false);
+  const [pendingChoice, setPendingChoice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (card.ownerThread === null) return null;
+
+  const heading = cardHeading(card);
+  const locked = !canAnswer || pendingChoice !== null;
+  const submit = async (choice: WorkflowDecisionChoice, reasonText?: string) => {
+    if (locked || inFlight.current || card.clickOnly) return;
+    const note = reasonText?.trim() ?? "";
+    if (choice.requireReason && note === "") {
+      setError(gt`Add a short reason before choosing ${{ choice: choice.value }}.`);
+      return;
+    }
+    inFlight.current = true;
+    setPendingChoice(choice.value);
+    setError(null);
+    const result = await answer({
+      environmentId: card.environmentId,
+      input: {
+        runId: card.runId,
+        name: card.waitName,
+        choice: choice.value,
+        ...(note === "" ? {} : { reason: note }),
+      },
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      setError(failureText(result));
+    }
+    inFlight.current = false;
+    setPendingChoice(null);
+  };
+
+  return (
+    <WorkflowCardDesignArea
+      inline
+      thread={card.ownerThread}
+      onClose={onClose}
+      askedAt={card.askedAt}
+      body={card.body}
+      links={card.links}
+      oneWay={card.clickOnly}
+      asker={heading.owner ?? card.ownerTitle ?? heading.title}
+      requestId={RuntimeRequestId.make(`workflow:${card.runId}:${card.waitName}`)}
+      questions={[cardDesignQuestion(card, gt`Decision`)]}
+      index={0}
+      selected={pendingChoice === null ? [] : [pendingChoice]}
+      typed=""
+      canAdvance={false}
+      isLast
+      // One-way cards are answered on the card only, with its Confirm step.
+      disabled={locked || card.clickOnly}
+      error={error}
+      onPick={(value) => {
+        const match = card.choices.find((choice) => choice.value === value);
+        if (match && !card.clickOnly) void submit(match);
+      }}
+      onNext={() => {}}
+      onBack={() => {}}
+      onType={() => {}}
+      onSendNotes={(notesText) => {
+        const revise = card.clickOnly ? null : reviseChoiceForNotes(card.choices);
+        if (revise) void submit(revise, notesText);
+      }}
+    />
   );
 }

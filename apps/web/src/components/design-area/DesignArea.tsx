@@ -13,6 +13,7 @@ import {
   MailIcon,
   MinusIcon,
   PlusIcon,
+  ShieldAlertIcon,
   ShieldCheckIcon,
 } from "lucide-react";
 import {
@@ -36,6 +37,7 @@ import { useThreadStatus } from "~/state/entities";
 import { environmentThreadDetails } from "~/state/threads";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import ChatMarkdown from "../ChatMarkdown";
+import { CardLinks } from "./CardLinks";
 import { LiveBrowserTab } from "./DesignAreaBrowser";
 import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
 import { LookBigView, LookPicture, useChatSpace } from "../pick-a-look/PickALook";
@@ -52,6 +54,7 @@ import {
   designViews,
   sameTurnEntries,
   turnBefore,
+  type DesignCardLink,
   type DesignModel,
   type DesignOption,
   type DesignView,
@@ -86,7 +89,9 @@ const turnAtom = Atom.family((key: string) => {
 interface AreaProps {
   readonly thread: ScopedThreadRef;
   /** The card's title in the Tasks panel: the area fills the chat space beside it. */
-  readonly from: HTMLElement;
+  readonly from?: HTMLElement | undefined;
+  /** Renders directly inside its parent pane (as on `/tasks`) instead of portaling over chat. */
+  readonly inline?: boolean | undefined;
   readonly onClose: () => void;
 }
 
@@ -120,35 +125,58 @@ function KindLabel({ kind }: { kind: Kind }) {
   );
 }
 
+type AreaFrameProps = AreaProps & {
+  kind: Kind;
+  title: string;
+  header?: ReactNode;
+  subheader?: ReactNode;
+  tools?: ReactNode;
+  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
+  children: ReactNode;
+};
+
 /** The chat space beside Tasks, holding one waiting task. It never answers by opening. */
-function AreaFrame({
+function AreaFrame(props: AreaFrameProps) {
+  if (props.inline || !props.from) {
+    return <AreaFrameSection {...props} inline />;
+  }
+  return <PortalAreaFrame {...props} from={props.from} />;
+}
+
+function PortalAreaFrame(props: AreaFrameProps & { from: HTMLElement }) {
+  const container = usePortalContainer();
+  const space = useChatSpace(props.from);
+  return createPortal(
+    <AreaFrameSection {...props} inline={false} space={space} />,
+    container ?? props.from.ownerDocument.body,
+  );
+}
+
+function AreaFrameSection({
   thread,
   from,
+  inline,
+  space,
   onClose,
   kind,
   title,
   header,
+  subheader,
   tools,
   onKeyDown,
   children,
-}: AreaProps & {
-  kind: Kind;
-  title: string;
-  header?: ReactNode;
-  tools?: ReactNode;
-  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
-  children: ReactNode;
+}: AreaFrameProps & {
+  inline: boolean;
+  space?: { readonly top: number; readonly end: number };
 }) {
-  const container = usePortalContainer();
-  const space = useChatSpace(from);
   const navigate = useNavigate();
   const titleId = useId();
   const area = useRef<HTMLElement>(null);
   const close = () => {
     onClose();
-    if (from.isConnected) from.focus();
+    if (from?.isConnected) from.focus();
   };
-  return createPortal(
+  return (
     <section
       ref={area}
       role="dialog"
@@ -158,10 +186,12 @@ function AreaFrame({
       // A click on plain text or a drag on the board keeps the focus here, so its keys stay here.
       tabIndex={-1}
       className={cn(
-        "fixed bottom-0 left-0 z-50 flex flex-col bg-background pb-safe text-foreground outline-none",
-        space.top === 0 && "pt-safe",
+        inline
+          ? "flex min-h-0 flex-1 flex-col bg-background text-foreground outline-none"
+          : "fixed bottom-0 left-0 z-50 flex flex-col bg-background pb-safe text-foreground outline-none",
+        !inline && space?.top === 0 && "pt-safe",
       )}
-      style={{ top: space.top, right: space.end }}
+      style={!inline && space ? { top: space.top, right: space.end } : undefined}
       onKeyDown={(event) => {
         // The full-size view is a child in React but lives outside this element.
         if (event.defaultPrevented || !area.current?.contains(event.target as Node)) return;
@@ -176,24 +206,28 @@ function AreaFrame({
       }}
     >
       <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-2">
-        <Button variant="ghost-muted" size="sm-touch" autoFocus onClick={close}>
-          <ChevronLeftIcon aria-hidden />
-          {space.end === 0 ? <T>Tasks</T> : <T>Back to chat</T>}
-        </Button>
+        {!inline ? (
+          <Button variant="ghost-muted" size="sm-touch" autoFocus onClick={close}>
+            <ChevronLeftIcon aria-hidden />
+            {space?.end === 0 ? <T>Tasks</T> : <T>Back to chat</T>}
+          </Button>
+        ) : null}
         <span className="flex-1" />
         {tools}
-        <Button
-          variant="outline"
-          size="sm-touch"
-          onClick={() =>
-            void navigate({
-              to: "/$environmentId/$threadId",
-              params: buildThreadRouteParams(thread),
-            })
-          }
-        >
-          <T>Open thread</T>
-        </Button>
+        {!inline ? (
+          <Button
+            variant="outline"
+            size="sm-touch"
+            onClick={() =>
+              void navigate({
+                to: "/$environmentId/$threadId",
+                params: buildThreadRouteParams(thread),
+              })
+            }
+          >
+            <T>Open thread</T>
+          </Button>
+        ) : null}
         <KindLabel kind={kind} />
       </div>
       <div className="shrink-0 px-4 pt-3 pb-3">
@@ -201,10 +235,10 @@ function AreaFrame({
         <h2 id={titleId} className="text-base font-semibold">
           {title}
         </h2>
+        {subheader}
       </div>
       {children}
-    </section>,
-    container ?? from.ownerDocument.body,
+    </section>
   );
 }
 
@@ -253,11 +287,21 @@ interface QuestionDesignProps {
   readonly onType: (text: string) => void;
   readonly onSendNotes: (text: string) => void;
   readonly onDismiss?: (() => void) | undefined;
+  /** The decision card's own stakes summary, always shown above thread pictures or quotes. */
+  readonly body?: string | null | undefined;
+  /** Clickable links from the decision card, shown under the question. */
+  readonly links?: ReadonlyArray<DesignCardLink> | undefined;
+  /** One-way card: choices stay locked here and are confirmed on the card in Tasks. */
+  readonly oneWay?: boolean | undefined;
+  /** Test seam for `file:` link activation without `vi.mock`. */
+  readonly onOpenFileLink?: ((path: string) => Promise<boolean>) | undefined;
 }
 
 /** What every layout reads. */
 interface Design {
   readonly model: DesignModel;
+  readonly body: string | null;
+  readonly oneWay: boolean;
   readonly thread: ScopedThreadRef;
   readonly looks: ReadonlyArray<Look>;
   readonly selected: ReadonlyArray<string>;
@@ -299,9 +343,14 @@ interface QuestionDesignInput extends AreaProps, QuestionDesignProps {
 export function QuestionDesign({
   thread,
   from,
+  inline,
   onClose,
   entries,
   loading,
+  body,
+  links,
+  oneWay = false,
+  onOpenFileLink,
   ...props
 }: QuestionDesignInput) {
   const gt = useGT();
@@ -347,8 +396,11 @@ export function QuestionDesign({
       loose: true,
     })),
   ];
+  const cardBody = body?.trim() ? body : null;
   const design: Design = {
     model,
+    body: cardBody,
+    oneWay,
     thread,
     looks,
     selected: props.selected,
@@ -407,13 +459,46 @@ export function QuestionDesign({
     if (!event.repeat) design.onChoose(option.value, 1);
   };
 
+  const hasLinks = (links?.length ?? 0) > 0;
+  const subheader =
+    hasLinks || oneWay ? (
+      <>
+        {hasLinks ? (
+          <CardLinks
+            links={links!}
+            environmentId={thread.environmentId}
+            thread={thread}
+            className="mt-1.5"
+            onOpenFileLink={onOpenFileLink}
+          />
+        ) : null}
+        {oneWay ? (
+          <p
+            role="note"
+            data-design-one-way
+            className="mt-1.5 flex items-center gap-1.5 text-xs font-medium text-warning-foreground"
+          >
+            <ShieldAlertIcon aria-hidden className="size-3.5 shrink-0" />
+            <span>
+              <T>
+                One-way action: buttons stay locked here. Pick your choice on the card in Tasks,
+                then click Confirm.
+              </T>
+            </span>
+          </p>
+        ) : null}
+      </>
+    ) : undefined;
+
   return (
     <AreaFrame
       thread={thread}
       from={from}
+      inline={inline}
       onClose={onClose}
       kind={kind}
       title={question.question}
+      subheader={subheader}
       onKeyDown={onKeyDown}
       header={
         <p className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
@@ -490,6 +575,7 @@ export function QuestionDesign({
         <div
           className={cn("flex min-h-0 flex-1 flex-col gap-3 px-4 pb-3", narrow && "overflow-auto")}
         >
+          <CardBody design={design} compact />
           <div
             data-live-browser
             className={cn(
@@ -506,6 +592,7 @@ export function QuestionDesign({
         <div
           className={cn("flex min-h-0 flex-1 flex-col gap-3 px-4 pb-3", narrow && "overflow-auto")}
         >
+          <CardBody design={design} compact />
           <section
             aria-label={page.page.title}
             className={cn(
@@ -582,7 +669,7 @@ export function QuestionDesign({
             looks.findIndex((look) => look.value === full.value),
           )}
           from={full.from}
-          anchor={from}
+          anchor={from ?? full.from}
           onClose={() => setFull(null)}
         />
       ) : null}
@@ -654,7 +741,7 @@ function OptionButton({
       onClick={(event) => design.onChoose(option.value, event.detail)}
     >
       {design.multi ? selected ? <T>Picked</T> : <T>Pick</T> : <T>Choose</T>}
-      {index < 9 && !design.narrow ? (
+      {index < 9 && !design.narrow && !design.oneWay ? (
         <Kbd variant={option.suggested ? "primary" : "default"}>{index + 1}</Kbd>
       ) : null}
     </Button>
@@ -895,10 +982,27 @@ function columnsFor(design: Design) {
   ).join(" ");
 }
 
+/** The decision card's own stakes summary, always shown above thread pictures or quotes. */
+function CardBody({ design, compact = false }: { design: Design; compact?: boolean }) {
+  if (design.body === null) return null;
+  return (
+    <div
+      data-design-card-body
+      className={cn(
+        "shrink-0 overflow-auto rounded-xl border border-border bg-card px-3 py-2 text-sm",
+        compact ? "max-h-32" : "max-h-48",
+      )}
+    >
+      <Markdown text={design.body} thread={design.thread} />
+    </div>
+  );
+}
+
 function SideBySide({ design }: { design: Design }) {
   const shownOnly = design.looks.length > 0 && design.looks.every((look) => look.loose);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-4 pb-4">
+      <CardBody design={design} />
       <CameIn design={design} />
       <MessageBefore design={design} />
       {design.onOpenPage && design.model.message === null && !design.loading ? (
@@ -974,36 +1078,47 @@ function OneBig({
   const received = design.model.received !== null;
   // Without pictures, an option's own text stands beside what came before, such as a mail.
   const beside = !received && design.looks.length === 0 && design.model.message !== null;
+  const hasBigFrame =
+    received ||
+    Boolean(item?.look) ||
+    Boolean(item?.text) ||
+    design.model.message !== null ||
+    design.loading ||
+    design.onOpenPage !== null ||
+    design.body === null;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-3">
-      <div className="flex min-h-0 flex-1 flex-col overflow-auto rounded-xl border border-border bg-muted/30 p-2">
-        {received ? (
-          <CameIn design={design} />
-        ) : item?.look ? (
-          <div className="flex min-h-0 flex-1 flex-col gap-2">
-            <div className="min-h-48 flex-1">
-              <PictureButton design={design} look={item.look} className="h-full" fill />
+      <CardBody design={design} compact />
+      {hasBigFrame ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-auto rounded-xl border border-border bg-muted/30 p-2">
+          {received ? (
+            <CameIn design={design} />
+          ) : item?.look ? (
+            <div className="flex min-h-0 flex-1 flex-col gap-2">
+              <div className="min-h-48 flex-1">
+                <PictureButton design={design} look={item.look} className="h-full" fill />
+              </div>
+              {item.text ? <Markdown text={item.text} thread={design.thread} /> : null}
             </div>
-            {item.text ? <Markdown text={item.text} thread={design.thread} /> : null}
-          </div>
-        ) : item?.text ? (
-          <div className={cn("grid gap-3", beside && "sm:grid-cols-2")}>
-            {beside ? <MessageBefore design={design} /> : null}
-            <div className="flex min-w-0 flex-col gap-1">
-              {beside ? (
-                <p className="text-xs font-medium text-muted-foreground">{item.name}</p>
-              ) : null}
-              <div className="rounded-lg bg-background p-3 text-sm">
-                <Markdown text={item.text} thread={design.thread} />
+          ) : item?.text ? (
+            <div className={cn("grid gap-3", beside && "sm:grid-cols-2")}>
+              {beside ? <MessageBefore design={design} /> : null}
+              <div className="flex min-w-0 flex-col gap-1">
+                {beside ? (
+                  <p className="text-xs font-medium text-muted-foreground">{item.name}</p>
+                ) : null}
+                <div className="rounded-lg bg-background p-3 text-sm">
+                  <Markdown text={item.text} thread={design.thread} />
+                </div>
               </div>
             </div>
-          </div>
-        ) : design.model.message !== null || design.loading ? (
-          <MessageBefore design={design} />
-        ) : (
-          <NothingBefore design={design} />
-        )}
-      </div>
+          ) : design.model.message !== null || design.loading ? (
+            <MessageBefore design={design} />
+          ) : (
+            <NothingBefore design={design} />
+          )}
+        </div>
+      ) : null}
       {items.length > 1 || (received && items.length > 0) ? (
         <div
           role="group"
@@ -1181,18 +1296,22 @@ function Board({ design }: { design: Design }) {
     if (dx !== 0 || dy !== 0) setManual({ ...view, x: view.x + dx, y: view.y + dy });
   };
 
-  const left =
-    design.model.received !== null || design.looks.some((look) => look.loose) ? (
-      <>
-        <CameIn design={design} stacked />
-        <ShownCard design={design} />
+  const left = (
+    <>
+      <CardBody design={design} />
+      {design.model.received !== null || design.looks.some((look) => look.loose) ? (
+        <>
+          <CameIn design={design} stacked />
+          <ShownCard design={design} />
+          <MessageBefore design={design} />
+        </>
+      ) : design.model.message !== null || design.loading ? (
         <MessageBefore design={design} />
-      </>
-    ) : design.model.message !== null || design.loading ? (
-      <MessageBefore design={design} />
-    ) : (
-      <NothingBefore design={design} />
-    );
+      ) : design.body === null || design.onOpenPage ? (
+        <NothingBefore design={design} />
+      ) : null}
+    </>
+  );
   const dots: CSSProperties = {
     backgroundImage: "radial-gradient(circle, var(--border) 1px, transparent 1.5px)",
     backgroundSize: `${24 * (view?.scale ?? 1)}px ${24 * (view?.scale ?? 1)}px`,
