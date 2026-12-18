@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { readTags } from "../assistant/callHelper/callHelperTags";
 import { useVoiceModeStore } from "../voiceModeStore";
 import { createCapture, type TracePoint, type VoiceStage } from "./capture";
 import { subscribePlaybackReference } from "./playbackReference";
@@ -401,8 +402,10 @@ interface HelperPayload {
   readonly instructions: string;
   readonly context: string;
   readonly utterance: string;
+  readonly helper?: string;
 }
 interface HelperReply {
+  readonly text?: string;
   readonly speech: string;
   readonly action: string;
   readonly hold: boolean;
@@ -452,6 +455,10 @@ export function recordConverse<P extends HelperPayload, R extends HelperReply>(
           model: value.usage?.model ?? null,
           modelMs: value.usage?.durationMs ?? null,
           roundTripMs: Math.round(performance.now() - started),
+          // Call Helper acts on tags the window reads from the model's text; the server says none.
+          ...(payload.helper === "call" && typeof value.text === "string"
+            ? { tags: readTags(value.text) }
+            : {}),
         }),
       (error: unknown) =>
         helperEvent(

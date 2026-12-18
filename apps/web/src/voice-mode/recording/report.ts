@@ -65,11 +65,50 @@ const cell = (text: string, max = 80) => {
 };
 const fence = (text: string) => "~~~~~text\n" + text.replaceAll("~~~~~", "~ ~ ~") + "\n~~~~~";
 const ms = (value: number) => `${Math.round(value)} ms`;
+const seconds = (value: number) => `${(value / 1000).toFixed(1)} s`;
+const quote = (text: string) => `"${cell(text, 200)}"`;
+/** A wait longer than this is dead air the user sat through. */
+const SILENCE_MS = 5_000;
 
 function clock(t: number) {
   const seconds = Math.max(0, t) / 1000;
   const minutes = Math.floor(seconds / 60);
   return `${minutes}:${(seconds - minutes * 60).toFixed(1).padStart(4, "0")}`;
+}
+
+/** One Call Helper tag in plain words. The window reads the tags; the server only says `none`. */
+function tagLabel(tag: unknown): string {
+  const data = (typeof tag === "object" && tag !== null ? tag : {}) as Record<string, unknown>;
+  const ref = str(data.ref);
+  switch (data.kind) {
+    case "work-new":
+      return `started work "${ref}"${str(data.under) ? ` under ${str(data.under)}` : ""}`;
+    case "work-in":
+      return `sent work "${ref}" to ${str(data.thread)}`;
+    case "work-same":
+      return `added to ${ref}`;
+    case "stop":
+      return `stopped ${ref}`;
+    case "resume":
+      return `resumed ${ref}`;
+    case "open":
+      return `opened ${ref}`;
+    case "ask":
+      return "asked which one";
+    case "hold":
+      return "held the reply";
+    case "silent":
+    case "quiet":
+      return "stayed quiet";
+    default:
+      return str(data.kind) || "?";
+  }
+}
+const ACTING = new Set(["work-new", "work-in", "work-same", "stop", "resume", "open"]);
+
+/** The Call Helper's tags on a reply, or null for a reply recorded without them. */
+function helperTags(reply: Record<string, unknown>) {
+  return Array.isArray(reply.tags) ? (reply.tags as unknown[]) : null;
 }
 
 /** Plain step names, in the words the report uses everywhere. */
@@ -96,8 +135,11 @@ function stepLabel(mark: Mark): string | null {
       return "sending";
     case "helper-input":
       return "helper got the words";
-    case "helper-reply":
-      return `helper decided: ${str(data.action) || "?"}${data.hold === true ? " (hold)" : ""}`;
+    case "helper-reply": {
+      const tags = helperTags(data);
+      const decided = tags ? tags.map(tagLabel).join(", ") || "no tags" : str(data.action) || "?";
+      return `helper decided: ${decided}${data.hold === true ? " (hold)" : ""}`;
+    }
     case "helper-error":
       return "helper failed";
     case "rt-first-phrase":
@@ -250,8 +292,151 @@ function turnSteps(marks: readonly Mark[]) {
     }
   }
   const sound = marks.find((m) => m.event === "digital-output");
-  return { steps, anchor, lastVoiced, quietMs, slowest, slowestMs, partials, sound };
+  const play = marks.find((m) => m.event === "voice-play");
+  return { steps, anchor, lastVoiced, quietMs, slowest, slowestMs, partials, sound, play };
 }
+
+/** What the user said in a turn, from the live words, the helper's input or the hand-off. */
+function saidIn(marks: readonly Mark[]) {
+  const final = first(marks, "final")?.text;
+  return (
+    final ??
+    (str(parse(first(marks, "helper-input")?.text).utterance) ||
+      str(parse(first(marks, "handoff")?.text).request))
+  );
+}
+
+interface Line {
+  readonly work: number;
+  readonly turn: number | undefined;
+  readonly speaker: string;
+  readonly text: string;
+  readonly queued: number;
+  play?: number;
+  end?: { readonly t: number; readonly how: "done" | "stopped" | "failed" };
+}
+
+function spokenLines(marks: readonly Mark[]) {
+  const lines = new Map<number, Line>();
+  for (const mark of marks) {
+    if (!mark.work) continue;
+    if (mark.event === "voice-queued") {
+      const data = parse(mark.text);
+      lines.set(mark.work, {
+        work: mark.work,
+        turn: mark.turn,
+        speaker: str(data.speaker) || "?",
+        text: str(data.text),
+        queued: mark.t,
+      });
+      continue;
+    }
+    const line = lines.get(mark.work);
+    if (!line) continue;
+    if (mark.event === "voice-play") line.play ??= mark.t;
+    else if (!line.end && mark.event === "voice-done") line.end = { t: mark.t, how: "done" };
+    else if (!line.end && (mark.event === "voice-stopped" || mark.event === "cutoff"))
+      line.end = { t: mark.t, how: "stopped" };
+    else if (!line.end && mark.event === "voice-failed") line.end = { t: mark.t, how: "failed" };
+  }
+  return [...lines.values()];
+}
+
+/**
+ * The recorder does not count the characters a cut-off line played, so the heard part is
+ * estimated from its playing time at the pace of the lines that played in full on this call.
+ */
+function splitHeard(line: Line, charsPerMs: number | null) {
+  if (charsPerMs === null || line.play === undefined || !line.end) return null;
+  const reach = Math.round((line.end.t - line.play) * charsPerMs);
+  if (reach >= line.text.length) return { heard: line.text, unheard: "" };
+  const space = line.text.lastIndexOf(" ", reach);
+  const cut = space > 0 ? space : 0;
+  return { heard: line.text.slice(0, cut).trim(), unheard: line.text.slice(cut).trim() };
+}
+
+/* oxlint-disable t3code/no-untranslated-copy -- the report is a file for agents, like log output */
+/** A time-ordered replay in the user's terms: spoke, heard, cut off, silence, app acted. */
+function experienced(marks: readonly Mark[], turns: readonly Turn[], joined: ReadonlySet<number>) {
+  const events: Step[] = [];
+  let blips = 0;
+  for (const turn of turns) {
+    if (joined.has(turn.id)) continue;
+    const said = saidIn(turn.marks);
+    if (!said) {
+      blips++;
+      continue;
+    }
+    const speech = first(turn.marks, "speech");
+    const over = speech?.text === "barge-in" ? " over the assistant" : "";
+    events.push({
+      t: (speech ?? turn.marks[0]!).t,
+      label: `**spoke**${over} (turn ${turn.id}): ${quote(said)}`,
+    });
+    const { anchor, sound, play } = turnSteps(turn.marks);
+    const reply = [sound, play].filter((m) => m !== undefined).toSorted((a, b) => a.t - b.t)[0];
+    if (reply && reply.t - anchor > SILENCE_MS) {
+      const what = reply.event === "digital-output" ? "the first sound" : "the first line played";
+      events.push({ t: anchor, label: `**silence ${seconds(reply.t - anchor)}** before ${what}` });
+    } else if (!reply && has(turn.marks, "speech-end")) {
+      events.push({ t: anchor, label: "**no sound came back** for these words" });
+    }
+    for (const mark of turn.marks) {
+      if (mark.event === "window-action")
+        events.push({ t: mark.t, label: `**app acted:** ${mark.text ?? "?"}` });
+      else if (mark.event === "handoff")
+        events.push({ t: mark.t, label: "**app acted:** sent the words to a thread" });
+      else if (mark.event === "helper-reply") {
+        const acts = (helperTags(parse(mark.text)) ?? []).filter((tag) =>
+          ACTING.has(str((tag as Record<string, unknown> | null)?.kind)),
+        );
+        if (acts.length)
+          events.push({ t: mark.t, label: `**app acted:** ${acts.map(tagLabel).join(", ")}` });
+      }
+    }
+  }
+  const lines = spokenLines(marks);
+  let chars = 0;
+  let playedMs = 0;
+  for (const line of lines) {
+    if (line.play === undefined || line.end?.how !== "done" || line.end.t <= line.play) continue;
+    chars += line.text.length;
+    playedMs += line.end.t - line.play;
+  }
+  const pace = playedMs > 0 ? chars / playedMs : null;
+  for (const line of lines) {
+    const who = `${line.speaker}${line.turn ? "" : ", unprompted"}`;
+    if (line.play === undefined) {
+      const why =
+        line.end?.how === "stopped"
+          ? "stopped before it played"
+          : line.end?.how === "failed"
+            ? "failed before it played"
+            : "never played";
+      events.push({ t: line.queued, label: `**not heard** (${who}, ${why}): ${quote(line.text)}` });
+    } else if (!line.end || line.end.how === "done") {
+      const tail = line.end ? "" : ", end not recorded";
+      events.push({ t: line.play, label: `**heard** (${who}${tail}): ${quote(line.text)}` });
+    } else {
+      const after = `after ${seconds(line.end.t - line.play)}`;
+      const how = line.end.how === "stopped" ? "cut off" : "failed";
+      const split = splitHeard(line, pace);
+      events.push({
+        t: line.play,
+        label: !split
+          ? `**${how}** (${who}) ${after}; heard part not measured: ${quote(line.text)}`
+          : split.unheard
+            ? `**${how}** (${who}) ${after}: heard about ${quote(split.heard)} · **unheard:** ${quote(split.unheard)}`
+            : `**${how}** (${who}) ${after}, near its end: ${quote(line.text)}`,
+      });
+    }
+  }
+  events.sort((a, b) => a.t - b.t);
+  const out = events.map((event) => `- ${clock(event.t)} · ${event.label}`);
+  if (blips) out.push(`- ${blips} mic start(s) with no words are left out.`);
+  return out;
+}
+/* oxlint-enable t3code/no-untranslated-copy */
 
 /** Builds the report for one recording, from all of its saved parts. */
 export function buildCallReport(
@@ -344,11 +529,11 @@ export function buildCallReport(
   let gapCount = 0;
   for (const turn of turns) {
     const into = joinedInto.get(turn.id);
-    const final = first(turn.marks, "final")?.text;
     const input = parse(first(turn.marks, "helper-input")?.text);
-    const handoff = parse(first(turn.marks, "handoff")?.text);
-    const said = final ?? (str(input.utterance) || str(handoff.request));
+    const said = saidIn(turn.marks);
     const reply = parse(first(turn.marks, "helper-reply")?.text);
+    const tags = helperTags(reply);
+    const helper = tags ? tags.map(tagLabel).join(", ") : str(reply.action);
     const cut = turn.marks.find((m) => m.event === "cutoff" || m.event === "voice-stopped");
     const cutBy = cut
       ? turns.find((other) => {
@@ -363,16 +548,15 @@ export function buildCallReport(
           first(turn.marks, "window-action")
             ? `window ${first(turn.marks, "window-action")!.text}`
             : "",
-          str(reply.action) ? `helper: ${str(reply.action)}` : "",
+          helper ? `helper: ${helper}` : "",
           has(turn.marks, "helper-error") ? "helper failed" : "",
           has(turn.marks, "failed") ? "send failed" : "",
           has(turn.marks, "cancel") && !has(turn.marks, "window-action") ? "send dropped" : "",
           has(turn.marks, "speech-cancel") ? "dropped as a blip" : "",
           cut ? (cutBy ? `cut off by turn ${cutBy.id}` : "cut off") : "",
         ].filter(Boolean);
-    const { steps, anchor, lastVoiced, quietMs, slowest, slowestMs, partials, sound } = turnSteps(
-      turn.marks,
-    );
+    const { steps, anchor, lastVoiced, quietMs, slowest, slowestMs, partials, sound, play } =
+      turnSteps(turn.marks);
     const gaps = into ? [] : turnGaps(turn.marks);
     gapCount += gaps.length;
     const fate = into ? null : wordsFate(turn.marks);
@@ -389,11 +573,14 @@ export function buildCallReport(
       );
     }
     const unrecorded = turn.marks.find((m) => SOUND_GAPS[m.event]);
+    const fromEnd = lastVoiced === null ? " (from turn end)" : "";
     const heard = sound
-      ? `${ms(sound.t - anchor)}${lastVoiced === null ? " (from turn end)" : ""}`
-      : unrecorded
-        ? `not recorded: ${SOUND_GAPS[unrecorded.event]![0]}`
-        : "-";
+      ? `${ms(sound.t - anchor)}${fromEnd}`
+      : play
+        ? `${ms(play.t - anchor)} (play start${lastVoiced === null ? ", from turn end" : ""})`
+        : unrecorded
+          ? `not recorded: ${SOUND_GAPS[unrecorded.event]![0]}`
+          : "-";
     const slow = slowest > 0 ? `${steps[slowest]!.label} (${ms(slowestMs)})` : "-";
     rows.push(
       [
@@ -444,8 +631,11 @@ export function buildCallReport(
       );
     }
     if (first(turn.marks, "helper-reply")) {
+      const read = tags
+        ? `The window read the tags from the model's text: ${tags.map(tagLabel).join(", ") || "none"}; the server's action does not see them.`
+        : "The tag itself is read on the server; the window sees the action.";
       lines.push(
-        `**Helper decision:** action \`${str(reply.action)}\`, hold ${reply.hold === true ? "yes" : "no"}, warm ${reply.warm === true ? "yes" : "no"}, model ${str(reply.model) || "not reported (the server names it only with usage figures)"}, model time ${num(reply.modelMs) ?? "unknown"} ms, round trip ${num(reply.roundTripMs) ?? "unknown"} ms. The tag itself is read on the server; the window sees the action.`,
+        `**Helper decision:** action \`${str(reply.action)}\`, hold ${reply.hold === true ? "yes" : "no"}, warm ${reply.warm === true ? "yes" : "no"}, model ${str(reply.model) || "not reported (the server names it only with usage figures)"}, model time ${num(reply.modelMs) ?? "unknown"} ms, round trip ${num(reply.roundTripMs) ?? "unknown"} ms. ${read}`,
         "",
       );
       if (str(reply.speech)) lines.push("Spoken by the helper:", "", fence(str(reply.speech)), "");
@@ -497,6 +687,12 @@ export function buildCallReport(
     "",
     `Recording \`${header.id}\`. ${turns.length} turn(s), ${clock(duration)} long, ${calls.size} call(s). Mic sound ${audio.mic.toFixed(1)} s, assistant sound ${audio.assistant.toFixed(1)} s. Build ${str(start.build) || "?"}, saved in ${str(start.store) || "?"} storage${storage ? ` (${storage})` : ""}.`,
     "",
+    "## What the user experienced",
+    "",
+    "In time order, as the user lived it. *Spoke* is the mic's words; *heard* is a line that played. A cut-off line's unheard part is estimated from its playing time. Typed messages are not recorded.",
+    "",
+    ...experienced(marks, turns, new Set(joinedInto.keys())),
+    "",
     "## Problems",
     "",
     ...(lost.length || problems.length
@@ -506,7 +702,7 @@ export function buildCallReport(
     "",
     "## Turns",
     "",
-    "Times are from the last voiced sound unless the turn says otherwise. *Quiet gap* is the pause the mic waited for before it closed the turn. *First sound* is the first sound played for that turn. *Slowest step after the turn* is the longest wait between two steps once the turn closed, named by the step it waited for; a line's own playing time is not counted.",
+    "Times are from the last voiced sound unless the turn says otherwise. *Quiet gap* is the pause the mic waited for before it closed the turn. *First sound* is the first sound played for that turn; with no sound mark (the system voice) it is when the first line started playing, marked *(play start)*. *Slowest step after the turn* is the longest wait between two steps once the turn closed, named by the step it waited for; a line's own playing time is not counted.",
     "",
     "| Turn | Call | What was said | Outcome | Quiet gap | First sound | Slowest step after the turn | Gaps |",
     "| ---: | ---: | --- | --- | ---: | ---: | --- | --- |",
