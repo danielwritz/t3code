@@ -3,6 +3,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
+  ActivityIcon,
   ArrowRightLeftIcon,
   CornerUpLeftIcon,
   MicIcon,
@@ -15,7 +16,7 @@ import {
   VolumeXIcon,
   XIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -27,8 +28,14 @@ import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
 import { RecordingCardLine } from "./VoiceRecordingMark";
+import { AssistantDebuggerPanel } from "./AssistantDebuggerPanel";
 import { VoiceSettingsPopover } from "./VoiceSettingsPopover";
 import { VoiceSpeakerDot } from "./VoiceSpeakerDot";
+import type {
+  ScreenSightV2ControlAction,
+  ScreenSightV2ControlResponse,
+  ScreenSightV2DebugResponse,
+} from "../../voice-mode/screenSight/screenSightBridge";
 
 /** Card widths; also used to keep the card on screen. */
 export const ORB_CARD_WIDTH = "min(23rem, calc(100vw - 1rem))";
@@ -135,8 +142,14 @@ export function ThreadVoiceCard(props: {
   /** The Everything thread, when it has no call. */
   readonly backToEverything: VoiceCallTarget | null;
   readonly onMoved: (threadKey: string) => void;
+  readonly screenSightControl?: (
+    action: ScreenSightV2ControlAction,
+  ) => Promise<ScreenSightV2ControlResponse | null>;
+  readonly screenSightDebug?: () => Promise<ScreenSightV2DebugResponse | null>;
 }) {
   const gt = useGT();
+  const [debuggerOpen, setDebuggerOpen] = useState(false);
+  const debuggerTriggerRef = useRef<HTMLButtonElement>(null);
   const session = useVoiceModeStore((s) => s.sessions[props.threadKey]);
   const sessionCount = useVoiceModeStore((s) => s.sessionOrder.length);
   const isMicTarget = useVoiceModeStore((s) => s.micTargetKey === props.threadKey);
@@ -323,6 +336,23 @@ export function ThreadVoiceCard(props: {
               {effectiveTtsLabel}
             </span>
           ) : null}
+          <SharedTooltipTrigger
+            render={
+              <Button
+                ref={debuggerTriggerRef}
+                type="button"
+                size="icon-xs"
+                variant={debuggerOpen ? "secondary" : "ghost"}
+                data-assistant-debugger-trigger
+                aria-expanded={debuggerOpen}
+                aria-label={gt`Assistant debugger`}
+                onClick={() => setDebuggerOpen((open) => !open)}
+              />
+            }
+            label={gt`Assistant debugger`}
+          >
+            <ActivityIcon aria-hidden className="size-3.5" />
+          </SharedTooltipTrigger>
           <VoiceSettingsPopover
             environmentId={session.threadRef.environmentId}
             activeThreadKey={session.threadKey}
@@ -353,6 +383,16 @@ export function ThreadVoiceCard(props: {
           ) : null}
         </span>
       </div>
+      {debuggerOpen ? (
+        <AssistantDebuggerPanel
+          onClose={() => {
+            setDebuggerOpen(false);
+            debuggerTriggerRef.current?.focus();
+          }}
+          {...(props.screenSightDebug ? { fetchDebug: props.screenSightDebug } : {})}
+          {...(props.screenSightControl ? { sendControl: props.screenSightControl } : {})}
+        />
+      ) : null}
     </>
   );
 }

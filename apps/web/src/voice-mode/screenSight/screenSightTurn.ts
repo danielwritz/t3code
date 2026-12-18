@@ -1,6 +1,6 @@
-// Fork-only: Screen sight's rules for one turn. A picture of the user's marked window goes only to
-// a Claude thread, with one text note about the marks. The fast call helper only ever gets a text
-// line. Everything here takes its bridge, target and clock as inputs, so tests use made-up windows.
+// Fork-only: Screen sight's rules for one turn (v1 Claude-only snapshot + v2 text-only helperLine
+// and destination-guarded working-thread ref/keyframes). Everything takes its bridge, target and
+// clock as inputs, so tests use made-up windows.
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
 import {
   getProviderAttachmentLimitError,
@@ -14,17 +14,21 @@ import {
 import {
   SCREEN_SIGHT_MAX_IMAGE_BYTES,
   SCREEN_SIGHT_STATUS_TIMEOUT_MS,
+  SCREEN_SIGHT_V2_HELPER_PREVIEW_TIMEOUT_MS,
+  SCREEN_SIGHT_V2_MAX_KEYFRAMES_BYTES,
   type ScreenSightBridge,
   type ScreenSightDestination,
   type ScreenSightMark,
   type ScreenSightSnapshot,
   type ScreenSightStatus,
+  type ScreenSightV2KeyframeBase64,
+  type ScreenSightV2PartialRequest,
+  type ScreenSightV2PartialResponse,
+  type ScreenSightV2State,
 } from "./screenSightBridge";
 
-/** Same list the overlay refuses: a model name alone never makes a thread Claude. */
-const NOT_CLAUDE = [
-  "antigravity",
-  "gemini",
+/** Providers blocked regardless of flags (matches daemon `ALWAYS_BLOCKED_PROVIDERS`). */
+const ALWAYS_BLOCKED_PROVIDERS = [
   "codex",
   "jev",
   "openai",
@@ -34,7 +38,13 @@ const NOT_CLAUDE = [
   "opencode",
 ];
 
-/** Where a turn would go, and whether a screen picture may go with it. */
+/** Same list the v1 overlay refuses: a model name alone never makes a thread Claude. */
+const NOT_CLAUDE = ["antigravity", "gemini", ...ALWAYS_BLOCKED_PROVIDERS];
+
+/** Local Gemini/Antigravity driver kinds permitted only when `allowLocalGemini` is true. */
+const LOCAL_GEMINI_DRIVERS = new Set(["antigravity", "gemini"]);
+
+/** Where a turn would go, and whether a v1 Claude-only picture may go with it. */
 export function screenSightDestination(
   modelSelection: Pick<ModelSelection, "instanceId" | "model"> | null | undefined,
   providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver">> | undefined,
@@ -51,6 +61,34 @@ export function screenSightDestination(
   );
   const blocked = names.some((name) => NOT_CLAUDE.some((word) => name.includes(word)));
   return { destination, claude: !blocked && destination.driverKind === "claudeAgent" };
+}
+
+/**
+ * Flag-driven v2 destination guard (fail-closed): local Claude is always allowed, local
+ * Antigravity/Gemini is allowed only when `allowLocalGemini` is true, and all else is blocked.
+ */
+export function isScreenSightDestinationAllowed(
+  destination: ScreenSightDestination | null | undefined,
+  options?: { readonly allowLocalGemini?: boolean },
+): boolean {
+  if (!destination) return false;
+  const allowLocalGemini = options?.allowLocalGemini ?? true;
+  const drv = destination.driverKind.trim().toLowerCase();
+  const inst = destination.providerInstanceId.trim().toLowerCase();
+  const mdl = destination.modelId.trim().toLowerCase();
+  if (!drv) return false;
+  const names = [drv, inst, mdl];
+  if (names.some((name) => ALWAYS_BLOCKED_PROVIDERS.some((word) => name.includes(word)))) {
+    return false;
+  }
+  const isLocalGeminiDriver = LOCAL_GEMINI_DRIVERS.has(drv);
+  const mentionsGeminiFamily =
+    isLocalGeminiDriver ||
+    names.some((name) => name.includes("antigravity") || name.includes("gemini"));
+  if (mentionsGeminiFamily) {
+    return allowLocalGemini && isLocalGeminiDriver;
+  }
+  return drv === "claudeagent";
 }
 
 const SCREEN_ASK =
@@ -131,12 +169,92 @@ export function snapshotAttachment(
   };
 }
 
+/** Converts curated v2 keyframes into inline image attachments strictly under T3's caps. */
+export function keyframeAttachments(
+  refId: string,
+  keyframes: ReadonlyArray<ScreenSightV2KeyframeBase64>,
+  existing: ReadonlyArray<StartThreadTurnInput["message"]["attachments"][number]>,
+): ReadonlyArray<UploadChatImageAttachment> {
+  const cap = Math.min(SCREEN_SIGHT_V2_MAX_KEYFRAMES_BYTES, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES);
+  const safeRef = refId.replace(/[^A-Za-z0-9_-]+/g, "").slice(0, 36) || "ref";
+  const accepted: UploadChatImageAttachment[] = [];
+  let totalBytes = 0;
+
+  for (let index = 0; index < keyframes.length; index += 1) {
+    const kf = keyframes[index]!;
+    const extension = EXTENSIONS[kf.mediaType];
+    const b64 = kf.imageBase64;
+    if (!extension || !b64 || b64.length % 4 !== 0) continue;
+    const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+    const sizeBytes = (b64.length / 4) * 3 - padding;
+    if (sizeBytes <= 0 || totalBytes + sizeBytes >= cap) continue;
+    const safeRole = kf.role.replace(/[^A-Za-z0-9_-]+/g, "").slice(0, 16) || `kf${index + 1}`;
+    const candidate: UploadChatImageAttachment = {
+      type: "image",
+      name: `screen-sight-${safeRef}-${index + 1}-${safeRole}.${extension}`,
+      mimeType: kf.mediaType,
+      sizeBytes,
+      dataUrl: `data:${kf.mediaType};base64,${b64}`,
+    };
+    if (getProviderAttachmentLimitError([...existing, ...accepted, candidate])) break;
+    accepted.push(candidate);
+    totalBytes += sizeBytes;
+  }
+  return accepted;
+}
+
 /** Spoken when the picture would have gone to a thread that is not Claude. */
 export const SCREEN_SIGHT_NOT_CLAUDE_LINE =
   "No picture went to that thread. Screen sight only sends pictures to Claude threads, so ask in a Claude thread.";
 
+/** Spoken when v2 blocks a destination while Gemini is also allowed. */
+export const SCREEN_SIGHT_NOT_ALLOWED_LINE =
+  "No clip went to that thread. Screen sight only sends clips to Claude or Gemini threads.";
+
+const SCREEN_SIGHT_REF_BRACKET = /\[Screen\s+Sight\s+ref\b[^\]]*\]/gi;
+
+/** Removes copied `[Screen Sight ref ...]` brackets so blocked providers get no screen text. */
+function stripScreenSightRefBrackets(value: string): string {
+  if (!SCREEN_SIGHT_REF_BRACKET.test(value)) return value;
+  SCREEN_SIGHT_REF_BRACKET.lastIndex = 0;
+  return value
+    .replace(SCREEN_SIGHT_REF_BRACKET, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function withoutScreenSightRef<T extends ScreenSightTurn>(turn: T): T {
+  const original = turn.input.message.text;
+  const cleaned = stripScreenSightRefBrackets(original);
+  if (cleaned === original) return turn;
+  return {
+    ...turn,
+    input: {
+      ...turn.input,
+      message: {
+        ...turn.input.message,
+        text: cleaned,
+      },
+    },
+  };
+}
+
 const SENT_TO_CLAUDE =
   "It goes with the next job you send to a Claude thread. You never see the picture.";
+
+/** Sanitizes a v2 text-only helperLine: guarantees compact text and zero image/data-URL bytes. */
+export function sanitizeV2HelperLine(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return null;
+  if (/data:image\/|;base64,/i.test(cleaned)) return null;
+  return cleaned.slice(0, 280);
+}
 
 /** The fast helper's one text line about the screen, or null. Never the picture. */
 export function screenSightHelperLine(input: {
@@ -166,18 +284,143 @@ export interface ScreenSightTurn {
   readonly input: StartThreadTurnInput;
 }
 
-/** Reported once when a window picture is attached to a Claude turn, for the visible pill. */
+/** Reported once when a window picture or v2 ref is attached to a turn, for the visible pill. */
 export interface ScreenSightCaptureEvent {
   readonly snapshotId: string;
   readonly markCount: number;
 }
 
+export interface ScreenSightUtteranceRef {
+  readonly callId: string;
+  readonly generation: number;
+  readonly revision: number;
+}
+
+export interface ScreenSightV2LiveState {
+  readonly state: ScreenSightV2State;
+  readonly pausedReason: string | null;
+  readonly callId: string | null;
+}
+
 export interface ScreenSightTurnDeps {
   /** The "Screen sight" voice setting. Off means no bridge call at all. */
   readonly enabled: () => boolean;
-  readonly bridge: Pick<ScreenSightBridge, "status" | "pull" | "voiceSnap" | "reachable">;
+  /** Whether local Antigravity / Gemini threads may receive v2 refs (default true). */
+  readonly allowLocalGemini?: () => boolean;
+  readonly bridge: Pick<ScreenSightBridge, "status" | "pull" | "voiceSnap" | "reachable"> &
+    Partial<Pick<ScreenSightBridge, "isV2" | "protocolVersion" | "commitRef">>;
   readonly target: (turn: ScreenSightTurn) => ReturnType<typeof screenSightDestination>;
   readonly now: () => number;
+  readonly onV2State?: (status: ScreenSightV2LiveState | null) => void;
+}
+
+/** Default debounce window for mid-speech streaming partial taps (150-250 ms per contract). */
+export const SCREEN_SIGHT_PARTIAL_DEBOUNCE_MS = 180;
+
+/**
+ * Debounced, monotonic mid-speech partial tap to `POST /api/screen-sight/v2/partial`.
+ * Coalesces partials at ~180 ms and flushes `cancelled`/`muted` immediately with zero disk writes.
+ */
+export function createScreenSightPartialTap(deps: {
+  readonly enabled: () => boolean;
+  readonly send: (
+    request: ScreenSightV2PartialRequest,
+  ) => Promise<ScreenSightV2PartialResponse | null>;
+  readonly onState?: (status: ScreenSightV2LiveState) => void;
+  readonly debounceMs?: number;
+}) {
+  const debounceMs = deps.debounceMs ?? SCREEN_SIGHT_PARTIAL_DEBOUNCE_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: ScreenSightV2PartialRequest | null = null;
+  const highestByCall = new Map<string, { generation: number; revision: number }>();
+
+  const isMonotonic = (callId: string, generation: number, revision: number): boolean => {
+    const prev = highestByCall.get(callId);
+    if (!prev) return true;
+    if (generation < prev.generation) return false;
+    if (generation === prev.generation && revision <= prev.revision) return false;
+    return true;
+  };
+
+  const recordHigh = (callId: string, generation: number, revision: number) => {
+    highestByCall.set(callId, { generation, revision });
+  };
+
+  const dispatch = (req: ScreenSightV2PartialRequest) => {
+    void deps
+      .send(req)
+      .then((res) => {
+        if (res && !res.stale) {
+          deps.onState?.({
+            state: res.state,
+            pausedReason: null,
+            callId: req.callId,
+          });
+        }
+      })
+      .catch(() => {});
+  };
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    pending = null;
+  };
+
+  return {
+    push(req: Omit<ScreenSightV2PartialRequest, "cancelled" | "muted">) {
+      if (!deps.enabled()) return;
+      if (!isMonotonic(req.callId, req.generation, req.revision)) return;
+      recordHigh(req.callId, req.generation, req.revision);
+      pending = { ...req, cancelled: false, muted: false };
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        const next = pending;
+        pending = null;
+        if (next && deps.enabled()) dispatch(next);
+      }, debounceMs);
+    },
+    cancel(input: {
+      readonly callId: string;
+      readonly generation: number;
+      readonly revision: number;
+      readonly muted?: boolean;
+    }) {
+      clearTimer();
+      if (!deps.enabled()) return;
+      const prev = highestByCall.get(input.callId);
+      const revision =
+        prev && prev.generation === input.generation && input.revision <= prev.revision
+          ? prev.revision + 1
+          : input.revision;
+      recordHigh(input.callId, input.generation, revision);
+      dispatch({
+        callId: input.callId,
+        generation: input.generation,
+        revision,
+        committed: "",
+        tentative: "",
+        speechMs: 0,
+        cancelled: !input.muted,
+        muted: input.muted === true,
+      });
+    },
+    clear() {
+      clearTimer();
+    },
+    resetCall(callId?: string) {
+      if (callId === undefined) {
+        clearTimer();
+        highestByCall.clear();
+        return;
+      }
+      if (pending?.callId === callId) clearTimer();
+      highestByCall.delete(callId);
+    },
+  };
 }
 
 /** A spoken ask counts for this long: the helper sends its job a few seconds later. */
@@ -201,11 +444,27 @@ function withTimeout<T>(promise: Promise<T | null>, ms: number): Promise<T | nul
   });
 }
 
+function looksPrivateBlock(reason: string): boolean {
+  return /\b(?:password|private|sensitive|1password|bitwarden|keepass)\b/i.test(reason);
+}
+
+interface PendingV2Ref {
+  readonly refId: string;
+  readonly callId: string | null;
+  readonly generation: number | null;
+  readonly revision: number | null;
+  readonly atMs: number;
+}
+
 export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
   let askedAtMs: number | null = null;
   let pictureAtMs: number | null = null;
   let lastCapturedSnapshotId: string | null = null;
-  /** One turn at a time, so the first Claude job in a breath is the one that gets the picture. */
+  let latestUtterance: ScreenSightUtteranceRef | null = null;
+  const utteranceByCall = new Map<string, ScreenSightUtteranceRef>();
+  const pendingRefs = new Map<string, PendingV2Ref>();
+  let latestPendingRef: PendingV2Ref | null = null;
+  /** One turn at a time, so the first eligible job in a breath is the one that gets the clip. */
   let queue: Promise<unknown> = Promise.resolve();
 
   const within = (atMs: number | null, windowMs: number) =>
@@ -213,6 +472,41 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
 
   const noteAsk = (words: string) => {
     if (asksToSeeScreen(words)) askedAtMs = deps.now();
+  };
+
+  const noteUtterance = (ref: ScreenSightUtteranceRef) => {
+    latestUtterance = ref;
+    utteranceByCall.set(ref.callId, ref);
+  };
+
+  const clearCallState = (callId?: string) => {
+    if (callId === undefined) {
+      latestUtterance = null;
+      utteranceByCall.clear();
+      pendingRefs.clear();
+      latestPendingRef = null;
+      return;
+    }
+    utteranceByCall.delete(callId);
+    if (latestUtterance?.callId === callId) latestUtterance = null;
+    pendingRefs.delete(callId);
+    if (latestPendingRef?.callId === callId) latestPendingRef = null;
+  };
+
+  const peekPendingRef = (callId?: string): PendingV2Ref | null => {
+    const candidate = (callId ? pendingRefs.get(callId) : undefined) ?? latestPendingRef;
+    if (!candidate || !within(candidate.atMs, ASK_WINDOW_MS)) return null;
+    return candidate;
+  };
+
+  const consumePendingRef = (ref: PendingV2Ref | null) => {
+    if (!ref) return;
+    if (ref.callId && pendingRefs.get(ref.callId)?.refId === ref.refId) {
+      pendingRefs.delete(ref.callId);
+    }
+    if (latestPendingRef?.refId === ref.refId) {
+      latestPendingRef = null;
+    }
   };
 
   /** Did the user ask for a look? `take` uses the ask up, so it captures once. */
@@ -224,7 +518,104 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
     return hit;
   };
 
-  const attach = async <T extends ScreenSightTurn>(
+  const reportCaptured = (
+    snapshotId: string,
+    markCount: number,
+    onCaptured: (event: ScreenSightCaptureEvent) => void,
+  ) => {
+    const repeated = snapshotId !== "snapshot" && snapshotId === lastCapturedSnapshotId;
+    if (repeated) return;
+    lastCapturedSnapshotId = snapshotId;
+    try {
+      onCaptured({ snapshotId, markCount });
+    } catch {
+      // UI feedback must never delay or drop an attached turn.
+    }
+  };
+
+  const attachV2 = async <T extends ScreenSightTurn>(
+    turn: T,
+    notice: (text: string) => void,
+    onCaptured: (event: ScreenSightCaptureEvent) => void,
+    callId?: string,
+  ): Promise<T> => {
+    const commitRef = deps.bridge.commitRef;
+    if (!commitRef) return turn;
+    const { destination } = deps.target(turn);
+    const allowLocalGemini = deps.allowLocalGemini ? deps.allowLocalGemini() : true;
+    const allowed = isScreenSightDestinationAllowed(destination, { allowLocalGemini });
+    const text = turn.input.message.text;
+    const pending = peekPendingRef(callId);
+    const utt = (callId ? utteranceByCall.get(callId) : undefined) ?? latestUtterance;
+
+    if (!allowed || !destination) {
+      const wanted = pending !== null || asked(text, false);
+      if (wanted) {
+        notice(allowLocalGemini ? SCREEN_SIGHT_NOT_ALLOWED_LINE : SCREEN_SIGHT_NOT_CLAUDE_LINE);
+      }
+      return withoutScreenSightRef(turn);
+    }
+
+    const hadAsk = pending !== null || asked(text, true);
+    const res = await commitRef({
+      mode: "thread_attach",
+      callId: pending?.callId ?? callId ?? utt?.callId ?? null,
+      generation: pending?.generation ?? utt?.generation ?? null,
+      revision: pending?.revision ?? utt?.revision ?? null,
+      refId: pending?.refId ?? null,
+      finalTranscript: text,
+      destination,
+      includeKeyframesBase64: true,
+      maxKeyframes: 4,
+    });
+    if (!res) return turn;
+
+    if (res.forbidden || !res.allowed) {
+      if (hadAsk && res.error) notice(res.error);
+      return withoutScreenSightRef(turn);
+    }
+
+    if (!res.hasRef) {
+      consumePendingRef(pending);
+      if (res.blockedReason) {
+        if (looksPrivateBlock(res.blockedReason)) {
+          deps.onV2State?.({
+            state: "paused_private",
+            pausedReason: res.blockedReason,
+            callId: callId ?? utt?.callId ?? null,
+          });
+        }
+        if (hadAsk) notice(res.blockedReason);
+      }
+      return turn;
+    }
+
+    consumePendingRef(pending);
+    askedAtMs = null;
+    pictureAtMs = deps.now();
+
+    const refId = res.refId ?? pending?.refId ?? "ref";
+    const fitted = keyframeAttachments(refId, res.keyframesBase64, turn.input.message.attachments);
+    const attachments = [...turn.input.message.attachments, ...fitted];
+    const fallbackNote = `[Screen Sight ref ${refId}${res.windowTitle ? ` | Window: "${plainName(res.windowTitle, 120)}"` : ""}]`;
+    const note = res.threadNote ? res.threadNote.trim() : fallbackNote;
+
+    reportCaptured(refId, res.marksCount, onCaptured);
+
+    return {
+      ...turn,
+      input: {
+        ...turn.input,
+        message: {
+          ...turn.input.message,
+          text: `${text}\n\n${note}`,
+          attachments,
+        },
+      },
+    };
+  };
+
+  const attachV1 = async <T extends ScreenSightTurn>(
     turn: T,
     notice: (text: string) => void,
     onCaptured: (event: ScreenSightCaptureEvent) => void,
@@ -255,16 +646,7 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
     // The turn already at its attachment limits: send it as it was, never a refused turn.
     if (getProviderAttachmentLimitError(attachments)) return turn;
     pictureAtMs = deps.now();
-    const repeated =
-      snapshot.snapshotId !== "snapshot" && snapshot.snapshotId === lastCapturedSnapshotId;
-    if (!repeated) {
-      lastCapturedSnapshotId = snapshot.snapshotId;
-      try {
-        onCaptured({ snapshotId: snapshot.snapshotId, markCount: snapshot.marks.length });
-      } catch {
-        // UI feedback must never delay or drop an attached turn.
-      }
-    }
+    reportCaptured(snapshot.snapshotId, snapshot.marks.length, onCaptured);
     return {
       ...turn,
       input: {
@@ -280,27 +662,83 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
 
   return {
     noteAsk,
+    noteUtterance,
+    clearCallState,
     /**
-     * The turn with the user's window picture added when Screen sight is on, the target is
-     * Claude and the marker has one. Any failure returns the turn exactly as it was.
+     * The turn with the user's Screen Sight reference/picture added when Screen sight is on,
+     * the target passes the destination guard, and the bridge has one. Never throws.
      */
     withPicture<T extends ScreenSightTurn>(
       turn: T,
       notice: (text: string) => void = () => {},
       onCaptured: (event: ScreenSightCaptureEvent) => void = () => {},
+      options?: { readonly callId?: string },
     ): Promise<T> {
       if (!deps.enabled()) return Promise.resolve(turn);
-      const run = queue.then(() => attach(turn, notice, onCaptured));
+      const run = queue.then(() =>
+        deps.bridge.isV2?.() && deps.bridge.commitRef
+          ? attachV2(turn, notice, onCaptured, options?.callId)
+          : attachV1(turn, notice, onCaptured),
+      );
       queue = run.catch(() => undefined);
       return run.catch(() => turn);
     },
     /**
-     * The fast helper's text line for this utterance. It waits at most 100 ms on a marker that
-     * answered before; otherwise it wakes the marker in the background and returns null at once.
+     * The fast helper's text line for this utterance.
+     * - In v2: calls `commit-ref` (`mode: "helper_preview"`, 250 ms cap, zero image bytes) and
+     *   caches the minted `refId` for the immediate working-thread dispatch.
+     * - In v1: waits at most 100 ms on a reachable marker's `status`.
      */
-    async helperLine(utterance: string): Promise<string | null> {
+    async helperLine(utterance: string, callId?: string): Promise<string | null> {
       if (!deps.enabled()) return null;
       noteAsk(utterance);
+      if (deps.bridge.isV2?.() && deps.bridge.commitRef) {
+        const utt = (callId ? utteranceByCall.get(callId) : undefined) ?? latestUtterance;
+        const resolvedCallId = callId ?? utt?.callId ?? null;
+        const res = await withTimeout(
+          deps.bridge
+            .commitRef({
+              mode: "helper_preview",
+              callId: resolvedCallId,
+              generation: utt?.generation ?? null,
+              revision: utt?.revision ?? null,
+              refId: null,
+              finalTranscript: utterance,
+              includeKeyframesBase64: false,
+              maxKeyframes: 0,
+            })
+            .catch(() => null),
+          SCREEN_SIGHT_V2_HELPER_PREVIEW_TIMEOUT_MS,
+        );
+        if (!res) return null;
+        if (res.ok && res.allowed && res.hasRef && res.refId) {
+          const entry: PendingV2Ref = {
+            refId: res.refId,
+            callId: resolvedCallId,
+            generation: utt?.generation ?? null,
+            revision: utt?.revision ?? null,
+            atMs: deps.now(),
+          };
+          if (resolvedCallId) pendingRefs.set(resolvedCallId, entry);
+          latestPendingRef = entry;
+          return sanitizeV2HelperLine(res.helperLine);
+        }
+        if (res.blockedReason) {
+          if (looksPrivateBlock(res.blockedReason)) {
+            deps.onV2State?.({
+              state: "paused_private",
+              pausedReason: res.blockedReason,
+              callId: resolvedCallId,
+            });
+          }
+          if (asksToSeeScreen(utterance)) {
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+            return `[Screen Sight: ${plainName(res.blockedReason, 180)}]`;
+          }
+        }
+        return null;
+      }
+
       if (deps.bridge.reachable() !== true) {
         void deps.bridge.status().catch(() => null);
         return null;
