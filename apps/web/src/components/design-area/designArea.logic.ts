@@ -426,3 +426,36 @@ export function designModel(
     message: chosen.text,
   };
 }
+
+type DesignLayout = "side" | "big" | "board";
+/** What fills the design area: a layout of the options, or the page the turn showed. */
+export type DesignView = DesignLayout | "page";
+
+/**
+ * The views the switch offers, and the one shown. A question with a page opens on it, unless a
+ * view was chosen by hand for this question. The page's own pictures cannot be read, so Board,
+ * which is made of pictures, is left out when the page is all there is to look at.
+ */
+export function designViews(input: {
+  readonly page: boolean;
+  readonly pictures: boolean;
+  readonly narrow: boolean;
+  readonly saved: DesignLayout;
+  readonly picked: DesignView | null;
+}) {
+  const layouts: DesignLayout[] = input.narrow
+    ? ["side"]
+    : input.page && !input.pictures
+      ? ["side", "big"]
+      : ["side", "big", "board"];
+  const offered: DesignView[] = input.page ? ["page", ...layouts] : layouts;
+  const shown: DesignView =
+    input.picked !== null && offered.includes(input.picked)
+      ? input.picked
+      : input.page
+        ? "page"
+        : layouts.includes(input.saved)
+          ? input.saved
+          : "side";
+  return { offered, shown };
+}

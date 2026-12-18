@@ -49,10 +49,12 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   arrowStep,
   designModel,
+  designViews,
   sameTurnEntries,
   turnBefore,
   type DesignModel,
   type DesignOption,
+  type DesignView,
   type TurnEntry,
 } from "./designArea.logic";
 
@@ -267,6 +269,8 @@ interface Design {
   readonly onPicture: (value: string, from: HTMLElement) => void;
   readonly onType: (text: string) => void;
   readonly onSend: () => void;
+  /** Shows the page the turn showed, when it has one. */
+  readonly onOpenPage: (() => void) | null;
 }
 
 export function QuestionDesignArea(props: AreaProps & QuestionDesignProps) {
@@ -302,7 +306,7 @@ export function QuestionDesign({
   const [layout, setLayout] = useLocalStorage<Layout, Layout>(LAYOUT_KEY, "side", LayoutSchema);
   const narrow = useMediaQuery("max-sm");
   const navigate = useNavigate();
-  const [pageOpen, setPageOpen] = useState(false);
+  const [picked, setPicked] = useState<{ id: string; view: DesignView } | null>(null);
   const [full, setFull] = useState<{ value: string; from: HTMLElement } | null>(null);
   const [big, setBig] = useState({ question: "", at: 0 });
   const question = props.questions[props.index];
@@ -314,8 +318,9 @@ export function QuestionDesign({
     props.questions.length > 1,
   );
   const page = entries.findLast(
-    (entry): entry is Exclude<TurnEntry, { kind: "text" }> => entry.kind !== "text",
+    (entry): entry is Extract<TurnEntry, { kind: "page" }> => entry.kind === "page",
   );
+  const browser = entries.some((entry) => entry.kind === "browser");
   const looks: Look[] = [
     ...model.options.flatMap((option): Look[] =>
       option.picture
@@ -358,12 +363,19 @@ export function QuestionDesign({
     onPicture: (value, picture) => setFull({ value, from: picture }),
     onType: props.onType,
     onSend: props.onNext,
+    onOpenPage: page ? () => setPicked({ id: question.id, view: "page" }) : null,
   };
   const bigItems = oneBigItems(design);
   const bigAt = big.question === question.id ? Math.min(big.at, bigItems.length - 1) : 0;
   const showBig = (at: number) => setBig({ question: question.id, at });
   const kind: Kind = model.received !== null ? "message" : looks.length > 0 ? "look" : "question";
-  const shown: Layout = narrow ? "side" : layout;
+  const { offered, shown } = designViews({
+    page: page !== undefined,
+    pictures: looks.length > 0,
+    narrow,
+    saved: layout,
+    picked: picked?.id === question.id ? picked.view : null,
+  });
   const count = props.questions.length;
   const showNext = question.multiSelect || (!props.isLast && props.canAdvance);
   const showFooter = props.index > 0 || showNext || props.error !== null || props.onDismiss;
@@ -372,9 +384,7 @@ export function QuestionDesign({
     if (isEditableFocused(event.target)) return;
     // Only One big has a current item; a message that came in opens its pictures instead.
     const next =
-      shown === "big" && !pageOpen && model.received === null
-        ? arrowStep(event, bigAt, bigItems.length)
-        : null;
+      shown === "big" && model.received === null ? arrowStep(event, bigAt, bigItems.length) : null;
     if (next !== null) {
       event.preventDefault();
       showBig(next);
@@ -415,42 +425,48 @@ export function QuestionDesign({
       }
       tools={
         <>
-          {/* A phone has room for one layout only. */}
-          {narrow ? null : (
+          {/* A phone has room for one layout only, beside the page. */}
+          {offered.length > 1 ? (
             <ToggleGroup
               aria-label={gt`Layout`}
-              value={[layout]}
+              value={[shown]}
               // A mouse click gives focus to the page, so Left and Right still swap the pictures.
               onMouseDown={(event) => {
                 event.preventDefault();
                 event.currentTarget.closest<HTMLElement>("[data-design-area]")?.focus();
               }}
               onValueChange={(next) => {
-                const value = next[0];
-                if (value === "side" || value === "big" || value === "board") setLayout(value);
+                const value = offered.find((view) => view === next[0]);
+                if (value === undefined) return;
+                setPicked({ id: question.id, view: value });
+                if (value !== "page") setLayout(value);
               }}
             >
+              {offered.includes("page") ? (
+                <Toggle value="page">
+                  <T>Page</T>
+                </Toggle>
+              ) : null}
               <Toggle value="side">
                 <T>Side by side</T>
               </Toggle>
-              <Toggle value="big">
-                <T>One big</T>
-              </Toggle>
-              <Toggle value="board">
-                <T>Board</T>
-              </Toggle>
+              {offered.includes("big") ? (
+                <Toggle value="big">
+                  <T>One big</T>
+                </Toggle>
+              ) : null}
+              {offered.includes("board") ? (
+                <Toggle value="board">
+                  <T>Board</T>
+                </Toggle>
+              ) : null}
             </ToggleGroup>
-          )}
-          {page ? (
+          ) : null}
+          {browser ? (
             <Button
               variant="outline"
               size="sm-touch"
-              aria-pressed={page.kind === "page" ? pageOpen : undefined}
               onClick={() => {
-                if (page.kind === "page") {
-                  setPageOpen(!pageOpen);
-                  return;
-                }
                 useRightPanelStore.getState().open(thread, "preview");
                 void navigate({
                   to: "/$environmentId/$threadId",
@@ -458,19 +474,30 @@ export function QuestionDesign({
                 });
               }}
             >
-              {page.kind === "page" && pageOpen ? <T>Back to the options</T> : <T>Open page</T>}
+              <T>Open page</T>
             </Button>
           ) : null}
         </>
       }
     >
-      {pageOpen && page?.kind === "page" ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-4 pb-3">
-          <HtmlRenderFrame
-            environmentId={thread.environmentId}
-            htmlRender={page.page}
-            threadRef={thread}
-          />
+      {shown === "page" && page ? (
+        // On a phone the page and the choices scroll together; wider, the choices stay in view.
+        <div
+          className={cn("flex min-h-0 flex-1 flex-col gap-3 px-4 pb-3", narrow && "overflow-auto")}
+        >
+          <section
+            aria-label={page.page.title}
+            className={cn(
+              "rounded-xl border border-border",
+              narrow ? "shrink-0" : "min-h-0 overflow-auto",
+            )}
+          >
+            <HtmlRenderFrame
+              environmentId={thread.environmentId}
+              htmlRender={page.page}
+              threadRef={thread}
+            />
+          </section>
           <OptionBar design={design} />
         </div>
       ) : shown === "side" ? (
@@ -789,7 +816,16 @@ function MessageBefore({ design }: { design: Design }) {
   );
 }
 
-function NothingBefore() {
+function NothingBefore({ design }: { design: Design }) {
+  if (design.onOpenPage) {
+    return (
+      <div className="text-sm">
+        <InlineButton tone="muted" onClick={design.onOpenPage}>
+          <T>Open page</T>
+        </InlineButton>
+      </div>
+    );
+  }
   return (
     <p className="text-sm text-muted-foreground">
       <T>Nothing else was shown before this question.</T>
@@ -817,6 +853,9 @@ function SideBySide({ design }: { design: Design }) {
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-4 pb-4">
       <CameIn design={design} />
       <MessageBefore design={design} />
+      {design.onOpenPage && design.model.message === null && !design.loading ? (
+        <NothingBefore design={design} />
+      ) : null}
       <div className="grid gap-3" style={{ gridTemplateColumns: columnsFor(design) }}>
         {design.model.options.map((option, index) => (
           <OptionCard key={option.value} design={design} option={option} index={index} />
@@ -831,13 +870,14 @@ function SideBySide({ design }: { design: Design }) {
 /** One button per option with its description, for layouts where the options are not cards. */
 function OptionBar({ design }: { design: Design }) {
   const options = design.model.options;
+  const columns = design.narrow ? 1 : Math.min(3, options.length);
   return (
     <div className="flex shrink-0 flex-col gap-3">
       {options.length > 0 ? (
         <ul
           className="grid gap-3"
           style={{
-            gridTemplateColumns: `repeat(${Math.min(3, options.length)}, minmax(0, 1fr))`,
+            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
           }}
         >
           {options.map((option, index) => (
@@ -912,7 +952,7 @@ function OneBig({
         ) : design.model.message !== null || design.loading ? (
           <MessageBefore design={design} />
         ) : (
-          <NothingBefore />
+          <NothingBefore design={design} />
         )}
       </div>
       {items.length > 1 || (received && items.length > 0) ? (
@@ -1102,7 +1142,7 @@ function Board({ design }: { design: Design }) {
     ) : design.model.message !== null || design.loading ? (
       <MessageBefore design={design} />
     ) : (
-      <NothingBefore />
+      <NothingBefore design={design} />
     );
   const dots: CSSProperties = {
     backgroundImage: "radial-gradient(circle, var(--border) 1px, transparent 1.5px)",

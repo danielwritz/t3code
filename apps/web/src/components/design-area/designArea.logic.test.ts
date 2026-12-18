@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { arrowStep, designModel, turnBefore } from "./designArea.logic";
+import { arrowStep, designModel, designViews, turnBefore } from "./designArea.logic";
 
 const question = (labels: string[], header = "Lamp") => ({
   header,
@@ -116,6 +116,17 @@ describe("turnBefore", () => {
     expect(turnBefore([act("click"), arrow, asked], "ask", textOf)).toEqual([
       { kind: "text", text: "![Press Next](https://example.com/next.png)" },
     ]);
+    // A page from an earlier step must not open with this question.
+    const oldPage = row({
+      type: "dynamic_tool",
+      id: "old-page",
+      runId: "run-2",
+      status: "completed",
+      toolName: "t3-code.html_render",
+      output: { htmlRender: { attachmentId: "old-lamps", title: "Old lamps", height: 400 } },
+    });
+    expect(turnBefore([oldPage, earlier, asked], "ask", textOf)).toEqual([]);
+    expect(turnBefore([oldPage, act("click"), asked], "ask", textOf)).toEqual([]);
   });
 
   it("keeps the open browser tab, once, after a click, a new page or an earlier question", () => {
@@ -148,6 +159,41 @@ describe("turnBefore", () => {
 
   it("has nothing when the question is not in the thread", () => {
     expect(turnBefore([reply("early", "run-2")], "ask", textOf)).toEqual([]);
+  });
+});
+
+describe("designViews", () => {
+  const views = (input: Partial<Parameters<typeof designViews>[0]>) =>
+    designViews({
+      page: false,
+      pictures: false,
+      narrow: false,
+      saved: "board",
+      picked: null,
+      ...input,
+    });
+
+  it("opens a question with a page on its page, whatever layout was used last", () => {
+    expect(views({ page: true })).toEqual({ offered: ["page", "side", "big"], shown: "page" });
+    expect(views({ page: true, pictures: true, saved: "big" })).toEqual({
+      offered: ["page", "side", "big", "board"],
+      shown: "page",
+    });
+    expect(views({ page: true, narrow: true })).toEqual({
+      offered: ["page", "side"],
+      shown: "page",
+    });
+  });
+
+  it("keeps a view chosen by hand for the question on screen, if the switch offers it", () => {
+    expect(views({ page: true, picked: "side" }).shown).toBe("side");
+    expect(views({ page: true, picked: "board" }).shown).toBe("page");
+    expect(views({ picked: "big" }).shown).toBe("big");
+  });
+
+  it("shows a question without a page in the layout used last, as before", () => {
+    expect(views({})).toEqual({ offered: ["side", "big", "board"], shown: "board" });
+    expect(views({ narrow: true })).toEqual({ offered: ["side"], shown: "side" });
   });
 });
 

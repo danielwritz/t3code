@@ -240,3 +240,94 @@ it("shows the next or previous option in One big with Left and Right, without an
   await pressed("Blue");
   expect(props.onPick).not.toHaveBeenCalled();
 });
+
+const LAYOUT_KEY = "t3code:design-area-layout:v1";
+const gardenPage: TurnEntry = {
+  kind: "page",
+  page: { attachmentId: "garden-page", title: "Lamps by the path", height: 400 },
+};
+const pageArea = page.getByRole("region", { name: "Lamps by the path" });
+
+it("opens a question with only a page on that page, even with Board used last", async () => {
+  const props = setup();
+  const keys = vi.fn();
+  document.addEventListener("keydown", keys);
+  using _listener = {
+    [Symbol.dispose]: () => document.removeEventListener("keydown", keys),
+  };
+  window.localStorage.setItem(LAYOUT_KEY, JSON.stringify("board"));
+  // Words of their own, so One big would have items for Left and Right to step through.
+  const asked = {
+    ...question,
+    options: question.options.map((option) => ({ ...option, preview: `${option.label} light.` })),
+  };
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+  const next = { ...question, id: "bench", question: "Which bench goes by the pond?" };
+  await using screen = await render(<Opener {...props} asked={asked} entries={[gardenPage]} />);
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+
+  await expect.element(pageArea).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Page", exact: true }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(page.getByRole("button", { name: "Board" })).not.toBeInTheDocument();
+  await expect.element(page.getByText("Nothing else was shown")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Choose Brass" })).toBeVisible();
+  expect(window.localStorage.getItem(LAYOUT_KEY)).toBe(JSON.stringify("board"));
+  // Left and Right belong to One big only.
+  await userEvent.keyboard("{ArrowRight}");
+  expect(keys.mock.calls.map(([event]) => [event.key, event.defaultPrevented])).toEqual([
+    ["ArrowRight", false],
+  ]);
+  await expect.element(pageArea).toBeVisible();
+
+  // The next question has no page, so it opens on the layout used last, as before.
+  await screen.rerender(<Opener {...props} asked={next} />);
+  await expect
+    .element(page.getByRole("button", { name: "Board" }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect
+    .element(page.getByRole("button", { name: "Page", exact: true }))
+    .not.toBeInTheDocument();
+  expect(props.onPick).not.toHaveBeenCalled();
+});
+
+it("keeps a hand-picked layout for that question only, and reaches the page by keys", async () => {
+  const props = setup();
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+  const next = { ...question, id: "bench", question: "Which bench goes by the pond?" };
+  await using screen = await render(<Opener {...props} entries={[gardenPage]} />);
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  const pageToggle = page.getByRole("button", { name: "Page", exact: true });
+  await expect.element(pageToggle).toHaveAttribute("aria-pressed", "true");
+
+  (pageToggle.element() as HTMLElement).focus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(page.getByRole("button", { name: "Side by side" })).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(page.getByRole("button", { name: "Side by side" }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(pageArea).not.toBeInTheDocument();
+  expect(window.localStorage.getItem(LAYOUT_KEY)).toBe(JSON.stringify("side"));
+
+  // Without text before the question, the page stays one click away.
+  await page.getByRole("button", { name: "Open page" }).click();
+  await expect.element(pageArea).toBeVisible();
+  await page.getByRole("button", { name: "One big" }).click();
+  await expect.element(page.getByText("Nothing else was shown")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Open page" })).toBeVisible();
+
+  await screen.rerender(<Opener {...props} asked={next} entries={[gardenPage]} />);
+  await expect.element(pageArea).toBeVisible();
+  await expect.element(pageToggle).toHaveAttribute("aria-pressed", "true");
+  expect(props.onPick).not.toHaveBeenCalled();
+});
