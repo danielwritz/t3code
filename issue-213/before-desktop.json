@@ -1,0 +1,28 @@
+{
+  "image": "desktop.png",
+  "side": "before",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "orb": {
+      "x": 592,
+      "y": 590,
+      "w": 96,
+      "h": 60
+    }
+  },
+  "visibleText": "Garden Lamps — Porch Timer\nVoice call active\nLook at this spacing around the porch timer switch.\nSending that to the Garden Lamps thread with your marked window.\nAsk anything about the porch timer…"
+}
