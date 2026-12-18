@@ -1,17 +1,21 @@
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { RuntimeRequestId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { T, Var, part, plural, useGT } from "gt-react";
+import { T, Var, msg, part, plural, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, ClockIcon, ExternalLinkIcon, ShieldAlertIcon } from "lucide-react";
 import { useRef, useState } from "react";
-import { cn } from "~/lib/utils";
+import { cn, newMessageId } from "~/lib/utils";
+import { readThreadShell } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
+import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import ChatMarkdown from "../ChatMarkdown";
 import { PickALookChoices } from "../pick-a-look/PickALook";
@@ -51,6 +55,42 @@ export interface WorkflowAnswerPayload {
 
 export type WorkflowAnswerHandler = (input: WorkflowAnswerPayload) => Promise<string | null>;
 
+/** Sends `text` to the card's owning thread as a plain user message; resolves an error or null. */
+export type WorkflowAskBackHandler = (
+  owner: ScopedThreadRef,
+  text: string,
+) => Promise<string | null>;
+
+const askBackText = (title: string, note: string) =>
+  `Question about the open card "${title}" (not an answer to it):\n\n${note}`;
+
+/** Ask back never answers the card: it starts a normal turn in the owning thread. */
+function useAskOwnerThread(): WorkflowAskBackHandler {
+  const m = useMessages();
+  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
+  return async (owner, text) => {
+    const shell = readThreadShell(owner);
+    if (shell === null)
+      return m(msg("The asking thread is not loaded here. Open it to ask there."));
+    const result = await startTurn({
+      environmentId: owner.environmentId,
+      input: {
+        threadId: owner.threadId,
+        message: { messageId: newMessageId(), role: "user", text, attachments: [] },
+        runtimeMode: shell.runtimeMode,
+        interactionMode: shell.interactionMode,
+        // "auto" can restart a busy owner's turn on some providers; a question must only wait.
+        dispatchMode: "queue",
+      },
+    });
+    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return null;
+    return (
+      thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+      m(msg("Could not send the question."))
+    );
+  };
+}
+
 /** Live durable workflow decision cards for the active workflow-enabled environment. */
 export function useWorkflowDecisionCards(
   everything: ScopedThreadRef | null,
@@ -71,10 +111,12 @@ export function WorkflowDecisionCardList({
   cards,
   canAnswer,
   onAnswer,
+  onAskBack,
 }: {
   readonly cards: ReadonlyArray<WorkflowDecisionCard>;
   readonly canAnswer?: boolean;
   readonly onAnswer?: WorkflowAnswerHandler;
+  readonly onAskBack?: WorkflowAskBackHandler;
 }) {
   if (cards.length === 0) return null;
   return (
@@ -86,6 +128,7 @@ export function WorkflowDecisionCardList({
             card={card}
             canAnswer={canAnswer ?? true}
             onAnswer={onAnswer}
+            {...(onAskBack ? { onAskBack } : {})}
           />
         ) : (
           <WorkflowDecisionCardView key={card.key} card={card} />
@@ -100,10 +143,12 @@ export function WorkflowBatchedDecisions({
   cards,
   canAnswer,
   onAnswer,
+  onAskBack,
 }: {
   readonly cards: ReadonlyArray<WorkflowDecisionCard>;
   readonly canAnswer?: boolean;
   readonly onAnswer?: WorkflowAnswerHandler;
+  readonly onAskBack?: WorkflowAskBackHandler;
 }) {
   const [open, setOpen] = useState(false);
   if (cards.length === 0) return null;
@@ -136,6 +181,7 @@ export function WorkflowBatchedDecisions({
                 card={card}
                 canAnswer={canAnswer ?? true}
                 onAnswer={onAnswer}
+                {...(onAskBack ? { onAskBack } : {})}
               />
             ) : (
               <WorkflowDecisionCardView key={card.key} card={card} />
@@ -156,10 +202,12 @@ export function WorkflowDecisionCardView({ card }: { readonly card: WorkflowDeci
     label: "workflow decision answer",
     reportFailure: false,
   });
+  const askOwnerThread = useAskOwnerThread();
   return (
     <WorkflowDecisionCardSurface
       card={card}
       canAnswer={canAnswer}
+      onAskBack={askOwnerThread}
       onAnswer={async (input) => {
         const result = await answer({ environmentId: card.environmentId, input });
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -176,10 +224,12 @@ export function WorkflowDecisionCardSurface({
   card,
   canAnswer,
   onAnswer,
+  onAskBack,
 }: {
   readonly card: WorkflowDecisionCard;
   readonly canAnswer: boolean;
   readonly onAnswer: WorkflowAnswerHandler;
+  readonly onAskBack?: WorkflowAskBackHandler;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -188,7 +238,10 @@ export function WorkflowDecisionCardSurface({
   const [armedChoice, setArmedChoice] = useState<WorkflowDecisionChoice | null>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [sentTo, setSentTo] = useState<string | null>(null);
 
+  const askTarget = onAskBack ? card.ownerThread : null;
   const locked = !canAnswer || pendingChoice !== null;
   const heading = card.ownerTitle ? `${card.ownerTitle} · ${card.title}` : card.title;
 
@@ -214,6 +267,22 @@ export function WorkflowDecisionCardSurface({
     }
     inFlight.current = false;
     setPendingChoice(null);
+  };
+
+  const askBack = async () => {
+    const note = reason.trim();
+    if (askTarget === null || !onAskBack || note === "" || asking) return;
+    setAsking(true);
+    setError(null);
+    setSentTo(null);
+    const failure = await onAskBack(askTarget, askBackText(card.title, note));
+    setAsking(false);
+    if (failure !== null) {
+      setError(failure);
+      return;
+    }
+    setReason("");
+    setSentTo(card.ownerTitle ?? gt`the asking thread`);
   };
 
   const handleChoiceClick = (choice: WorkflowDecisionChoice) => {
@@ -404,11 +473,45 @@ export function WorkflowDecisionCardSurface({
           size="sm"
           rows={1}
           value={reason}
-          placeholder={gt`Optional note`}
+          placeholder={
+            askTarget === null
+              ? gt`Optional note · goes with your choice`
+              : gt`Optional note, or a question for the thread`
+          }
           aria-label={gt`Note for ${{ title: card.title }}`}
           disabled={locked}
-          onChange={(event) => setReason(event.currentTarget.value)}
+          readOnly={asking}
+          onChange={(event) => {
+            setReason(event.currentTarget.value);
+            setSentTo(null);
+          }}
+          onKeyDown={(event) => {
+            if (askTarget === null || event.key !== "Enter") return;
+            if (event.shiftKey || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            void askBack();
+          }}
         />
+        {askTarget !== null ? (
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={asking || reason.trim() === ""}
+              onClick={() => void askBack()}
+            >
+              {asking ? <Spinner className="size-3" /> : null}
+              <T>Ask back</T>
+            </Button>
+            {sentTo !== null ? (
+              <span role="status" className="text-2xs text-muted-foreground">
+                <T>
+                  Sent to <Var>{sentTo}</Var>
+                </T>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {error !== null ? (
