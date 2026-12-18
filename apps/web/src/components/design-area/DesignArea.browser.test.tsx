@@ -7,8 +7,9 @@ import "~/index.css";
 import { reconcilePreviewServerSessions, resetPreviewStateForTests } from "~/previewStateStore";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { render } from "../../../test/render";
+import { AnchoredToastProvider, ToastProvider } from "../ui/toast";
 import { QuestionDesign } from "./DesignArea";
-import type { TurnEntry } from "./designArea.logic";
+import type { DesignCardLink, TurnEntry } from "./designArea.logic";
 
 const thread = { environmentId: EnvironmentId.make("garden"), threadId: ThreadId.make("lamps") };
 const QUESTION = "Which lamp suits the garden path?";
@@ -38,7 +39,20 @@ function Opener({
   onNext,
   asked = question,
   entries = [],
-}: ReturnType<typeof setup> & { asked?: Asked; entries?: TurnEntry[] }) {
+  body,
+  links,
+  oneWay,
+  disabled = false,
+  onOpenFileLink,
+}: ReturnType<typeof setup> & {
+  asked?: Asked;
+  entries?: TurnEntry[];
+  body?: string | null;
+  links?: ReadonlyArray<DesignCardLink>;
+  oneWay?: boolean;
+  disabled?: boolean;
+  onOpenFileLink?: (path: string) => Promise<boolean>;
+}) {
   const [from, setFrom] = useState<HTMLElement | null>(null);
   const [typed, setTyped] = useState("");
   return (
@@ -59,7 +73,7 @@ function Opener({
           typed={typed}
           canAdvance={typed.trim() !== ""}
           isLast
-          disabled={false}
+          disabled={disabled}
           error={null}
           onPick={onPick}
           onNext={onNext}
@@ -68,6 +82,10 @@ function Opener({
           onSendNotes={() => undefined}
           entries={entries}
           loading={false}
+          body={body}
+          links={links}
+          oneWay={oneWay}
+          onOpenFileLink={onOpenFileLink}
         />
       ) : null}
     </>
@@ -510,4 +528,86 @@ it("opens a browser-only question on the live tab, isolates keys inside it, and 
       .querySelector("[data-live-browser]"),
   ).not.toBeNull();
   expect(props.onPick).not.toHaveBeenCalled();
+});
+
+it("shows card links, keeps card body above earlier pictures, and explains one-way lock", async () => {
+  const props = setup();
+  const openedFiles: string[] = [];
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+
+  const cardBody = "Costs $40/mo. Goes live for the garden club right away.";
+  const cardLinks: DesignCardLink[] = [
+    { label: "Lamp spec", url: "https://example.com/lamp-spec" },
+    { label: "Review sheet", url: "file:///D:/garden/review.html" },
+    { label: "Outside file", url: "file:///D:/outside/private.txt" },
+  ];
+
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <ToastProvider>
+        <AnchoredToastProvider>
+          <Opener
+            {...props}
+            body={cardBody}
+            links={cardLinks}
+            oneWay
+            disabled
+            entries={[{ kind: "text", text: `![Porch lamp](${mockupSvg("#c9a227")})` }]}
+            onOpenFileLink={async (path) => {
+              openedFiles.push(path);
+              return path.endsWith("review.html");
+            }}
+          />
+        </AnchoredToastProvider>
+      </ToastProvider>
+    </AppAtomRegistryProvider>,
+  );
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  const area = page.getByRole("dialog", { name: QUESTION });
+
+  // Links show under the question and are clickable; file:/// calls the handler and shows a toast when outside.
+  const webLink = area.getByRole("link", { name: "Lamp spec" });
+  await expect.element(webLink).toHaveAttribute("href", "https://example.com/lamp-spec");
+  await area.getByRole("link", { name: "Review sheet" }).click();
+  expect(openedFiles).toEqual(["D:/garden/review.html"]);
+  await area.getByRole("link", { name: "Outside file" }).click();
+  expect(openedFiles).toEqual(["D:/garden/review.html", "D:/outside/private.txt"]);
+  await expect
+    .element(page.getByText("This link is a local file T3 can't open here."))
+    .toBeVisible();
+
+  // Body stays visible above the earlier thread picture.
+  const bodyEl = area.element().querySelector<HTMLElement>("[data-design-card-body]");
+  const heroEl = area.element().querySelector<HTMLElement>("[data-design-shown-hero]");
+  expect(bodyEl).not.toBeNull();
+  expect(heroEl).not.toBeNull();
+  await expect.element(area.getByText(cardBody)).toBeVisible();
+  expect(bodyEl!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    heroEl!.getBoundingClientRect().top + 1,
+  );
+
+  // One-way reason line shows and choices stay disabled (clicks and number keys do nothing).
+  await expect.element(area.getByRole("note")).toBeVisible();
+  await expect.element(area.getByRole("button", { name: "Choose Brass" })).toBeDisabled();
+  await userEvent.keyboard("1");
+  expect(props.onPick).not.toHaveBeenCalled();
+
+  // Negative case: a pick card with no links and no earlier pictures shows body, no links, and no one-way line.
+  await screen.rerender(
+    <AppAtomRegistryProvider>
+      <ToastProvider>
+        <AnchoredToastProvider>
+          <Opener {...props} body={cardBody} links={[]} oneWay={false} disabled={false} />
+        </AnchoredToastProvider>
+      </ToastProvider>
+    </AppAtomRegistryProvider>,
+  );
+  await expect.element(area.getByText(cardBody)).toBeVisible();
+  expect(area.element().querySelector("[data-design-card-links]")).toBeNull();
+  expect(area.element().querySelector("[data-design-one-way]")).toBeNull();
+  await expect.element(area.getByRole("button", { name: "Choose Brass" })).toBeEnabled();
 });

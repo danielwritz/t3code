@@ -14,6 +14,8 @@ import {
   everythingSnoozed,
   needsThreadCount,
   tasksBadgeCount,
+  waitingCardForTask,
+  type RequestCard,
 } from "./everythingRequests.logic";
 
 const env = EnvironmentId.make("env");
@@ -497,5 +499,37 @@ describe("tasksBadgeCount", () => {
     expect(tasksBadgeCount({ threads: needsThreadCount([], []) })).toBeNull();
     expect(tasksBadgeCount({ threads: 0 })).toBeNull();
     expect(tasksBadgeCount({ threads: -1 })).toBeNull();
+  });
+});
+
+describe("waitingCardForTask", () => {
+  const ref = (id: string, environmentId = env) => ({
+    environmentId,
+    threadId: ThreadId.make(id),
+  });
+  const questionCard = (thread: ReturnType<typeof ref>): RequestCard => ({
+    kind: "question",
+    thread,
+    title: "Garden path",
+    owner: null,
+    input: {
+      requestId: RuntimeRequestId.make("req-1"),
+      createdAt: "2026-12-18T12:00:00.000Z",
+      questions: [],
+      responseCapability: "live",
+      dismissible: false,
+    },
+  });
+
+  it("matches an active workflow decision card or request card by thread and returns null for non-card tasks", () => {
+    const decision = { key: "wf-1", ownerThread: ref("shed") };
+    const looseDecision = { key: "wf-2", ownerThread: null };
+    const req = questionCard(ref("porch"));
+    const needs = { cards: [req], workflowDecisions: { active: [decision, looseDecision] } };
+
+    expect(waitingCardForTask(ref("shed"), needs)).toEqual({ kind: "workflow", card: decision });
+    expect(waitingCardForTask(ref("porch"), needs)).toEqual({ kind: "request", card: req });
+    expect(waitingCardForTask(ref("greenhouse"), needs)).toBeNull();
+    expect(waitingCardForTask(ref("shed", EnvironmentId.make("remote")), needs)).toBeNull();
   });
 });

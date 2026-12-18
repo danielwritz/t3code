@@ -1,6 +1,9 @@
+import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
+import type { AssetResource, ScopedThreadRef } from "@t3tools/contracts";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import {
   classifyMarkdownImageSource,
+  markdownDestinationHostPath,
   type MarkdownImageSource,
 } from "@t3tools/shared/markdownLinks";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
@@ -478,6 +481,97 @@ export function designViews(input: {
             ? input.saved
             : "side";
   return { offered, shown };
+}
+
+/** A link carried by a decision card, shown under its question. */
+export interface DesignCardLink {
+  readonly label: string;
+  readonly url: string;
+}
+
+type ClassifiedCardLink =
+  | { readonly kind: "web"; readonly url: string }
+  | { readonly kind: "file"; readonly path: string }
+  | { readonly kind: "blocked" };
+
+/** Decoded host path of a `file:` URL, or null for any other scheme or malformed URI. */
+export function fileUrlHostPath(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!/^file:/i.test(trimmed)) return null;
+  const path = markdownDestinationHostPath(trimmed);
+  return path && path.length > 0 ? path : null;
+}
+
+/** Classifies a decision card link into web (`http(s)`), local `file:`, or blocked. */
+export function classifyCardLink(rawUrl: string): ClassifiedCardLink {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return { kind: "blocked" };
+  if (/^file:/i.test(trimmed)) {
+    const path = fileUrlHostPath(trimmed);
+    return path === null ? { kind: "blocked" } : { kind: "file", path };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return { kind: "web", url: parsed.href };
+    }
+  } catch {
+    return { kind: "blocked" };
+  }
+  return { kind: "blocked" };
+}
+
+type OpenCardFileResult = "browser" | "editor" | "interrupted" | "unsupported";
+
+interface OpenCardFileDeps {
+  readonly createAssetUrl: (
+    resource: AssetResource,
+  ) => Promise<
+    | { readonly _tag: "Success"; readonly value: { readonly relativeUrl: string } }
+    | { readonly _tag: "Interrupted" }
+    | { readonly _tag: "Failure"; readonly cause: unknown }
+  >;
+  readonly httpBaseUrl: string | null;
+  readonly thread: ScopedThreadRef | null;
+  readonly openInBrowser: (url: string) => Promise<void>;
+  readonly openInEditor: ((path: string) => Promise<boolean>) | null;
+}
+
+/**
+ * Opens a `file:` link using the server's existing asset endpoint (without widening what it serves).
+ * Falls back to the preferred editor, or reports `"unsupported"` so callers show a plain notice.
+ */
+export async function openCardFileLink(
+  path: string,
+  deps: OpenCardFileDeps,
+): Promise<OpenCardFileResult> {
+  if (deps.httpBaseUrl !== null) {
+    const resource: AssetResource =
+      deps.thread !== null
+        ? { _tag: "media-file", threadId: deps.thread.threadId, path }
+        : { _tag: "draft-workspace-file", cwd: ".", path };
+    try {
+      const result = await deps.createAssetUrl(resource);
+      if (result._tag === "Interrupted") return "interrupted";
+      if (result._tag === "Success") {
+        const assetUrl = resolveAssetUrl(deps.httpBaseUrl, result.value.relativeUrl);
+        if (assetUrl !== null) {
+          await deps.openInBrowser(assetUrl);
+          return "browser";
+        }
+      }
+    } catch {
+      // Fall through to editor fallback or user-visible error toast.
+    }
+  }
+  if (deps.openInEditor !== null) {
+    try {
+      if (await deps.openInEditor(path)) return "editor";
+    } catch {
+      // Fall through to user-visible error toast.
+    }
+  }
+  return "unsupported";
 }
 
 const CARD_MARK = "\u0000card";

@@ -385,6 +385,21 @@ function RequestCardView({ card, design }: { card: RequestCard; design: DesignHa
   );
 }
 
+/** Connected inline Design Area for `/tasks` when a waiting task has a question or approval card. */
+export function RequestCardInlineDesignAreaView({
+  card,
+  onClose,
+}: {
+  readonly card: RequestCard;
+  readonly onClose: () => void;
+}) {
+  return card.kind === "approval" ? (
+    <ApprovalCard card={card} inlineOnClose={onClose} />
+  ) : (
+    <QuestionCard card={card} inlineOnClose={onClose} />
+  );
+}
+
 function CardFrame({
   card,
   label,
@@ -393,7 +408,7 @@ function CardFrame({
 }: {
   card: Pick<RequestCard, "thread" | "title" | "owner">;
   label: string;
-  design?: DesignHandle;
+  design?: DesignHandle | undefined;
   children: ReactNode;
 }) {
   const navigate = useNavigate();
@@ -512,9 +527,11 @@ function SnoozeMenu({ thread }: { thread: ScopedThreadRef }) {
 function ApprovalCard({
   card,
   design,
+  inlineOnClose,
 }: {
   card: Extract<RequestCard, { kind: "approval" }>;
-  design: DesignHandle;
+  design?: DesignHandle;
+  inlineOnClose?: () => void;
 }) {
   const canRespond = useEnvironmentScope(card.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
@@ -582,10 +599,22 @@ function ApprovalCard({
       ) : null}
     </div>
   );
+  if (inlineOnClose) {
+    return (
+      <ApprovalDesignArea
+        inline
+        thread={card.thread}
+        onClose={inlineOnClose}
+        title={card.owner ? `${card.owner.title} · ${card.title}` : card.title}
+      >
+        {body}
+      </ApprovalDesignArea>
+    );
+  }
   return (
     <CardFrame card={card} label={gt`Approval from ${{ title: card.title }}`} design={design}>
       {body}
-      {design.open ? (
+      {design?.open ? (
         <ApprovalDesignArea
           thread={card.thread}
           from={design.open}
@@ -602,9 +631,11 @@ function ApprovalCard({
 function QuestionCard({
   card,
   design,
+  inlineOnClose,
 }: {
   card: Extract<RequestCard, { kind: "question" }>;
-  design: DesignHandle;
+  design?: DesignHandle;
+  inlineOnClose?: () => void;
 }) {
   const { thread, input } = card;
   const { environmentId, threadId } = thread;
@@ -779,6 +810,38 @@ function QuestionCard({
   const showSubmit = !needsThread && (question?.multiSelect === true || progress.usingCustomAnswer);
   const showStepButtons = showSubmit || (!needsThread && progress.questionIndex > 0);
 
+  const designAreaProps = {
+    asker: card.owner ? `${card.owner.title} · ${card.title}` : card.title,
+    thread,
+    requestId: input.requestId,
+    questions: input.questions,
+    index: progress.questionIndex,
+    selected: progress.usingCustomAnswer ? [] : progress.selectedOptionValues,
+    typed: progress.customAnswer,
+    canAdvance: progress.canAdvance,
+    isLast: progress.isLastQuestion,
+    disabled:
+      needsThread || !canRespond || responding || input.responseCapability === "not_resumable",
+    error: needsThread ? gt`Open the thread to send your answer with its files.` : error,
+    onPick: (value: string) => {
+      if (question && toggleOption(question.id, value) && !question.multiSelect) advance();
+    },
+    onNext: advance,
+    onBack: back,
+    onType: typeAnswer,
+    onSendNotes: (text: string) => {
+      typeAnswer(text);
+      advance();
+    },
+    onDismiss: input.dismissible ? () => void onDismiss(input.requestId) : undefined,
+  };
+
+  if (inlineOnClose) {
+    return question ? (
+      <QuestionDesignArea inline onClose={inlineOnClose} {...designAreaProps} />
+    ) : null;
+  }
+
   return (
     <CardFrame card={card} label={gt`Question from ${{ title: card.title }}`} design={design}>
       {needsThread ? (
@@ -870,35 +933,8 @@ function QuestionCard({
           {error}
         </p>
       ) : null}
-      {design.open && question ? (
-        <QuestionDesignArea
-          asker={card.owner ? `${card.owner.title} · ${card.title}` : card.title}
-          thread={thread}
-          from={design.open}
-          onClose={design.onClose}
-          requestId={input.requestId}
-          questions={input.questions}
-          index={progress.questionIndex}
-          selected={progress.usingCustomAnswer ? [] : progress.selectedOptionValues}
-          typed={progress.customAnswer}
-          canAdvance={progress.canAdvance}
-          isLast={progress.isLastQuestion}
-          disabled={
-            needsThread || !canRespond || responding || input.responseCapability === "not_resumable"
-          }
-          error={needsThread ? gt`Open the thread to send your answer with its files.` : error}
-          onPick={(value) => {
-            if (toggleOption(question.id, value) && !question.multiSelect) advance();
-          }}
-          onNext={advance}
-          onBack={back}
-          onType={typeAnswer}
-          onSendNotes={(text) => {
-            typeAnswer(text);
-            advance();
-          }}
-          onDismiss={input.dismissible ? () => void onDismiss(input.requestId) : undefined}
-        />
+      {design?.open && question ? (
+        <QuestionDesignArea from={design.open} onClose={design.onClose} {...designAreaProps} />
       ) : null}
     </CardFrame>
   );

@@ -1,7 +1,17 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { arrowStep, designModel, designViews, turnBefore, turnBeforeAt } from "./designArea.logic";
+import {
+  arrowStep,
+  classifyCardLink,
+  designModel,
+  designViews,
+  fileUrlHostPath,
+  openCardFileLink,
+  turnBefore,
+  turnBeforeAt,
+} from "./designArea.logic";
 
 const question = (labels: string[], header = "Lamp") => ({
   header,
@@ -504,5 +514,84 @@ describe("turnBeforeAt", () => {
 
   it("finds nothing in an empty thread", () => {
     expect(turnBeforeAt([], asked, textOf)).toEqual([]);
+  });
+});
+
+describe("card links", () => {
+  const thread = {
+    environmentId: EnvironmentId.make("garden"),
+    threadId: ThreadId.make("shed"),
+  };
+
+  it("classifies web links, file URLs, and blocks unsafe or malformed schemes", () => {
+    expect(classifyCardLink("https://example.com/lamps")).toEqual({
+      kind: "web",
+      url: "https://example.com/lamps",
+    });
+    expect(classifyCardLink("file:///D:/garden/porch%20review.html")).toEqual({
+      kind: "file",
+      path: "D:/garden/porch review.html",
+    });
+    expect(fileUrlHostPath("file:///tmp/shed/review.html")).toBe("/tmp/shed/review.html");
+    expect(fileUrlHostPath("https://example.com/review.html")).toBeNull();
+    expect(classifyCardLink("javascript:alert(1)")).toEqual({ kind: "blocked" });
+    expect(classifyCardLink("data:text/html,hello")).toEqual({ kind: "blocked" });
+    expect(classifyCardLink("   ")).toEqual({ kind: "blocked" });
+  });
+
+  it("opens an allowed local HTML file via the existing asset endpoint in the browser", async () => {
+    const opened: string[] = [];
+    const requested: unknown[] = [];
+    const outcome = await openCardFileLink("D:/garden/review.html", {
+      httpBaseUrl: "http://127.0.0.1:5752",
+      thread,
+      createAssetUrl: async (resource) => {
+        requested.push(resource);
+        return { _tag: "Success", value: { relativeUrl: "/api/assets/tok/review.html" } };
+      },
+      openInBrowser: async (url) => {
+        opened.push(url);
+      },
+      openInEditor: null,
+    });
+    expect(outcome).toBe("browser");
+    expect(requested).toEqual([
+      { _tag: "media-file", threadId: thread.threadId, path: "D:/garden/review.html" },
+    ]);
+    expect(opened).toEqual(["http://127.0.0.1:5752/api/assets/tok/review.html"]);
+  });
+
+  it("falls back to editor or returns unsupported when a file path is outside what the server allows", async () => {
+    const editorOpened: string[] = [];
+    const outsideEditor = await openCardFileLink("/outside/secret-notes.txt", {
+      httpBaseUrl: "http://127.0.0.1:5752",
+      thread,
+      createAssetUrl: async () => ({ _tag: "Failure", cause: new Error("disallowed") }),
+      openInBrowser: async () => undefined,
+      openInEditor: async (path) => {
+        editorOpened.push(path);
+        return true;
+      },
+    });
+    expect(outsideEditor).toBe("editor");
+    expect(editorOpened).toEqual(["/outside/secret-notes.txt"]);
+
+    const outsideNoEditor = await openCardFileLink("/outside/secret-notes.txt", {
+      httpBaseUrl: "http://127.0.0.1:5752",
+      thread,
+      createAssetUrl: async () => ({ _tag: "Failure", cause: new Error("disallowed") }),
+      openInBrowser: async () => undefined,
+      openInEditor: null,
+    });
+    expect(outsideNoEditor).toBe("unsupported");
+
+    const interrupted = await openCardFileLink("D:/garden/review.html", {
+      httpBaseUrl: "http://127.0.0.1:5752",
+      thread,
+      createAssetUrl: async () => ({ _tag: "Interrupted" }),
+      openInBrowser: async () => undefined,
+      openInEditor: null,
+    });
+    expect(interrupted).toBe("interrupted");
   });
 });
