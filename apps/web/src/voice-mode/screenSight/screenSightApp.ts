@@ -1,5 +1,6 @@
-// Fork-only: Screen sight wired to the real app: the voice setting, the thread's provider, the
-// local screen-marker bridge, and one short spoken line on the call when a picture cannot go.
+// Fork-only: Screen sight wired to the real app: the voice settings, the thread's provider, the
+// local screen-marker bridge (v1 + v2), live orb state, Assistant Debugger telemetry, and one
+// short spoken line on the call when a picture or clip cannot go.
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentVoiceConverseRequest } from "@t3tools/contracts";
 
@@ -7,16 +8,33 @@ import { readThreadShell } from "../../state/entities";
 import { readEnvironmentProviders } from "../../state/environments";
 import { useVoiceModeStore } from "../voiceModeStore";
 import { voiceNarrationQueue } from "../voiceNarrationQueue";
-import { createScreenSightBridge } from "./screenSightBridge";
 import {
+  createScreenSightBridge,
+  type ScreenSightV2ControlAction,
+  type ScreenSightV2ControlResponse,
+  type ScreenSightV2DebugResponse,
+  type ScreenSightV2PartialRequest,
+  type ScreenSightV2SessionRequest,
+  type ScreenSightV2SessionResponse,
+} from "./screenSightBridge";
+import {
+  createScreenSightPartialTap,
   createScreenSightTurns,
   screenSightDestination,
   type ScreenSightTurn,
+  type ScreenSightUtteranceRef,
 } from "./screenSightTurn";
+
+const bridge = createScreenSightBridge();
+let daemonAllowLocalGemini: boolean | null = null;
+let hadLiveV2Session = false;
 
 const turns = createScreenSightTurns({
   enabled: () => useVoiceModeStore.getState().settings.screenSight,
-  bridge: createScreenSightBridge(),
+  allowLocalGemini: () =>
+    useVoiceModeStore.getState().settings.screenSightAllowLocalGemini &&
+    daemonAllowLocalGemini !== false,
+  bridge,
   target: ({ environmentId, input }) =>
     screenSightDestination(
       input.modelSelection ??
@@ -24,7 +42,111 @@ const turns = createScreenSightTurns({
       readEnvironmentProviders(environmentId),
     ),
   now: () => Date.now(),
+  onV2State: (status) => useVoiceModeStore.getState().setScreenSightV2(status),
 });
+
+const partialTap = createScreenSightPartialTap({
+  enabled: () => useVoiceModeStore.getState().settings.screenSight && bridge.isV2(),
+  send: (req) => bridge.partial(req),
+  onState: (status) => useVoiceModeStore.getState().setScreenSightV2(status),
+});
+
+/** Arms or wipes Screen Sight v2 when active voice calls transition 0→1, switch, or 1→0. */
+export async function syncScreenSightSession(
+  request: ScreenSightV2SessionRequest,
+): Promise<ScreenSightV2SessionResponse | null> {
+  if (!request.active || request.activeCallCount <= 0) {
+    partialTap.resetCall();
+    turns.clearCallState();
+    daemonAllowLocalGemini = null;
+    hadLiveV2Session = false;
+    useVoiceModeStore.getState().setScreenSightV2(null);
+    if (!bridge.isV2()) return null;
+    return bridge.session(request).catch(() => null);
+  }
+  if (!useVoiceModeStore.getState().settings.screenSight) return null;
+  const response = await bridge.session(request).catch(() => null);
+  if (!response) {
+    if (hadLiveV2Session) {
+      hadLiveV2Session = false;
+      useVoiceModeStore.getState().setScreenSightV2(null);
+    }
+    return null;
+  }
+  hadLiveV2Session = true;
+  daemonAllowLocalGemini = response.flags.allowLocalGemini;
+  useVoiceModeStore.getState().setScreenSightV2({
+    state: response.state,
+    pausedReason: response.pausedReason,
+    callId: response.callId,
+  });
+  return response;
+}
+
+/** Records the latest monotonic utterance identity for v2 commit-ref matching. */
+export function noteScreenSightUtterance(ref: ScreenSightUtteranceRef): void {
+  turns.noteUtterance(ref);
+}
+
+/** Debounced mid-speech partial tap to `/api/screen-sight/v2/partial` (fire-and-forget). */
+export function tapScreenSightPartial(
+  request: Omit<ScreenSightV2PartialRequest, "cancelled" | "muted">,
+): void {
+  turns.noteUtterance({
+    callId: request.callId,
+    generation: request.generation,
+    revision: request.revision,
+  });
+  partialTap.push(request);
+}
+
+/** Immediately cancels any speculative burst on speech cancel or mic mute. */
+export function cancelScreenSightPartial(input: {
+  readonly callId: string;
+  readonly generation: number;
+  readonly revision: number;
+  readonly muted?: boolean;
+}): void {
+  partialTap.cancel(input);
+}
+
+/** Drops any queued debounced partial timer (e.g. once an utterance commits or runtime unmounts). */
+export function clearPendingScreenSightPartial(): void {
+  partialTap.clear();
+}
+
+/** Sends pause / resume / stop / panic_stop to `/api/screen-sight/v2/control` and syncs orb state. */
+export async function controlScreenSight(
+  action: ScreenSightV2ControlAction,
+): Promise<ScreenSightV2ControlResponse | null> {
+  const response = await bridge.control(action).catch(() => null);
+  if (!response) return null;
+  const current = useVoiceModeStore.getState().screenSightV2;
+  useVoiceModeStore.getState().setScreenSightV2(
+    response.state === "off"
+      ? null
+      : {
+          state: response.state,
+          pausedReason:
+            response.state === "paused_private" ? (current?.pausedReason ?? null) : null,
+          callId: current?.callId ?? useVoiceModeStore.getState().micTargetKey,
+        },
+  );
+  return response;
+}
+
+/** Fetches one Assistant Debugger telemetry snapshot (`GET /api/screen-sight/v2/debug`). */
+export function fetchScreenSightDebug(): Promise<ScreenSightV2DebugResponse | null> {
+  return bridge.debug().catch(() => null);
+}
+
+export const appScreenSightDriver = {
+  syncSession: syncScreenSightSession,
+  tapPartial: tapScreenSightPartial,
+  cancelPartial: cancelScreenSightPartial,
+  clearPendingPartial: clearPendingScreenSightPartial,
+  noteUtterance: noteScreenSightUtterance,
+} as const;
 
 /** One short line on the call that sent the turn, or on the call for that thread. */
 function speakOnCall(callId: string | undefined, turn: ScreenSightTurn, text: string) {
@@ -48,7 +170,7 @@ function speakOnCall(callId: string | undefined, turn: ScreenSightTurn, text: st
   });
 }
 
-/** A voice turn with the user's window picture added when it may go. Never throws. */
+/** A voice turn with the user's Screen Sight reference/picture added when allowed. Never throws. */
 export function withScreenSight<T extends ScreenSightTurn>(
   turn: T,
   callId?: string,
@@ -59,6 +181,7 @@ export function withScreenSight<T extends ScreenSightTurn>(
     turn,
     (text) => speakOnCall(callId, turn, text),
     (captured) => useVoiceModeStore.getState().recordScreenSightCapture(captured),
+    ...(callId ? [{ callId }] : []),
   );
 }
 
@@ -89,7 +212,9 @@ export function withScreenSightConverse<R>(
       turns.noteAsk(payload.utterance);
       return converse(environmentId, payload, signal);
     }
-    const line = await turns.helperLine(payload.utterance);
+    const store = useVoiceModeStore.getState();
+    const activeCallId = store.micTargetKey ?? store.sessionOrder[0] ?? undefined;
+    const line = await turns.helperLine(payload.utterance, activeCallId);
     const fits = line !== null && payload.context.length + line.length + 2 <= CONTEXT_LIMIT;
     return converse(
       environmentId,

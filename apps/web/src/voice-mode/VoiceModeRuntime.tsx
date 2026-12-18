@@ -57,6 +57,7 @@ import { moveVoiceCallBySpeech, openAppVoiceThreadBySpeech } from "./voiceCallIn
 import { createVoiceToneTracker } from "./voiceTone";
 import { voiceCallContextNote } from "./voiceMessageFormat";
 import { dispatchVoiceUtterance } from "./voiceTurnDispatch";
+import { appScreenSightDriver } from "./screenSight/screenSightApp";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { resolveDraftFirstSend } from "../lib/draftFirstSend";
 
@@ -107,6 +108,8 @@ export interface VoiceRuntimeDrivers {
     queue: VoiceRuntimeDrivers["narrationQueue"],
     openThread: (ref: VoiceThreadSession["threadRef"]) => void,
   ) => Pick<FastConversation, "sync" | "converse" | "dispose" | "has" | "takeHandoffContext">;
+  /** Screen Sight v2 call lifecycle and mid-speech partial tap driver. */
+  readonly screenSight: typeof appScreenSightDriver;
 }
 
 const DEFAULT_RUNTIME_DRIVERS: VoiceRuntimeDrivers = {
@@ -122,6 +125,7 @@ const DEFAULT_RUNTIME_DRIVERS: VoiceRuntimeDrivers = {
   playChime: playSoftVoiceChime,
   probeLocalKokoro: probeLocalKokoroTts,
   createFastConversation: createAppFastConversation,
+  screenSight: appScreenSightDriver,
 };
 
 /** Kokoro takes a few seconds to load on the GPU; one more look after this long. */
@@ -1036,6 +1040,7 @@ export function VoiceModeRuntime(
   const stitchFlushRequest = useVoiceModeStore((s) => s.stitchFlushRequest);
   const fastConversationOn = useVoiceModeStore((s) => s.settings.fastConversation);
   const callHelper = useVoiceModeStore((s) => s.settings.callHelper);
+  const screenSightOn = useVoiceModeStore((s) => s.settings.screenSight);
   const serverConfigs = useServerConfigs();
 
   const providersByEnv = useEnvironmentProviders();
@@ -1114,6 +1119,14 @@ export function VoiceModeRuntime(
     generations: new Map<string, number>(),
     current: null as VoiceUtteranceRef | null,
   }));
+  const screenSightArmedRef = useRef(false);
+  const lastScreenSightSessionSigRef = useRef<string | null>(null);
+  const screenSightUtteranceRef = useRef<{
+    callId: string;
+    generation: number;
+    revision: number;
+    startedAtMs: number;
+  } | null>(null);
   const micRef = useRef<Pick<VoiceMicCapture, "start" | "stop" | "flushPushToTalk"> | null>(null);
   const lastStreamClosedRef = useRef<Promise<void>>(Promise.resolve());
   const activeCount = sessionOrder.length;
@@ -1219,6 +1232,39 @@ export function VoiceModeRuntime(
     [endpoint],
   );
 
+  // Couple Screen Sight v2 lifecycle to active voice calls (0→1 arm, call change, 1→0 wipe).
+  const activeScreenSightCallId = micTargetKey ?? sessionOrder[0] ?? null;
+  const activeScreenSightTitle = activeScreenSightCallId
+    ? (sessions[activeScreenSightCallId]?.title ?? null)
+    : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs imperative loopback Screen Sight v2 session with active voice calls
+  useEffect(() => {
+    if (activeCount > 0 && screenSightOn) {
+      const sig = `${activeScreenSightCallId ?? ""}|${activeScreenSightTitle ?? ""}|${activeCount}`;
+      if (!screenSightArmedRef.current || lastScreenSightSessionSigRef.current !== sig) {
+        screenSightArmedRef.current = true;
+        lastScreenSightSessionSigRef.current = sig;
+        void driversRef.current.screenSight.syncSession({
+          active: true,
+          callId: activeScreenSightCallId,
+          threadTitle: activeScreenSightTitle,
+          activeCallCount: activeCount,
+        });
+      }
+      return;
+    }
+    if (screenSightArmedRef.current) {
+      screenSightArmedRef.current = false;
+      lastScreenSightSessionSigRef.current = null;
+      void driversRef.current.screenSight.syncSession({
+        active: false,
+        callId: null,
+        threadTitle: null,
+        activeCallCount: 0,
+      });
+    }
+  }, [activeCount, activeScreenSightCallId, activeScreenSightTitle, driversRef, screenSightOn]);
+
   // Abort everything on full runtime unmount.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up pending voice dispatches on unmount
   useEffect(
@@ -1235,10 +1281,22 @@ export function VoiceModeRuntime(
       activeDispatchRef.current = null;
       fastConversationRef.current?.dispose();
       fastConversationRef.current = null;
+      driversRef.current.screenSight.clearPendingPartial();
+      if (screenSightArmedRef.current) {
+        screenSightArmedRef.current = false;
+        lastScreenSightSessionSigRef.current = null;
+        void driversRef.current.screenSight.syncSession({
+          active: false,
+          callId: null,
+          threadTitle: null,
+          activeCallCount: 0,
+        });
+      }
     },
     [
       activeDispatchRef,
       activeLiveStreamRef,
+      driversRef,
       fastConversationRef,
       pendingUtterancesRef,
       queue,
@@ -1268,6 +1326,16 @@ export function VoiceModeRuntime(
     if (!shouldCaptureMic) {
       micRef.current?.stop();
       micRef.current = null;
+      if (screenSightUtteranceRef.current) {
+        const ref = screenSightUtteranceRef.current;
+        screenSightUtteranceRef.current = null;
+        driversRef.current.screenSight.cancelPartial({
+          callId: ref.callId,
+          generation: ref.generation,
+          revision: ref.revision + 1,
+          muted: useVoiceModeStore.getState().micMuted,
+        });
+      }
       utteranceTargetKeyRef.current = null;
       // Muting never drops finished speech: a clip held for stitching is sent now.
       queue.flushHeld();
@@ -1307,6 +1375,13 @@ export function VoiceModeRuntime(
           endpoint.generations.set(targetKey, generation);
           endpoint.current = { callId: targetKey, generation, revision: 0 };
           endpoint.coordinator.speechStart(endpoint.current);
+          screenSightUtteranceRef.current = {
+            callId: targetKey,
+            generation,
+            revision: 0,
+            startedAtMs: Date.now(),
+          };
+          driversRef.current.screenSight.noteUtterance(endpoint.current);
         }
         // Never speak over the user: whatever plays stops, even if the mic did not flag it as
         // barge-in (the line began while the user was already talking).
@@ -1355,6 +1430,21 @@ export function VoiceModeRuntime(
                     revision: endpoint.current.revision + 1,
                   };
                 }
+                if (screenSightUtteranceRef.current) {
+                  const nextRev = screenSightUtteranceRef.current.revision + 1;
+                  screenSightUtteranceRef.current = {
+                    ...screenSightUtteranceRef.current,
+                    revision: nextRev,
+                  };
+                  driversRef.current.screenSight.tapPartial({
+                    callId: screenSightUtteranceRef.current.callId,
+                    generation: screenSightUtteranceRef.current.generation,
+                    revision: nextRev,
+                    committed: partial.committed,
+                    tentative: partial.tentative,
+                    speechMs: Math.max(0, Date.now() - screenSightUtteranceRef.current.startedAtMs),
+                  });
+                }
                 observe?.("partial", partial.committed + partial.tentative);
                 useVoiceModeStore.getState().setMicState({
                   liveTranscript: partial.committed,
@@ -1402,6 +1492,16 @@ export function VoiceModeRuntime(
         streamTokenRef.current += 1;
         activeLiveStreamRef.current?.cancel();
         activeLiveStreamRef.current = null;
+        if (screenSightUtteranceRef.current) {
+          const ref = screenSightUtteranceRef.current;
+          screenSightUtteranceRef.current = null;
+          driversRef.current.screenSight.cancelPartial({
+            callId: ref.callId,
+            generation: ref.generation,
+            revision: ref.revision + 1,
+            muted: false,
+          });
+        }
         const cancelledTarget = utteranceTargetKeyRef.current;
         utteranceTargetKeyRef.current = null;
         const store = useVoiceModeStore.getState();
@@ -1425,6 +1525,8 @@ export function VoiceModeRuntime(
         const store = useVoiceModeStore.getState();
         const targetKey = utteranceTargetKeyRef.current ?? store.micTargetKey;
         if (targetKey) traceCall(targetKey, "speech-end", utterance);
+        screenSightUtteranceRef.current = null;
+        driversRef.current.screenSight.clearPendingPartial();
         utteranceTargetKeyRef.current = null;
         const liveStream = activeLiveStreamRef.current;
         activeLiveStreamRef.current = null;
