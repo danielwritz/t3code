@@ -4,6 +4,19 @@ export const SNIP_ANNOTATIONS_TEXT_KEYWORD = "t3-annotations";
 
 const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MAX_PNG_METADATA_BYTES = 25 * 1024 * 1024;
+/** Longest JSON text accepted for a notes payload, in UTF-16 code units. */
+const MAX_SNIP_ANNOTATIONS_JSON_CHARS = 512_000;
+/** A UTF-16 code unit takes at most 3 UTF-8 bytes, so more bytes than this always exceed the char cap. */
+const MAX_SNIP_ANNOTATIONS_UTF8_BYTES = MAX_SNIP_ANNOTATIONS_JSON_CHARS * 3;
+
+export const SNIP_NOTES_LABEL = "Notes from the pasted picture:";
+
+export function snipNotesLabel(pictureNumber?: number): string {
+  return pictureNumber === undefined
+    ? SNIP_NOTES_LABEL
+    : // oxlint-disable-next-line t3code/no-untranslated-copy -- message text for the agent, kept in English like the JSON keys
+      `Notes from pasted picture ${pictureNumber}:`;
+}
 
 export interface SnipAnnotation {
   readonly id: number;
@@ -71,7 +84,7 @@ function indexOfByte(data: Uint8Array, value: number, fromIndex: number): number
 }
 
 export function parseSnipAnnotationsJson(raw: string): SnipAnnotationsPayload | null {
-  if (!raw || raw.length > 512_000) return null;
+  if (!raw || raw.length > MAX_SNIP_ANNOTATIONS_JSON_CHARS) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -163,7 +176,7 @@ export function extractSnipAnnotationsFromPngBytes(
         const langEnd = indexOfByte(data, 0, idx);
         if (langEnd >= 0) {
           const transEnd = indexOfByte(data, 0, langEnd + 1);
-          if (transEnd >= 0) {
+          if (transEnd >= 0 && data.length - (transEnd + 1) <= MAX_SNIP_ANNOTATIONS_UTF8_BYTES) {
             const utf8 = new TextDecoder("utf-8").decode(data.subarray(transEnd + 1));
             const payload = parseSnipAnnotationsJson(utf8);
             if (payload) return payload;
@@ -175,7 +188,10 @@ export function extractSnipAnnotationsFromPngBytes(
       hasNullTerminatedKeyword(data, SNIP_ANNOTATIONS_TEXT_KEYWORD)
     ) {
       const idx = SNIP_ANNOTATIONS_TEXT_KEYWORD.length + 1;
-      fallbackText = readLatin1(data.subarray(idx));
+      // Latin-1 is one char per byte: an oversized chunk is refused before it is decoded.
+      if (data.length - idx <= MAX_SNIP_ANNOTATIONS_JSON_CHARS) {
+        fallbackText = readLatin1(data.subarray(idx));
+      }
     } else if (chunkType === "IEND") {
       break;
     }
@@ -186,25 +202,56 @@ export function extractSnipAnnotationsFromPngBytes(
   return fallbackText ? parseSnipAnnotationsJson(fallbackText) : null;
 }
 
-export function formatSnipAnnotationsBlock(payload: SnipAnnotationsPayload): string {
+function longestBacktickRun(text: string): number {
+  let longest = 0;
+  let run = 0;
+  for (const char of text) {
+    run = char === "`" ? run + 1 : 0;
+    if (run > longest) longest = run;
+  }
+  return longest;
+}
+
+export function formatSnipAnnotationsBlock(
+  payload: SnipAnnotationsPayload,
+  label: string = SNIP_NOTES_LABEL,
+): string {
   const output = {
     image: payload.image,
     annotations: payload.annotations,
   };
-  return `\`\`\`json\n${JSON.stringify(output, null, 2)}\n\`\`\``;
+  const json = JSON.stringify(output, null, 2);
+  // A fence longer than any backtick run in the notes cannot be closed by a note.
+  const fence = "`".repeat(Math.max(3, longestBacktickRun(json) + 1));
+  return `${label}\n${fence}json\n${json}\n${fence}`;
 }
 
 function isLikelyPngFile(file: Pick<File, "type" | "name">): boolean {
   return file.type === "image/png" || file.name.toLowerCase().endsWith(".png");
 }
 
+function isLikelyImageFile(file: Pick<File, "type" | "name">): boolean {
+  return file.type.startsWith("image/") || isLikelyPngFile(file);
+}
+
+type SnipSourceFile = Pick<File, "type" | "name" | "size" | "arrayBuffer"> &
+  Partial<Pick<File, "slice">>;
+
+async function hasPngSignature(file: SnipSourceFile): Promise<boolean> {
+  // Notes sit just before IEND, so a real PNG is read whole; anything else stops after 8 bytes.
+  if (typeof file.slice !== "function") return true;
+  const head = new Uint8Array(await file.slice(0, PNG_SIGNATURE.length).arrayBuffer());
+  return isPngSignature(head);
+}
+
 export async function extractSnipAnnotationsFromFile(
-  file: Pick<File, "type" | "name" | "size" | "arrayBuffer">,
+  file: SnipSourceFile,
 ): Promise<SnipAnnotationsPayload | null> {
   if (!isLikelyPngFile(file) || file.size <= 0 || file.size > MAX_PNG_METADATA_BYTES) {
     return null;
   }
   try {
+    if (!(await hasPngSignature(file))) return null;
     const buffer = await file.arrayBuffer();
     return extractSnipAnnotationsFromPngBytes(new Uint8Array(buffer));
   } catch {
@@ -213,18 +260,29 @@ export async function extractSnipAnnotationsFromFile(
 }
 
 export async function extractFormattedSnipAnnotationsFromFiles(
-  files: ReadonlyArray<Pick<File, "type" | "name" | "size" | "arrayBuffer">>,
+  files: ReadonlyArray<SnipSourceFile>,
   fallbackPlainText?: string,
 ): Promise<string | null> {
-  const blocks: string[] = [];
+  const found: Array<{ readonly pictureNumber: number; readonly payload: SnipAnnotationsPayload }> =
+    [];
+  let pictureNumber = 0;
   for (const file of files) {
+    if (!isLikelyImageFile(file)) continue;
+    pictureNumber += 1;
     const payload = await extractSnipAnnotationsFromFile(file);
-    if (payload) {
-      blocks.push(formatSnipAnnotationsBlock(payload));
-    }
+    if (payload) found.push({ pictureNumber, payload });
   }
-  if (blocks.length > 0) {
-    return blocks.join("\n\n");
+  if (found.length > 0) {
+    // Several pictures in one paste: number each block by the picture's place in the paste.
+    const numbered = pictureNumber > 1;
+    return found
+      .map((entry) =>
+        formatSnipAnnotationsBlock(
+          entry.payload,
+          snipNotesLabel(numbered ? entry.pictureNumber : undefined),
+        ),
+      )
+      .join("\n\n");
   }
   if (fallbackPlainText) {
     const parsed = parseSnipAnnotationsJson(fallbackPlainText.trim());
@@ -233,4 +291,18 @@ export async function extractFormattedSnipAnnotationsFromFiles(
     }
   }
   return null;
+}
+
+/**
+ * Notes for a paste whose attachment step staged `stagedCount` files. When the composer
+ * refused every file (attachment limit, a question that takes no attachments), the notes
+ * would arrive without their picture, so none are added.
+ */
+export async function snipNotesForStagedPaste(
+  stagedCount: number,
+  files: ReadonlyArray<SnipSourceFile>,
+  fallbackPlainText?: string,
+): Promise<string | null> {
+  if (stagedCount <= 0) return null;
+  return extractFormattedSnipAnnotationsFromFiles(files, fallbackPlainText);
 }

@@ -6,9 +6,12 @@ import {
   SNIP_ANNOTATIONS_TEXT_KEYWORD,
   extractFormattedSnipAnnotationsFromFiles,
   extractSnipAnnotationsFromPngBytes,
+  SNIP_NOTES_LABEL,
+  extractSnipAnnotationsFromFile,
   formatSnipAnnotationsBlock,
   isSnipAnnotationsJson,
   parseSnipAnnotationsJson,
+  snipNotesForStagedPaste,
 } from "./snipAnnotations";
 
 const PNG_SIG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -166,5 +169,160 @@ describe("snipAnnotations", () => {
     expect(
       await extractFormattedSnipAnnotationsFromFiles([plainFile], "just a caption"),
     ).toBeNull();
+  });
+
+  function notesPng(payload: object, name = "image.png"): File {
+    const png = makeSyntheticPng([
+      makeChunk("iTXt", makeITxtPayload(SNIP_ANNOTATIONS_ITXT_KEYWORD, JSON.stringify(payload))),
+    ]);
+    return new File([png], name, { type: "image/png" });
+  }
+
+  it("labels a single notes block with one plain line above the fence", () => {
+    const block = formatSnipAnnotationsBlock(samplePayload);
+    const lines = block.split("\n");
+    expect(lines[0]).toBe(SNIP_NOTES_LABEL);
+    expect(lines[1]).toBe("```json");
+    expect(lines.at(-1)).toBe("```");
+  });
+
+  it("numbers each block by its picture's place when several pictures are pasted", async () => {
+    const second = {
+      ...samplePayload,
+      annotations: [{ id: 1, x: 5, y: 6, text: "Second picture note" }],
+    };
+    const plainPng = new File([makeSyntheticPng([])], "plain.png", { type: "image/png" });
+    const formatted = await extractFormattedSnipAnnotationsFromFiles([
+      notesPng(samplePayload),
+      plainPng,
+      notesPng(second),
+    ]);
+    expect(formatted).not.toBeNull();
+    expect(formatted).toContain("Notes from pasted picture 1:\n```json");
+    expect(formatted).toContain("Notes from pasted picture 3:\n```json");
+    expect(formatted).not.toContain("Notes from pasted picture 2:");
+    expect(formatted).not.toContain(SNIP_NOTES_LABEL);
+  });
+
+  it("keeps the unnumbered label when only one picture is pasted beside a non-image file", async () => {
+    const readme = new File(["hello"], "readme.txt", { type: "text/plain" });
+    const formatted = await extractFormattedSnipAnnotationsFromFiles([
+      readme,
+      notesPng(samplePayload),
+    ]);
+    expect(formatted?.startsWith(`${SNIP_NOTES_LABEL}\n`)).toBe(true);
+    expect(formatted).not.toContain("picture 1");
+  });
+
+  it("uses a longer fence than any backtick run inside a note", () => {
+    const tricky = {
+      ...samplePayload,
+      annotations: [{ id: 1, x: 1, y: 1, text: "see ```js\nx\n``` and ````" }],
+    };
+    const block = formatSnipAnnotationsBlock(tricky);
+    const lines = block.split("\n");
+    expect(lines[1]).toBe("`````json");
+    expect(lines.at(-1)).toBe("`````");
+    // The note's own backtick runs are all shorter than the fence.
+    const body = lines.slice(2, -1).join("\n");
+    expect(body).not.toContain("`````");
+    expect(JSON.parse(body).annotations[0].text).toBe(tricky.annotations[0]!.text);
+  });
+
+  it("keeps the normal three-backtick fence for notes without backticks or with short runs", () => {
+    expect(formatSnipAnnotationsBlock(samplePayload).split("\n")[1]).toBe("```json");
+    const short = {
+      ...samplePayload,
+      annotations: [{ id: 1, x: 1, y: 1, text: "use `code` and ``two``" }],
+    };
+    expect(formatSnipAnnotationsBlock(short).split("\n")[1]).toBe("```json");
+  });
+
+  it("refuses an oversized tEXt notes chunk without decoding it", () => {
+    const big = new Uint8Array(SNIP_ANNOTATIONS_TEXT_KEYWORD.length + 1 + 512_001);
+    for (let i = 0; i < SNIP_ANNOTATIONS_TEXT_KEYWORD.length; i += 1)
+      big[i] = SNIP_ANNOTATIONS_TEXT_KEYWORD.charCodeAt(i);
+    big.fill(0x20, SNIP_ANNOTATIONS_TEXT_KEYWORD.length + 1);
+    const png = makeSyntheticPng([makeChunk("tEXt", big)]);
+    const fromCharCode = String.fromCharCode;
+    let calls = 0;
+    String.fromCharCode = ((...codes: number[]) => {
+      calls += 1;
+      return fromCharCode(...codes);
+    }) as typeof String.fromCharCode;
+    try {
+      expect(extractSnipAnnotationsFromPngBytes(png)).toBeNull();
+    } finally {
+      String.fromCharCode = fromCharCode;
+    }
+    // Only the 4-byte chunk type names are decoded, never the 512,001-byte body.
+    expect(calls).toBeLessThan(100);
+  });
+
+  it("still reads a tEXt notes chunk right at the size cap and an iTXt chunk past it is refused", () => {
+    // tEXt is Latin-1, so this payload stays ASCII.
+    const json = JSON.stringify({
+      ...samplePayload,
+      annotations: [
+        { id: 1, x: 1, y: 2, text: "Plain note" },
+        { id: 2, x: 3, y: 4, text: "Another note" },
+      ],
+    });
+    const padded = json + " ".repeat(512_000 - json.length);
+    const atCap = makeSyntheticPng([
+      makeChunk("tEXt", makeTextPayload(SNIP_ANNOTATIONS_TEXT_KEYWORD, padded)),
+    ]);
+    expect(extractSnipAnnotationsFromPngBytes(atCap)?.annotations).toHaveLength(2);
+
+    const hugeItxt = makeSyntheticPng([
+      makeChunk(
+        "iTXt",
+        makeITxtPayload(SNIP_ANNOTATIONS_ITXT_KEYWORD, json + " ".repeat(512_000 * 3)),
+      ),
+    ]);
+    expect(extractSnipAnnotationsFromPngBytes(hugeItxt)).toBeNull();
+  });
+
+  it("reads only the 8-byte header of a .png file that is not a PNG", async () => {
+    const reads: number[] = [];
+    const bytes = new Uint8Array(4096).fill(0xff);
+    const blob = new Blob([bytes]);
+    const fake = {
+      name: "photo.png",
+      type: "image/png",
+      size: blob.size,
+      arrayBuffer: async () => {
+        reads.push(blob.size);
+        return blob.arrayBuffer();
+      },
+      slice: (start?: number, end?: number) => {
+        const part = blob.slice(start, end);
+        return {
+          arrayBuffer: async () => {
+            reads.push(part.size);
+            return part.arrayBuffer();
+          },
+        } as Blob;
+      },
+    };
+    expect(await extractSnipAnnotationsFromFile(fake)).toBeNull();
+    expect(reads).toEqual([8]);
+  });
+
+  it("still reads a real PNG whole after the header check", async () => {
+    expect(await extractSnipAnnotationsFromFile(notesPng(samplePayload))).toEqual(samplePayload);
+  });
+
+  it("adds no notes when the composer staged none of the pasted files", async () => {
+    const files = [notesPng(samplePayload)];
+    expect(await snipNotesForStagedPaste(0, files)).toBeNull();
+    expect(await snipNotesForStagedPaste(0, files, JSON.stringify(samplePayload))).toBeNull();
+    expect(await snipNotesForStagedPaste(1, files)).toBe(formatSnipAnnotationsBlock(samplePayload));
+  });
+
+  it("adds nothing for staged pastes that carry no notes", async () => {
+    const plainPng = new File([makeSyntheticPng([])], "plain.png", { type: "image/png" });
+    expect(await snipNotesForStagedPaste(1, [plainPng])).toBeNull();
+    expect(await snipNotesForStagedPaste(1, [plainPng], "just a caption")).toBeNull();
   });
 });
