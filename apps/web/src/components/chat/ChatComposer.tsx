@@ -173,6 +173,7 @@ import {
   readComposerImageBytes,
   clipboardImageNotReady,
 } from "./composerAttachmentFiles";
+import { extractFormattedSnipAnnotationsFromFiles, isSnipAnnotationsJson } from "./snipAnnotations";
 import { readResizeImageAttachments } from "../../hooks/useResizeImageAttachments";
 import { prepareImageForAttachment } from "../../lib/imageCompression";
 import {
@@ -3883,22 +3884,42 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       canAttachFiles && plainText.length > 0
         ? clipboardHtmlImageContent(event.clipboardData.getData("text/html"))
         : "none";
+    const hasSnipAnnotationsPlainText =
+      canAttachFiles && !bypassAutoAttachment && isSnipAnnotationsJson(plainText);
     if (
       folders.length > 0 ||
       (canAttachFiles &&
         !pastedContext &&
-        shouldHandleComposerAttachmentPaste({
-          files,
-          plainText,
-          bypassAutoAttachment,
-          htmlIsOnlyImage: htmlImageContent === "only-image",
-        }))
+        (hasSnipAnnotationsPlainText ||
+          shouldHandleComposerAttachmentPaste({
+            files,
+            plainText,
+            bypassAutoAttachment,
+            htmlIsOnlyImage: htmlImageContent === "only-image",
+          })))
     ) {
       event.preventDefault();
       event.stopPropagation();
       if (folders.length > 0) addComposerFoldersStable(folders);
       if (files.length > 0) {
-        void addComposerAttachments(files, { skipImageInlineChip: bypassAutoAttachment });
+        const draftKey = attachmentTargetKeyRef.current;
+        void addComposerAttachments(files, { skipImageInlineChip: bypassAutoAttachment }).then(
+          async () => {
+            if (!composerMountedRef.current || attachmentTargetKeyRef.current !== draftKey) return;
+            const formatted = await extractFormattedSnipAnnotationsFromFiles(
+              files,
+              hasSnipAnnotationsPlainText ? plainText : undefined,
+            );
+            if (
+              !formatted ||
+              !composerMountedRef.current ||
+              attachmentTargetKeyRef.current !== draftKey
+            ) {
+              return;
+            }
+            insertComposerTextStable(formatted, "cursor", { ensureLeadingBoundary: true });
+          },
+        );
       }
       return;
     }
