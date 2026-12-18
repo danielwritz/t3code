@@ -37,6 +37,7 @@ import {
   changesWork,
   forgetSecondLookRun,
   markSecondLookRun,
+  probeSecondLookRun,
   secondLookRuns,
   takesOtherWords,
 } from "./callHelperSecondLook";
@@ -329,6 +330,8 @@ function watchMessageRun(
     }),
   );
   stops.push(subscribeAtomChanges(environmentThreadDetails.threadAtom(ref), check));
+  // A look can end before the first update reaches `check`: a toast asks first.
+  stops.push(probeSecondLookRun(check));
   return stop;
 }
 

@@ -4102,4 +4102,53 @@ describe("call helper second look", () => {
       expect.arrayContaining(["look-5-note-entry", "look-5-steer-entry", "look-5-reply-entry"]),
     );
   });
+
+  it("calls a look that only created a thread corrected, and a workflow call noted", () => {
+    const created = (runId: string, kind: "event" | "work") => {
+      const projectedItem = {
+        item: { type: "thread_created", runId: RunId.make(runId) },
+      } as never;
+      return kind === "event"
+        ? {
+            id: `${runId}-created-entry`,
+            kind: "event" as const,
+            createdAt: "2026-01-01T00:00:01Z",
+            projectedItem,
+          }
+        : {
+            id: `${runId}-created-entry`,
+            kind: "work" as const,
+            createdAt: "2026-01-01T00:00:01Z",
+            entry: {
+              id: `${runId}-created`,
+              createdAt: "2026-01-01T00:00:01Z",
+              runId: RunId.make(runId),
+              label: "Created a thread",
+              tone: "info" as const,
+              projectedItem,
+            },
+          };
+    };
+    const rows = deriveMessagesTimelineRows({
+      ...input,
+      timelineEntries: [
+        note("look-6"),
+        created("look-6", "event"),
+        message("look-6-reply", "assistant", "Lamp list: I gave it to a new thread.", "look-6"),
+        note("look-7"),
+        created("look-7", "work"),
+        message("look-7-reply", "assistant", "Bird book: I gave it to a new thread.", "look-7"),
+        note("look-8"),
+        tool("look-8", "t3_workflow"),
+        tool("look-8", "t3_submit_output"),
+        message("look-8-reply", "assistant", "Low hedge: it reached the right thread.", "look-8"),
+      ],
+      latestRun: { ...input.latestRun, runId: RunId.make("look-8") },
+    });
+    expect(rows.flatMap((row) => (row.kind === "turn-fold" ? [row.label] : []))).toEqual([
+      "Second look: corrected",
+      "Second look: corrected",
+      "Second look: noted",
+    ]);
+  });
 });

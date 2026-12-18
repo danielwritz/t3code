@@ -680,17 +680,19 @@ describe("call helper second look", () => {
     );
   });
 
-  it("leaves the job alone when a note fails, and logs notes that pile up", async () => {
+  it("leaves the job alone when a note fails, and logs no error for back-to-back notes", async () => {
     const call = hub(['{work new "lamp list"} On it.', '{work new "bird book"} On it.']);
     await call.say("Make a lamp list");
     await vi.advanceTimersByTimeAsync(0);
     await call.say("Find a bird book");
     await vi.advanceTimersByTimeAsync(0);
-    expect(call.errors).toEqual(["Second look: 2 notes open at once."]);
+    // Two jobs in a row leave two notes open, the second queued behind the first: that is normal.
+    expect(call.notes).toHaveLength(2);
+    expect(call.errors).toEqual([]);
     call.notes[0]?.reply.reject(new Error("The call's thread is not loaded."));
     call.notes[1]?.reply.resolve({ kind: "failed", text: "", acted: false });
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(call.errors.slice(1)).toEqual([
+    expect(call.errors).toEqual([
       "The call's thread is not loaded.",
       "Second look: the turn failed.",
     ]);
