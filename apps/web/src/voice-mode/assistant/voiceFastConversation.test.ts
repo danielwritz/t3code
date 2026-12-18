@@ -7,7 +7,9 @@ import {
   HANDOFF_LINE,
   HELPER_REPLY_LIMIT_MS,
 } from "./voiceFastConversation";
+import { createAppFastConversation } from "./voiceFastConversationHost";
 import { voiceCallContextNote } from "../voiceMessageFormat";
+import type { NarrationLineEnd } from "../voiceNarrationQueue";
 
 const usage = {
   model: "claude-haiku-5-5",
@@ -439,5 +441,82 @@ describe("fast conversation", () => {
     expect(text).toContain('The user never has to say "tell the thread"');
     expect(text).toContain("When unsure, use [handoff]");
     expect(text).toMatch(/only for small talk, greetings and thanks, "say that again"/);
+  });
+
+  it("includes thread-narrated lines in handoff context and unsubscribes onLineEnd on dispose", () => {
+    const { fast } = setup({});
+    fast.recordThreadSpeech("forecast", {
+      threadTitle: "Forecast job",
+      text: "The porch lamp is wired.",
+      interrupted: false,
+    });
+    fast.recordThreadSpeech("forecast", {
+      threadTitle: "Forecast job",
+      text: "The garden shed roof is next.",
+      interrupted: true,
+      playedChars: 15,
+    });
+    const handoff = voiceCallContextNote(
+      fast.takeHandoffContext("forecast", "what about the shed"),
+    );
+    expect(handoff).toContain(
+      'Thread "Forecast job", read aloud (cut off; heard: "The porch lamp is wired. The garden shed" / not heard: "roof is next.")',
+    );
+
+    const listeners = new Set<(event: NarrationLineEnd) => void>();
+    const unsubscribe = vi.fn((fn: (event: NarrationLineEnd) => void) => {
+      listeners.delete(fn);
+    });
+    const appFast = createAppFastConversation({
+      enqueue: () => true,
+      stopThread: () => {},
+      onStop: () => () => {},
+      onLineEnd: (listener) => {
+        listeners.add(listener);
+        return () => unsubscribe(listener);
+      },
+    });
+    expect(listeners.size).toBe(1);
+    appFast.sync({
+      calls: [
+        {
+          callId: "garden",
+          environmentId: "env-1",
+          threadId: "thread-garden",
+          title: "Garden plan",
+          muted: false,
+        },
+      ],
+      micCallId: "garden",
+    });
+    for (const listener of listeners) {
+      listener({
+        threadKey: "garden",
+        threadTitle: "Garden plan",
+        speaker: "thread",
+        text: "Porch lamp check finished.",
+        interrupted: false,
+        playedChars: 26,
+      });
+      // Helper lines are ignored by the thread-narration listener.
+      listener({
+        threadKey: "garden",
+        threadTitle: "Garden plan",
+        speaker: "helper",
+        text: "On it.",
+        interrupted: false,
+        playedChars: 6,
+      });
+    }
+    expect(appFast.memory("garden")?.recent).toHaveLength(1);
+    expect(appFast.memory("garden")?.recent[0]).toMatchObject({
+      role: "thread",
+      threadTitle: "Garden plan",
+      text: "Porch lamp check finished.",
+    });
+
+    appFast.dispose();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(0);
   });
 });

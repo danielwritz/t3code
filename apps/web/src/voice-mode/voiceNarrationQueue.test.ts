@@ -4,7 +4,12 @@ import type { EnvironmentId, SpeechSynthesisCatalog, ThreadId } from "@t3tools/c
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { DEFAULT_ELEVENLABS_VOICE_ID, useVoiceModeStore } from "./voiceModeStore";
-import { KOKORO_REPROBE_MS, prefersLocalKokoro, VoiceNarrationQueue } from "./voiceNarrationQueue";
+import {
+  KOKORO_REPROBE_MS,
+  prefersLocalKokoro,
+  VoiceNarrationQueue,
+  type NarrationLineEnd,
+} from "./voiceNarrationQueue";
 
 const envId = "env-local" as EnvironmentId;
 const refA = scopeThreadRef(envId, "thread-a" as ThreadId);
@@ -965,5 +970,141 @@ describe("VoiceNarrationQueue while the user is talking (#22)", () => {
 
     expect(startedPlays).toEqual([]);
     expect(queue.isSpeaking()).toBe(false);
+  });
+
+  it("emits onLineEnd once per played non-whisper line, captures playedChars on barge-in, and skips whispers or aborted queued lines", async () => {
+    const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Garden plan" });
+    useVoiceModeStore.getState().updateSettings({ ttsProvider: "system" });
+
+    const played: Array<{
+      text: string;
+      finish: () => void;
+      setChars: (n: number | undefined) => void;
+    }> = [];
+    const queue = new VoiceNarrationQueue({
+      resolveConnection: () => fakeConnection,
+      playChime: () => {},
+      createSystemPlayer: (text) => {
+        let resolvePlay: () => void = () => {};
+        let chars: number | undefined;
+        const done = new Promise<void>((r) => {
+          resolvePlay = r;
+        });
+        return {
+          kind: "system",
+          playedChars: () => chars,
+          play: () => {
+            played.push({
+              text,
+              finish: resolvePlay,
+              setChars: (n) => {
+                chars = n;
+              },
+            });
+            return done;
+          },
+          stop: () => resolvePlay(),
+        };
+      },
+    });
+
+    const events: NarrationLineEnd[] = [];
+    const unsubscribe = queue.onLineEnd((event) => events.push(event));
+
+    // 1. Whisper plays and finishes -> NEVER emitted.
+    queue.enqueue({
+      threadKey: keyA,
+      threadTitle: "Garden plan",
+      environmentId: envId,
+      text: "Checking the porch lamp.",
+      kind: "whisper",
+    });
+    await flushQueue(() => expect(played).toHaveLength(1));
+    played[0]!.finish();
+    await flushQueue(() => expect(queue.isSpeaking()).toBe(false));
+    expect(events).toEqual([]);
+
+    // 2. Normal thread reply finishes -> emitted once with interrupted: false.
+    queue.enqueue({
+      threadKey: keyA,
+      threadTitle: "Garden plan",
+      environmentId: envId,
+      text: "The porch lamp is wired.",
+    });
+    await flushQueue(() => expect(played).toHaveLength(2));
+    played[1]!.setChars(24);
+    played[1]!.finish();
+    await flushQueue(() => expect(events).toHaveLength(1));
+    expect(events[0]).toEqual({
+      threadKey: keyA,
+      threadTitle: "Garden plan",
+      speaker: "thread",
+      text: "The porch lamp is wired.",
+      interrupted: false,
+      playedChars: 24,
+    });
+
+    // 3. Playing thread line interrupted with known playedChars; queued line behind it never started.
+    queue.enqueue({
+      threadKey: keyA,
+      threadTitle: "Garden plan",
+      environmentId: envId,
+      text: "The garden shed roof is sealed.",
+    });
+    queue.enqueue({
+      threadKey: keyA,
+      threadTitle: "Garden plan",
+      environmentId: envId,
+      text: "The paint shop opens at noon.",
+    });
+    await flushQueue(() => expect(played).toHaveLength(3));
+    played[2]!.setChars(15);
+    queue.stopAll();
+    // Flush microtasks to verify handle.play() settling after stopAll does NOT double-emit.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toHaveLength(2);
+    expect(events[1]).toEqual({
+      threadKey: keyA,
+      threadTitle: "Garden plan",
+      speaker: "thread",
+      text: "The garden shed roof is sealed.",
+      interrupted: true,
+      playedChars: 15,
+    });
+
+    // 4. Interrupted line with unknown playedChars (undefined) preserves undefined via stopThread.
+    queue.enqueue({
+      threadKey: keyA,
+      threadTitle: "Garden plan",
+      environmentId: envId,
+      text: "Paint shop primer is dry.",
+    });
+    await flushQueue(() => expect(played).toHaveLength(4));
+    queue.stopThread(keyA);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toHaveLength(3);
+    expect(events[2]).toEqual({
+      threadKey: keyA,
+      threadTitle: "Garden plan",
+      speaker: "thread",
+      text: "Paint shop primer is dry.",
+      interrupted: true,
+      playedChars: undefined,
+    });
+
+    // 5. Unsubscribing stops further notifications.
+    unsubscribe();
+    queue.enqueue({
+      threadKey: keyA,
+      threadTitle: "Garden plan",
+      environmentId: envId,
+      text: "Porch gate latch is tight.",
+    });
+    await flushQueue(() => expect(played).toHaveLength(5));
+    played[4]!.finish();
+    await flushQueue(() => expect(queue.isSpeaking()).toBe(false));
+    expect(events).toHaveLength(3);
   });
 });

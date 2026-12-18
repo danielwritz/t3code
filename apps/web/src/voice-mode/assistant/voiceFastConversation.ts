@@ -105,7 +105,7 @@ export function toVoiceCallSnapshot(input: {
     subject: memory.subject,
     recap: memory.recap,
     exchanges: memory.recent.map(({ role, text, atMs, spokenChars }) => ({
-      role,
+      role: role === "user" ? ("user" as const) : ("assistant" as const),
       text,
       at: toIso(atMs),
       ...(spokenChars === undefined ? {} : { spokenChars }),
@@ -216,11 +216,16 @@ export const helperSpeaksForCall = (callId: string, threadId: string) =>
 /** A whole line and how much of it played, so the note can say what the user heard and missed. */
 const heardLine = (entry: VoiceExchange): VoiceCallContextLine => {
   if (entry.role === "user") return { speaker: "user", text: entry.text };
-  if (entry.spokenChars === undefined) return { speaker: "helper", text: entry.text };
+  const speaker = entry.role === "thread" ? ("thread" as const) : ("helper" as const);
+  const titleField =
+    speaker === "thread" && entry.threadTitle ? { threadTitle: entry.threadTitle } : {};
+  if (entry.spokenChars === undefined) return { speaker, text: entry.text, ...titleField };
   return {
-    speaker: "helper",
+    speaker,
     text: entry.text,
+    ...titleField,
     heardChars: entry.spokenChars,
+    ...(entry.partialUncertain ? { partialUncertain: true } : {}),
     ...(entry.interruptionId === undefined ? {} : { interrupted: true }),
   };
 };
@@ -313,11 +318,20 @@ export function createFastConversation(deps: FastConversationDeps) {
       busy: () => runtime.busy(call.callId),
       talk: () =>
         (runtime.memory(call.callId)?.recent ?? []).map((entry) => ({
-          who: entry.role === "user" ? ("user" as const) : ("helper" as const),
+          who:
+            entry.role === "user"
+              ? ("user" as const)
+              : entry.role === "thread"
+                ? ("thread" as const)
+                : ("helper" as const),
           text: entry.text,
           atMs: wallClock() - now() + entry.atMs,
           key: entry.atMs,
+          ...(entry.role === "thread" && entry.threadTitle
+            ? { threadTitle: entry.threadTitle }
+            : {}),
           ...(entry.spokenChars === undefined ? {} : { heardChars: entry.spokenChars }),
+          ...(entry.partialUncertain ? { partialUncertain: true } : {}),
           ...(entry.interruptionId === undefined || entry.role === "user"
             ? {}
             : { interrupted: true }),
@@ -530,6 +544,18 @@ export function createFastConversation(deps: FastConversationDeps) {
     },
 
     memory: (callId: string) => runtime.memory(callId),
+
+    recordThreadSpeech(
+      callId: string,
+      input: {
+        readonly text: string;
+        readonly interrupted: boolean;
+        readonly threadTitle?: string | undefined;
+        readonly playedChars?: number | undefined;
+      },
+    ): void {
+      runtime.recordThreadSpeech(callId, input);
+    },
 
     /**
      * Everything the user heard on the call before `request`, both sides, oldest first. Requests
