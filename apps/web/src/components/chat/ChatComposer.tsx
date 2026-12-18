@@ -173,7 +173,7 @@ import {
   readComposerImageBytes,
   clipboardImageNotReady,
 } from "./composerAttachmentFiles";
-import { extractFormattedSnipAnnotationsFromFiles, isSnipAnnotationsJson } from "./snipAnnotations";
+import { isSnipAnnotationsJson, snipNotesForStagedPaste } from "./snipAnnotations";
 import { readResizeImageAttachments } from "../../hooks/useResizeImageAttachments";
 import { prepareImageForAttachment } from "../../lib/imageCompression";
 import {
@@ -3903,10 +3903,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (folders.length > 0) addComposerFoldersStable(folders);
       if (files.length > 0) {
         const draftKey = attachmentTargetKeyRef.current;
-        void addComposerAttachments(files, { skipImageInlineChip: bypassAutoAttachment }).then(
-          async () => {
+        void stageComposerAttachments(files, { skipImageInlineChip: bypassAutoAttachment }).then(
+          async ({ staged }) => {
             if (!composerMountedRef.current || attachmentTargetKeyRef.current !== draftKey) return;
-            const formatted = await extractFormattedSnipAnnotationsFromFiles(
+            const formatted = await snipNotesForStagedPaste(
+              staged,
               files,
               hasSnipAnnotationsPlainText ? plainText : undefined,
             );
