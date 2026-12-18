@@ -104,7 +104,11 @@ export function useOpenInPreferredEditor(
 
   return async (
     targetPath: string,
-    options?: { readonly exactPath?: boolean },
+    options?: {
+      readonly exactPath?: boolean;
+      /** Only for trusted directory paths (never agent-supplied links): opens the folder instead of revealing a file. */
+      readonly isDirectory?: boolean;
+    },
   ): Promise<
     AtomCommandResult<
       EditorId,
@@ -147,12 +151,15 @@ export function useOpenInPreferredEditor(
     }
     const uri = /^file:\/\//iu.test(targetPath) ? parseFileUrlHref(targetPath) : null;
     const { line, column } = uri ? splitFilePathPosition("", uri.hash) : {};
+    // File Manager must reveal files rather than running ShellExecute (e.g. .exe, .bat, .lnk).
+    const reveal = editor === "file-manager" && options?.isDirectory !== true;
     const result = await openInEditor({
       environmentId,
       input: {
         cwd: uri ? safeDecodeURIComponent(uri.path) : targetPath,
         ...(uri ? { position: { line, column } } : options?.exactPath ? { position: {} } : {}),
         editor,
+        ...(reveal ? { reveal: true } : {}),
         ...(projectRoot ? { projectRoot } : {}),
       },
     });

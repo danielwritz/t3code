@@ -293,6 +293,8 @@ interface QuestionDesignProps {
   readonly links?: ReadonlyArray<DesignCardLink> | undefined;
   /** One-way card: choices stay locked here and are confirmed on the card in Tasks. */
   readonly oneWay?: boolean | undefined;
+  /** Inline Tasks view: opens the real card's Choose + Confirm controls in place. */
+  readonly onShowCard?: (() => void) | undefined;
   /** Test seam for `file:` link activation without `vi.mock`. */
   readonly onOpenFileLink?: ((path: string) => Promise<boolean>) | undefined;
 }
@@ -350,6 +352,7 @@ export function QuestionDesign({
   body,
   links,
   oneWay = false,
+  onShowCard,
   onOpenFileLink,
   ...props
 }: QuestionDesignInput) {
@@ -473,19 +476,42 @@ export function QuestionDesign({
           />
         ) : null}
         {oneWay ? (
-          <p
-            role="note"
+          <div
             data-design-one-way
-            className="mt-1.5 flex items-center gap-1.5 text-xs font-medium text-warning-foreground"
+            className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-warning-foreground"
           >
-            <ShieldAlertIcon aria-hidden className="size-3.5 shrink-0" />
-            <span>
-              <T>
-                One-way action: buttons stay locked here. Pick your choice on the card in Tasks,
-                then click Confirm.
-              </T>
-            </span>
-          </p>
+            <p role="note" className="inline-flex min-w-0 items-start gap-1.5">
+              <ShieldAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                {onShowCard ? (
+                  <T>
+                    One-way action: buttons stay locked here. Open the card to pick and confirm.
+                  </T>
+                ) : inline ? (
+                  <T>
+                    One-way action: buttons stay locked here. Open Needs you in Tasks to pick and
+                    confirm.
+                  </T>
+                ) : (
+                  <T>
+                    One-way action: buttons stay locked here. Pick your choice on the card in Tasks,
+                    then click Confirm.
+                  </T>
+                )}
+              </span>
+            </p>
+            {onShowCard ? (
+              <Button
+                size="xs"
+                variant="outline"
+                data-design-show-card
+                className="shrink-0"
+                onClick={onShowCard}
+              >
+                <T>Show card</T>
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </>
     ) : undefined;

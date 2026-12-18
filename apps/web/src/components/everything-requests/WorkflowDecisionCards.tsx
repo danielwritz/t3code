@@ -7,7 +7,7 @@ import {
 import { RuntimeRequestId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, Var, msg, part, plural, useGT, useMessages } from "gt-react";
-import { ChevronRightIcon, ClockIcon, ShieldAlertIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronRightIcon, ClockIcon, ShieldAlertIcon } from "lucide-react";
 import { useRef, useState, type MouseEvent } from "react";
 import { cn, newMessageId } from "~/lib/utils";
 import { readThreadShell } from "~/state/entities";
@@ -608,12 +608,16 @@ export function WorkflowDecisionCardSurface({
 export function WorkflowCardInlineDesignAreaView({
   card,
   onClose,
+  canAnswer,
+  onAnswer,
 }: {
   readonly card: WorkflowDecisionCard;
   readonly onClose: () => void;
+  readonly canAnswer?: boolean | undefined;
+  readonly onAnswer?: WorkflowAnswerHandler | undefined;
 }) {
   const gt = useGT();
-  const canAnswer = useAtomValue(
+  const serverCanAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(card.environmentId),
   );
   const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
@@ -623,10 +627,39 @@ export function WorkflowCardInlineDesignAreaView({
   const inFlight = useRef(false);
   const [pendingChoice, setPendingChoice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [shownCardKey, setShownCardKey] = useState<string | null>(null);
   if (card.ownerThread === null) return null;
 
+  const effectiveCanAnswer = canAnswer ?? serverCanAnswer;
+  if (card.clickOnly && shownCardKey === card.key) {
+    return (
+      <div data-inline-decision-card className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
+        <div className="mb-2 flex items-center">
+          <Button
+            size="xs"
+            variant="ghost"
+            data-inline-back-to-design
+            onClick={() => setShownCardKey(null)}
+          >
+            <ArrowLeftIcon aria-hidden className="size-3.5" />
+            <T>Back to Design Area</T>
+          </Button>
+        </div>
+        {onAnswer ? (
+          <WorkflowDecisionCardSurface
+            card={card}
+            canAnswer={effectiveCanAnswer}
+            onAnswer={onAnswer}
+          />
+        ) : (
+          <WorkflowDecisionCardView card={card} />
+        )}
+      </div>
+    );
+  }
+
   const heading = cardHeading(card);
-  const locked = !canAnswer || pendingChoice !== null;
+  const locked = !effectiveCanAnswer || pendingChoice !== null;
   const submit = async (choice: WorkflowDecisionChoice, reasonText?: string) => {
     if (locked || inFlight.current || card.clickOnly) return;
     const note = reasonText?.trim() ?? "";
@@ -637,17 +670,20 @@ export function WorkflowCardInlineDesignAreaView({
     inFlight.current = true;
     setPendingChoice(choice.value);
     setError(null);
-    const result = await answer({
-      environmentId: card.environmentId,
-      input: {
-        runId: card.runId,
-        name: card.waitName,
-        choice: choice.value,
-        ...(note === "" ? {} : { reason: note }),
-      },
-    });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      setError(failureText(result));
+    const payload: WorkflowAnswerPayload = {
+      runId: card.runId,
+      name: card.waitName,
+      choice: choice.value,
+      ...(note === "" ? {} : { reason: note }),
+    };
+    if (onAnswer) {
+      const failure = await onAnswer(payload);
+      if (failure !== null) setError(failure);
+    } else {
+      const result = await answer({ environmentId: card.environmentId, input: payload });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        setError(failureText(result));
+      }
     }
     inFlight.current = false;
     setPendingChoice(null);
@@ -662,6 +698,7 @@ export function WorkflowCardInlineDesignAreaView({
       body={card.body}
       links={card.links}
       oneWay={card.clickOnly}
+      onShowCard={card.clickOnly ? () => setShownCardKey(card.key) : undefined}
       asker={heading.owner ?? card.ownerTitle ?? heading.title}
       requestId={RuntimeRequestId.make(`workflow:${card.runId}:${card.waitName}`)}
       questions={[cardDesignQuestion(card, gt`Decision`)]}

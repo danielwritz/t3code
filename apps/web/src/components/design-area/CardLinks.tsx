@@ -44,8 +44,13 @@ export function CardLinks({
     refresh: true,
   });
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const rawEditors = serverConfig?.availableEditors ?? NO_EDITORS;
+  // Never fall back to file-manager for a file link unless the server can reveal instead of launching.
   const availableEditors =
-    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.availableEditors ?? NO_EDITORS;
+    serverConfig?.shellRevealInFileManager === true
+      ? rawEditors
+      : rawEditors.filter((editor) => editor !== "file-manager");
   const openInPreferredEditor = useOpenInPreferredEditor(environmentId, availableEditors);
 
   const items = links.flatMap((link) => {
