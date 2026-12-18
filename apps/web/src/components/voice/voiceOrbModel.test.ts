@@ -9,6 +9,7 @@ import {
   buildWavePath,
   clampDragDelta,
   readWavePeak,
+  rollingTail,
   threadOrbView,
 } from "./voiceOrbModel";
 
@@ -52,24 +53,54 @@ describe("voiceOrbModel", () => {
     expect(new Set(Object.values(appearances).map((a) => `${a.palette}:${a.shape}`)).size).toBe(4);
   });
 
-  it("maps core call states cleanly to orb views", () => {
-    expect(threadOrbView({ ...quietThread }).state).toBe("idle");
+  it("maps Thread Voice phases onto mouths and corner marks", () => {
+    expect(threadOrbView(quietThread)).toEqual({ state: "idle", badge: null });
+    expect(
+      threadOrbView({ ...quietThread, micPhase: "speech-detected", micLevel: 0.4 }).state,
+    ).toBe("user-speaking");
+    expect(
+      threadOrbView({ ...quietThread, micPhase: "speech-detected", micLevel: 0.01 }).state,
+    ).toBe("user-pause");
+    expect(threadOrbView({ ...quietThread, phase: "thinking" }).state).toBe("working");
     expect(threadOrbView({ ...quietThread, speaking: true }).state).toBe("speaking");
     expect(threadOrbView({ ...quietThread, speaking: true, whisper: true }).state).toBe("whisper");
-    expect(threadOrbView({ ...quietThread, micMuted: true }).state).toBe("muted");
+    expect(threadOrbView({ ...quietThread, micMuted: true })).toEqual({
+      state: "muted",
+      badge: "mic-off",
+    });
+    expect(threadOrbView({ ...quietThread, threadMuted: true }).badge).toBe("speaker-off");
+    expect(threadOrbView({ ...quietThread, phase: "needs-input" }).badge).toBe("needs-input");
+    expect(threadOrbView({ ...quietThread, hasError: true }).badge).toBe("error");
+    // A watching thread never shows the user's own voice: it does not hear them, so it looks muted.
     expect(
-      threadOrbView({ ...quietThread, micPhase: "speech-detected", micLevel: 0.6 }).state,
-    ).toBe("user-speaking");
+      threadOrbView({ ...quietThread, micTarget: false, micPhase: "speech-detected", micLevel: 1 }),
+    ).toEqual({ state: "muted", badge: "mic-off" });
+    // A watching thread still shows its own work and its own speech.
+    expect(threadOrbView({ ...quietThread, micTarget: false, phase: "thinking" })).toEqual({
+      state: "working",
+      badge: "mic-off",
+    });
+    expect(threadOrbView({ ...quietThread, micTarget: false, speaking: true }).state).toBe(
+      "speaking",
+    );
   });
 
-  it("clamps orb drag deltas inside the viewport", () => {
-    const clamped = clampDragDelta({
-      dx: -2000,
-      dy: 2000,
-      rect: { left: 100, top: 100, right: 172, bottom: 156 },
-      viewport: { width: 1280, height: 800 },
+  it("clamps a drag so the cluster stays inside the viewport margin", () => {
+    const rect = { left: 500, top: 600, right: 620, bottom: 680 };
+    const viewport = { width: 1280, height: 800 };
+    expect(clampDragDelta({ rect, dx: -2000, dy: -2000, viewport })).toEqual({
+      dx: -492,
+      dy: -592,
     });
-    expect(clamped.dx).toBeGreaterThan(-100);
-    expect(clamped.dy).toBeLessThan(700);
+    expect(clampDragDelta({ rect, dx: 2000, dy: 2000, viewport })).toEqual({ dx: 652, dy: 112 });
+    expect(clampDragDelta({ rect, dx: 30, dy: -40, viewport })).toEqual({ dx: 30, dy: -40 });
+  });
+
+  it("rolls long captions to their latest words", () => {
+    const text = `${"older words ".repeat(30)}and the newest bit`;
+    const tail = rollingTail(text, 60);
+    expect(tail.length).toBeLessThanOrEqual(60);
+    expect(tail.endsWith("and the newest bit")).toBe(true);
+    expect(rollingTail("  short   one ")).toBe("short one");
   });
 });
