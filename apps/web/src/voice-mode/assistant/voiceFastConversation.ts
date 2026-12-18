@@ -17,6 +17,7 @@ import {
   type ThreadSettled,
 } from "./callHelper/callHelper";
 import { callHelperInstructions } from "./callHelper/callHelperInstructions";
+import type { HelperTag } from "./callHelper/callHelperTags";
 import type { VoiceCallMemorySnapshot, VoiceExchange } from "./voiceCallMemory";
 import {
   createVoiceCallRuntime,
@@ -178,6 +179,8 @@ export interface FastConversationDeps {
   readonly callHelper?: CallHelperHost;
   /** The "Second look" setting, read at each helper turn. */
   readonly secondLook?: () => boolean;
+  /** Called with the tags Call Helper actually ran in a turn. */
+  readonly onHelperActions?: (callId: string, tags: ReadonlyArray<HelperTag>) => void;
 }
 
 /** "handoff" and "failed" both send the words to the thread as today. */
@@ -323,6 +326,9 @@ export function createFastConversation(deps: FastConversationDeps) {
         }),
       onError: (message) => deps.onError?.(call.callId, message),
       secondLook: () => deps.secondLook?.() === true,
+      ...(deps.onHelperActions
+        ? { onActions: (tags) => deps.onHelperActions?.(call.callId, tags) }
+        : {}),
     });
     call.running = { core, close: actions.close };
     callsWithHelper.set(call.callId, core);

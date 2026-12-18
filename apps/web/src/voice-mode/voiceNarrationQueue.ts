@@ -82,6 +82,8 @@ interface PreparedAudioHandle {
   /** `tone` (0 deep … 1 bright) comes with the level when the player can measure it. */
   readonly play: (onLevel: (level: number, tone?: number) => void) => Promise<void>;
   readonly stop: () => void;
+  /** Characters known to have played so far, only when measured (never 0 as a guess). */
+  readonly playedChars?: () => number | undefined;
 }
 
 interface QueuedEntry {
@@ -242,9 +244,11 @@ function defaultSystemPlayer(
   let done: (() => void) | null = null;
   let utterance: SpeechSynthesisUtterance | null = null;
   let levelTimer: number | null = null;
+  let heard = 0;
 
   return {
     kind: "system",
+    playedChars: () => (heard > 0 ? heard : undefined),
     play: (onLevel) =>
       new Promise<void>((resolve, reject) => {
         if (typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -282,6 +286,9 @@ function defaultSystemPlayer(
         nextUtterance.onstart = () => {
           stopReference = beginPlaybackReference(scope);
         };
+        nextUtterance.onboundary = (event) => {
+          if (event.charIndex > heard) heard = event.charIndex;
+        };
         nextUtterance.onend = () => {
           stopReference?.(false);
           cleanup();
@@ -303,6 +310,7 @@ function defaultSystemPlayer(
       stopReference?.();
       if (utterance) {
         utterance.onstart = null;
+        utterance.onboundary = null;
         utterance.onend = null;
         utterance.onerror = null;
       }
@@ -897,6 +905,7 @@ export class VoiceNarrationQueue {
     );
     return {
       kind: inner.kind,
+      ...(inner.playedChars ? { playedChars: inner.playedChars } : {}),
       play: (onLevel) => inner.play(onLevel).finally(revoke),
       stop: () => {
         inner.stop();
@@ -1094,7 +1103,7 @@ export class VoiceNarrationQueue {
               );
             }
           });
-          traceVoice("end", entry);
+          traceVoice("end", entry, handle.playedChars?.());
         } catch {
           // Aborted or failed playback; proceed cleanly to next item.
           traceVoice("failed", entry);

@@ -13,14 +13,12 @@ import {
   type MessageId,
   isListedThreadLineage,
   type ModelSelection,
-  type OrchestrationV2ConversationMessage,
   type RuntimeMode,
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
-import * as DateTime from "effect/DateTime";
 
 import { newMessageId, newThreadId } from "../../../lib/utils";
 import { useComposerDraftStore } from "../../../composerDraftStore";
@@ -40,7 +38,8 @@ import {
   useScreenThreadStore,
 } from "../../../screenThread/screenThreadState";
 import { DEFAULT_INTERACTION_MODE } from "../../../types";
-import { isDirectAudioBoilerplateText, withoutVoiceCallNotes } from "../../voiceMessageFormat";
+import { trackVoiceSentMessages } from "../../recording/evaluation";
+import { typedMessageInfo, type TypedMessageSource } from "../../voiceCallTypedNote";
 import type { CallHelperHost } from "../voiceFastConversation";
 import { withScreenSight } from "../../screenSight/screenSightApp";
 import type { ScreenSightTurn } from "../../screenSight/screenSightTurn";
@@ -51,7 +50,6 @@ import type { Steer } from "./callHelperTags";
 import {
   changesWork,
   forgetSecondLookRun,
-  isSecondLookNote,
   markSecondLookRun,
   probeSecondLookRun,
   secondLookRuns,
@@ -473,14 +471,6 @@ function watchMessageRun(
   return stop;
 }
 
-type TypedSource = Pick<
-  OrchestrationV2ConversationMessage,
-  "id" | "role" | "text" | "createdBy" | "createdAt" | "scheduledTaskId" | "senderThreadId"
->;
-
-/** A spoken turn on a helper call always carries this note; a typed one never does. */
-const SPOKEN_TURN = /(^|\n)\[Voice call context:/;
-const HELPER_BRIEF = /^\s*\[Voice call request /;
 const TYPED_LINES = 3;
 const TYPED_CHARS = 300;
 
@@ -489,22 +479,18 @@ const TYPED_CHARS = 300;
  * second looks or relayed words (`ours`), never spoken turns, agents or scheduled tasks.
  */
 export function typedSince(
-  messages: ReadonlyArray<TypedSource>,
+  messages: ReadonlyArray<TypedMessageSource>,
   sinceMs: number,
   ours: ReadonlySet<string>,
 ): TypedLine[] {
   return messages
     .flatMap((m): TypedLine[] => {
-      if (m.role !== "user" || m.createdBy !== "user" || ours.has(m.id)) return [];
-      if (m.scheduledTaskId !== undefined || m.senderThreadId !== undefined) return [];
-      const atMs = DateTime.toEpochMillis(m.createdAt);
-      if (atMs < sinceMs) return [];
-      if (SPOKEN_TURN.test(m.text) || isDirectAudioBoilerplateText(m.text)) return [];
-      if (HELPER_BRIEF.test(m.text) || isSecondLookNote(m.text)) return [];
-      const text = plain(withoutVoiceCallNotes(m.text)).replace(/\s+/g, " ").trim();
+      const info = typedMessageInfo(m, sinceMs, (id) => ours.has(id));
+      if (!info) return [];
+      const text = plain(info.text).replace(/\s+/g, " ").trim();
       if (!text) return [];
       const cut = text.length > TYPED_CHARS ? `${text.slice(0, TYPED_CHARS - 1)}…` : text;
-      return [{ text: cut, atMs }];
+      return [{ text: cut, atMs: info.atMs }];
     })
     .slice(-TYPED_LINES);
 }
@@ -525,6 +511,7 @@ export const appCallHelperHost =
     const watches = new Set<() => void>();
     /** Messages this host sent itself: never shown back as typed by the user. */
     const ours = new Set<string>();
+    watches.add(trackVoiceSentMessages(call.callId, ours));
     const watch = (ref: ScopedThreadRef, baseline: string | null, pastOpenCard = false) => {
       const stop = watchTurn(
         ref,

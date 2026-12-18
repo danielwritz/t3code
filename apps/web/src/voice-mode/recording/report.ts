@@ -140,6 +140,14 @@ function stepLabel(mark: Mark): string | null {
       const decided = tags ? tags.map(tagLabel).join(", ") || "no tags" : str(data.action) || "?";
       return `helper decided: ${decided}${data.hold === true ? " (hold)" : ""}`;
     }
+    case "helper-action": {
+      const tags = helperTags(data);
+      return `app acted: ${tags?.map(tagLabel).join(", ") || "no tags ran"}`;
+    }
+    case "typed": {
+      const length = num(data.length);
+      return length !== null ? `user typed (${length} chars)` : "user typed";
+    }
     case "helper-error":
       return "helper failed";
     case "rt-first-phrase":
@@ -313,7 +321,11 @@ interface Line {
   readonly text: string;
   readonly queued: number;
   play?: number;
-  end?: { readonly t: number; readonly how: "done" | "stopped" | "failed" };
+  end?: {
+    readonly t: number;
+    readonly how: "done" | "stopped" | "failed";
+    readonly playedChars?: number;
+  };
 }
 
 function spokenLines(marks: readonly Mark[]) {
@@ -335,16 +347,38 @@ function spokenLines(marks: readonly Mark[]) {
     if (!line) continue;
     if (mark.event === "voice-play") line.play ??= mark.t;
     else if (!line.end && mark.event === "voice-done") line.end = { t: mark.t, how: "done" };
-    else if (!line.end && (mark.event === "voice-stopped" || mark.event === "cutoff"))
-      line.end = { t: mark.t, how: "stopped" };
-    else if (!line.end && mark.event === "voice-failed") line.end = { t: mark.t, how: "failed" };
+    else if (mark.event === "voice-stopped" || mark.event === "cutoff") {
+      const raw = num(parse(mark.text).playedChars);
+      const playedChars = raw !== null && raw > 0 ? Math.floor(raw) : undefined;
+      if (!line.end) {
+        line.end = {
+          t: mark.t,
+          how: "stopped",
+          ...(playedChars !== undefined ? { playedChars } : {}),
+        };
+      } else if (
+        line.end.how === "stopped" &&
+        line.end.playedChars === undefined &&
+        playedChars !== undefined
+      ) {
+        line.end = { ...line.end, playedChars };
+      }
+    } else if (!line.end && mark.event === "voice-failed") line.end = { t: mark.t, how: "failed" };
   }
   return [...lines.values()];
 }
 
+/** Exact split from a real played-character count (> 0). */
+function splitExact(text: string, playedChars: number) {
+  if (playedChars >= text.length) return { heard: text, unheard: "" };
+  const heard = text.slice(0, playedChars).trim();
+  if (!heard) return null;
+  return { heard, unheard: text.slice(playedChars).trim() };
+}
+
 /**
- * The recorder does not count the characters a cut-off line played, so the heard part is
- * estimated from its playing time at the pace of the lines that played in full on this call.
+ * Fallback when no real played-character count was recorded: estimates the heard part from
+ * playing time at the pace of the lines that played in full on this call.
  */
 function splitHeard(line: Line, charsPerMs: number | null) {
   if (charsPerMs === null || line.play === undefined || !line.end) return null;
@@ -356,10 +390,28 @@ function splitHeard(line: Line, charsPerMs: number | null) {
 }
 
 /* oxlint-disable t3code/no-untranslated-copy -- the report is a file for agents, like log output */
-/** A time-ordered replay in the user's terms: spoke, heard, cut off, silence, what the app did. */
+/** A time-ordered replay in the user's terms: spoke, typed, heard, cut off, silence, what the app did. */
 function experienced(marks: readonly Mark[], turns: readonly Turn[], joined: ReadonlySet<number>) {
   const events: Step[] = [];
   let blips = 0;
+  for (const mark of marks) {
+    if (mark.event === "typed") {
+      const length = num(parse(mark.text).length);
+      events.push({
+        t: mark.t,
+        label:
+          length !== null
+            ? `**typed** (${length} chars, text in thread)`
+            : "**typed** (text in thread)",
+      });
+    } else if (mark.event === "helper-action" && !mark.turn) {
+      const acts = (helperTags(parse(mark.text)) ?? []).filter((tag) =>
+        ACTING.has(str((tag as Record<string, unknown> | null)?.kind)),
+      );
+      if (acts.length)
+        events.push({ t: mark.t, label: `**app acted:** ${acts.map(tagLabel).join(", ")}` });
+    }
+  }
   for (const turn of turns) {
     if (joined.has(turn.id)) continue;
     const said = saidIn(turn.marks);
@@ -381,12 +433,19 @@ function experienced(marks: readonly Mark[], turns: readonly Turn[], joined: Rea
     } else if (!reply && has(turn.marks, "speech-end")) {
       events.push({ t: anchor, label: "**no sound came back** for these words" });
     }
+    const hasConfirmed = has(turn.marks, "helper-action");
     for (const mark of turn.marks) {
       if (mark.event === "window-action")
         events.push({ t: mark.t, label: `**app acted:** ${mark.text ?? "?"}` });
       else if (mark.event === "handoff")
         events.push({ t: mark.t, label: "**app acted:** sent the words to a thread" });
-      else if (mark.event === "helper-reply") {
+      else if (mark.event === "helper-action") {
+        const acts = (helperTags(parse(mark.text)) ?? []).filter((tag) =>
+          ACTING.has(str((tag as Record<string, unknown> | null)?.kind)),
+        );
+        if (acts.length)
+          events.push({ t: mark.t, label: `**app acted:** ${acts.map(tagLabel).join(", ")}` });
+      } else if (!hasConfirmed && mark.event === "helper-reply") {
         const acts = (helperTags(parse(mark.text)) ?? []).filter((tag) =>
           ACTING.has(str((tag as Record<string, unknown> | null)?.kind)),
         );
@@ -406,7 +465,10 @@ function experienced(marks: readonly Mark[], turns: readonly Turn[], joined: Rea
   const pace = playedMs > 0 ? chars / playedMs : null;
   for (const line of lines) {
     const who = `${line.speaker}${line.turn ? "" : ", unprompted"}`;
-    if (line.play === undefined) {
+    if (
+      line.play === undefined ||
+      (line.end && line.end.how !== "done" && line.end.t < line.play)
+    ) {
       const why =
         line.end?.how === "stopped"
           ? "stopped before it played"
@@ -420,15 +482,26 @@ function experienced(marks: readonly Mark[], turns: readonly Turn[], joined: Rea
     } else {
       const after = `after ${seconds(line.end.t - line.play)}`;
       const how = line.end.how === "stopped" ? "cut off" : "failed";
-      const split = splitHeard(line, pace);
-      events.push({
-        t: line.play,
-        label: !split
-          ? `**${how}** (${who}) ${after}; heard part not measured: ${quote(line.text)}`
-          : split.unheard
-            ? `**${how}** (${who}) ${after}: heard about ${quote(split.heard)} · **unheard (estimate):** ${quote(split.unheard)}`
+      const exact =
+        line.end.playedChars !== undefined ? splitExact(line.text, line.end.playedChars) : null;
+      if (exact) {
+        events.push({
+          t: line.play,
+          label: exact.unheard
+            ? `**${how}** (${who}) ${after}: heard ${quote(exact.heard)} · **unheard:** ${quote(exact.unheard)}`
             : `**${how}** (${who}) ${after}, near its end: ${quote(line.text)}`,
-      });
+        });
+      } else {
+        const split = splitHeard(line, pace);
+        events.push({
+          t: line.play,
+          label: !split
+            ? `**${how}** (${who}) ${after}; how much heard is not known: ${quote(line.text)}`
+            : split.unheard
+              ? `**${how}** (${who}) ${after}: heard about ${quote(split.heard)} · **unheard (estimate):** ${quote(split.unheard)}`
+              : `**${how}** (${who}) ${after}, near its end: ${quote(line.text)}`,
+        });
+      }
     }
   }
   events.sort((a, b) => a.t - b.t);
@@ -531,9 +604,26 @@ export function buildCallReport(
     const into = joinedInto.get(turn.id);
     const input = parse(first(turn.marks, "helper-input")?.text);
     const said = saidIn(turn.marks);
-    const reply = parse(first(turn.marks, "helper-reply")?.text);
+    const replyMarks = turn.marks.filter((m) => m.event === "helper-reply");
+    const reply = parse(replyMarks.at(-1)?.text);
     const tags = helperTags(reply);
-    const helper = tags ? tags.map(tagLabel).join(", ") : str(reply.action);
+    const actionMarks = turn.marks.filter((m) => m.event === "helper-action");
+    const ranTags = actionMarks.flatMap((m) => helperTags(parse(m.text)) ?? []);
+    let helperOutcome = "";
+    if (actionMarks.length) {
+      if (ranTags.length) {
+        helperOutcome = `app acted: ${ranTags.map(tagLabel).join(", ")}`;
+      } else if (tags?.length) {
+        const nonActing = tags.filter(
+          (tag) => !ACTING.has(str((tag as Record<string, unknown> | null)?.kind)),
+        );
+        if (nonActing.length) helperOutcome = `helper asked: ${nonActing.map(tagLabel).join(", ")}`;
+      }
+    } else if (tags) {
+      if (tags.length) helperOutcome = `helper asked: ${tags.map(tagLabel).join(", ")}`;
+    } else if (str(reply.action)) {
+      helperOutcome = `helper: ${str(reply.action)}`;
+    }
     const cut = turn.marks.find((m) => m.event === "cutoff" || m.event === "voice-stopped");
     const cutBy = cut
       ? turns.find((other) => {
@@ -548,7 +638,7 @@ export function buildCallReport(
           first(turn.marks, "window-action")
             ? `window ${first(turn.marks, "window-action")!.text}`
             : "",
-          helper ? `helper: ${helper}` : "",
+          helperOutcome,
           has(turn.marks, "helper-error") ? "helper failed" : "",
           has(turn.marks, "failed") ? "send failed" : "",
           has(turn.marks, "cancel") && !has(turn.marks, "window-action") ? "send dropped" : "",
@@ -680,7 +770,7 @@ export function buildCallReport(
       (m.event.startsWith("rt-") ||
         m.event.startsWith("slow-") ||
         m.event.startsWith("voice-") ||
-        ["cutoff", "helper-error", "failed"].includes(m.event)),
+        ["cutoff", "helper-action", "helper-error", "failed", "typed"].includes(m.event)),
   );
   const out = [
     `# Voice call report · ${when}`,
@@ -689,7 +779,7 @@ export function buildCallReport(
     "",
     "## What the user experienced",
     "",
-    "In time order, as the user lived it. *Spoke* is the mic's words; *heard* is a line that played. A cut-off line's unheard part is estimated from its playing time. *Helper asked* is a tag in the helper's reply: the app may refuse it. *App acted* is something the window did. Typed messages are not recorded.",
+    "In time order, as the user lived it. *Spoke* is the mic's words; *typed* is a message typed into the call's thread (its text stays in the thread); *heard* is a line that played. A cut-off line uses its played-character count when recorded, or estimates from playing time otherwise. *App acted* is a confirmed action the window or helper ran. *Helper asked* is a tag in an older recording before confirmed actions were logged.",
     "",
     ...experienced(marks, turns, new Set(joinedInto.keys())),
     "",
