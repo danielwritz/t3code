@@ -951,6 +951,29 @@ describe("call helper", () => {
     expect(readThreadReply({ kind: "approval", text: "" }).state).toBe("question");
     expect(readThreadReply({ kind: "done", text: "" }).state).toBe("failed");
   });
+
+  it("labels a question card as a question, never as an approval", async () => {
+    expect(readThreadReply({ kind: "question", text: "" })).toEqual({
+      state: "question",
+      line: "Waiting for the user's answer to its question in the thread.",
+    });
+    expect(readThreadReply({ kind: "approval", text: "" }).line).toMatch(/to approve/);
+    const call = setup([
+      '{work new "bird feeder"} On it.',
+      "{ask R1} The bird feeder waits for your answer.",
+      '{work same R1 "the oak tree"} Sent.',
+    ]);
+    await call.say("Hang the bird feeder");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", { kind: "question", text: "" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    // The board shows a question to answer, so the spoken answer goes on to the thread.
+    expect(call.contexts.at(-1)).toMatch(/answer to its question/);
+    expect(call.contexts.at(-1)).not.toMatch(/to approve/);
+    await call.say("On the oak tree.");
+    await vi.runAllTicks();
+    expect(call.sent.map((x) => x.threadId)).toEqual(["thread-1"]);
+  });
 });
 
 describe("call helper second look", () => {
@@ -1355,6 +1378,34 @@ describe("hard and soft steer tags", () => {
         steer: "hard",
       },
     ]);
+  });
+
+  it("never stops a thread on the model's word alone: only the user's words this turn", async () => {
+    const call = setup([
+      '{work in "Kite club" "Sunday wind" hard} Stopped it and sent.',
+      "{work same R1 hard} Sent.",
+      '{work same R1 "bring string" hard} Sent.',
+    ]);
+    await call.say("Hard steer the kite club about Sunday's wind");
+    await vi.runAllTicks();
+    // The earlier turn said hard; this one did not, so the tag's hard is dropped.
+    await call.say("And Monday too");
+    await vi.runAllTicks();
+    await call.say("Tell them to bring string");
+    await vi.runAllTicks();
+    expect(call.sent.map((s) => s.steer)).toEqual(["hard", undefined, undefined]);
+    expect(call.sent.slice(1).every((s) => !("steer" in s))).toBe(true);
+  });
+
+  it("a news turn has no user words, so its hard tag never stops the thread", async () => {
+    const call = setup(['{work new "fence paint"} On it.', "{work same R1 hard} Sent it on."]);
+    await call.say("Paint the fence");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", { kind: "done", text: "Spoken: The fence is primed." });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.sent).toHaveLength(1);
+    expect(call.sent[0]).toMatchObject({ threadId: "thread-1" });
+    expect(call.sent[0]).not.toHaveProperty("steer");
   });
 
   it("a stop note stays a stop, with no steer word", async () => {
