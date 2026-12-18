@@ -7,6 +7,9 @@ import {
   resolveT3McpToolId,
 } from "@t3tools/shared/t3McpToolPresentation";
 
+import { saidAloud, screenLine, type ScreenNow } from "./callHelperBoard";
+import { oneLine, STT_WORDS_NOTE, type TalkLine } from "./callHelperWords";
+
 /** Starts every note. The voice and the timeline find a second-look turn by it: never change it. */
 export const SECOND_LOOK_HEADER =
   "[Second look: a check from T3 Code's call helper on this thread's live voice call]";
@@ -141,6 +144,10 @@ export function secondLookNote(input: {
   readonly heard: string;
   readonly at: string;
   readonly jobs: ReadonlyArray<LookJob>;
+  /** What the user sees, as on the board. */
+  readonly screen: ScreenNow | null;
+  /** The call's talk as the user heard it, oldest first; the last 2 lines are shown. */
+  readonly talk: ReadonlyArray<TalkLine>;
 }): string {
   const first = input.jobs[0]?.topic ?? "";
   const example = first.replace(/^./, (c) => c.toUpperCase());
@@ -155,6 +162,14 @@ export function secondLookNote(input: {
     "The user is on a voice call in this thread and hears only the call helper, T3 Code's quick voice. The helper heard the words below and handed out the jobs below. You are the call's main thread: check its reading for the user. This is a check, not a new job: do not do the jobs yourself and do not start them again.",
     "Reply in plain text. Your reply is not read aloud; the helper tells the user any change. The voice call is still on.",
     `Heard at ${input.at}, exactly as transcribed: "${input.heard}"`,
+    STT_WORDS_NOTE,
+    screenLine(input.screen),
+    ...(input.talk.length
+      ? [
+          "Last talk on the call, oldest first:",
+          ...input.talk.slice(-2).map((t) => oneLine(saidAloud(t))),
+        ]
+      : []),
     "What the helper did:",
     ...jobs,
     "",

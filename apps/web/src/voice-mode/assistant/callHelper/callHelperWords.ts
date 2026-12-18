@@ -90,21 +90,42 @@ export interface TalkLine {
   readonly text: string;
   readonly atMs: number;
   readonly heardChars?: number;
+  /**
+   * The line was stopped while playing (the user spoke over it, muted, or the voice failed). The
+   * app does not measure how much played, so `heardChars` 0 then means "not known".
+   */
+  readonly interrupted?: boolean;
   /** The same line on every turn: `atMs` is rebuilt from two clocks and can move by 1 ms. */
   readonly key?: number;
 }
 
-const isCut = (line: TalkLine) =>
+export const isCut = (line: Pick<TalkLine, "text" | "heardChars">) =>
   line.heardChars !== undefined && line.heardChars < line.text.length;
-export const heardPart = (line: TalkLine) =>
+export const heardPart = (line: Pick<TalkLine, "text" | "heardChars">) =>
   isCut(line) ? line.text.slice(0, line.heardChars).trim() : line.text;
-const unheardPart = (line: TalkLine) =>
+export const unheardPart = (line: Pick<TalkLine, "text" | "heardChars">) =>
   isCut(line) ? line.text.slice(line.heardChars).trim() : "";
+
+/** Said once wherever a model reads the user's transcribed words. */
+export const STT_WORDS_NOTE =
+  'These are speech-to-text words; similar-sounding words may be mistaken (for example "threat" for "thread").';
+
+/** The longest single line a model is given about one thing said on the call. */
+export const LINE_CHARS = 300;
+
+/** Text on one line, cut to `max` characters with an ellipsis. */
+export const oneLine = (text: string, max = LINE_CHARS) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, Math.max(1, max - 1)).trimEnd()}…` : flat;
+};
 
 /** A talk line as the user knows it, for the helper and the threads. */
 export function asHeard(line: TalkLine): string {
   if (!isCut(line)) return line.text;
   const heard = heardPart(line);
+  if (!heard && line.interrupted) {
+    return `[CUT OFF; how much the user heard is not known: "${line.text}"]`;
+  }
   if (!heard) return `[NOT HEARD by the user: "${line.text}"]`;
   // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
   return `${heard} [CUT OFF. The user did not hear the rest: "${unheardPart(line)}"]`;

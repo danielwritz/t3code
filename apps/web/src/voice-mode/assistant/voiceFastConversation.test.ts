@@ -7,6 +7,7 @@ import {
   HANDOFF_LINE,
   HELPER_REPLY_LIMIT_MS,
 } from "./voiceFastConversation";
+import { voiceCallContextNote } from "../voiceMessageFormat";
 
 const usage = {
   model: "claude-haiku-5-5",
@@ -302,7 +303,7 @@ describe("fast conversation", () => {
     });
   });
 
-  it("leaves out helper lines the user never heard", async () => {
+  it("keeps helper lines the user never heard, marked as never played", async () => {
     const { fast, call } = setup({
       "will it rain": answer("Rain after 9 PM."),
       "move the lamp job to Friday": answer("", "handoff"),
@@ -313,9 +314,116 @@ describe("fast conversation", () => {
     });
     await fast.converse("forecast", "will it rain");
     await fast.converse("forecast", "move the lamp job to Friday");
-    expect(fast.takeHandoffContext("forecast", "move the lamp job to Friday")).toEqual({
-      lines: [{ speaker: "user", text: "will it rain" }],
+    const context = fast.takeHandoffContext("forecast", "move the lamp job to Friday");
+    expect(context).toEqual({
+      lines: [
+        { speaker: "user", text: "will it rain" },
+        { speaker: "helper", text: "Rain after 9 PM.", heardChars: 0 },
+      ],
     });
+    expect(voiceCallContextNote(context)).toContain(
+      'Voice line, never played (the user heard none of it): "Rain after 9 PM."',
+    );
+  });
+
+  it("marks a line the user spoke over as cut off with how much was heard not known", async () => {
+    let ids = 0;
+    const replies: Record<string, EnvironmentVoiceConverseResult> = {
+      "will it rain": answer("Rain after 9 PM, so bring the lamps in."),
+      "dim the lamps": answer("", "handoff"),
+    };
+    const fast = createFastConversation({
+      converse: (_environmentId, payload) => Promise.resolve(replies[payload.utterance]!),
+      setSession: () => Promise.resolve(),
+      bindStatus: () => async () => null,
+      // Like the real speaker: it never reports progress, and a line plays until stopped.
+      speaker: { speak: () => new Promise<void>(() => {}), stop: () => {} },
+      newId: () => `id-${++ids}`,
+      now: () => ids,
+      wallClock: () => Date.parse("2026-12-15T21:14:00.000Z"),
+    });
+    fast.sync({
+      calls: [
+        {
+          callId: "garden",
+          environmentId: "env-1",
+          threadId: "thread-garden",
+          title: "Garden plan",
+          muted: false,
+        },
+      ],
+      micCallId: "garden",
+    });
+    await fast.converse("garden", "will it rain");
+    await fast.converse("garden", "dim the lamps");
+    const context = fast.takeHandoffContext("garden", "dim the lamps");
+    expect(context.lines).toEqual([
+      { speaker: "user", text: "will it rain" },
+      {
+        speaker: "helper",
+        text: "Rain after 9 PM, so bring the lamps in.",
+        heardChars: 0,
+        interrupted: true,
+      },
+    ]);
+    const note = voiceCallContextNote(context);
+    expect(note).toContain(
+      'Voice line, cut off (how much the user heard is not known): "Rain after 9 PM, so bring the lamps in."',
+    );
+    expect(note).not.toContain("never played");
+  });
+
+  it("gives the call helper each talk line under a fixed key, so an unheard line is told once", async () => {
+    const contexts: string[] = [];
+    const replies: Record<string, string> = {
+      "will it rain": "Rain after 9 PM.",
+      "and tomorrow": "Sun tomorrow.",
+      thanks: "Any time.",
+    };
+    let clock = 0;
+    const fast = createFastConversation({
+      converse: (_environmentId, payload) => {
+        contexts.push(payload.context);
+        return Promise.resolve({ ...answer(""), text: replies[payload.utterance] ?? "" });
+      },
+      setSession: () => Promise.resolve(),
+      bindStatus: () => async () => null,
+      speaker: { speak: () => Promise.resolve(), stop: () => {} },
+      newId: () => `id-${++clock}`,
+      // Moves on every read, so a line's call-clock time differs on every turn.
+      now: () => ++clock,
+      wallClock: () => Date.parse("2026-12-15T21:14:00.000Z"),
+      timeZone: "America/New_York",
+      callHelper: () => ({
+        start: () => Promise.resolve("thread-new"),
+        send: () => Promise.resolve(),
+        open: () => {},
+        threads: () => [],
+        latestReply: () => null,
+        close: () => {},
+      }),
+    });
+    fast.sync({
+      calls: [
+        {
+          callId: "garden",
+          environmentId: "env-1",
+          threadId: "thread-garden",
+          title: "Garden plan",
+          muted: true,
+          helper: true,
+        },
+      ],
+      micCallId: "garden",
+    });
+    await fast.converse("garden", "will it rain");
+    await fast.converse("garden", "and tomorrow");
+    await fast.converse("garden", "thanks");
+    const told = (line: string) =>
+      contexts.map((c) => c.includes(`The user did NOT hear this at all: "${line}"`));
+    expect(told("Rain after 9 PM.")).toEqual([false, true, false]);
+    // A line missed later is still told, once.
+    expect(told("Sun tomorrow.")).toEqual([false, false, true]);
   });
 
   it("tells the model to pass on feedback, decisions and doubt, and keep only small talk", () => {

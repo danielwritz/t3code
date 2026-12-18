@@ -16,17 +16,22 @@ import {
   voiceTextHintForStyle,
   withoutVoiceCallNotes,
 } from "./voiceMessageFormat";
+import { STT_WORDS_NOTE } from "./assistant/callHelper/callHelperWords";
 
 describe("voiceMessageFormat", () => {
   it("sends the call's earlier lines after the request, and the bubble shows only the request", () => {
     const note = voiceCallContextNote({
       lines: [
         { speaker: "user", text: "will it rain" },
-        { speaker: "helper", text: "Rain after\n9 PM, so bring the lamps in.", cutOff: true },
+        {
+          speaker: "helper",
+          text: "Rain after\n9 PM, so bring the lamps in.",
+          heardChars: "Rain after\n9 PM,".length,
+        },
       ],
     });
     expect(note).toBe(
-      "[Voice call context: what was said on this call before the request above, oldest first. The fast helper is the call's quick assistant for small talk; it does no work. This is background only: act on the request above.\nUser: will it rain\nFast helper (cut off): Rain after 9 PM, so bring the lamps in.]",
+      `[Voice call context: what was said on this call before the request above, oldest first. "Voice" is the fast helper, the call's quick assistant for small talk; it does no work. This is background only: act on the request above.\n${STT_WORDS_NOTE}\nUser said aloud: will it rain\nVoice said aloud (cut off; heard: "Rain after 9 PM," / not heard: "so bring the lamps in.")]`,
     );
     const sent = `keep the porch lamp off tonight\n\n${note}\n\n${BRIEF_VOICE_TEXT_HINT}`;
     expect(stripVoiceConciseHint(sent)).toEqual({
@@ -51,7 +56,7 @@ describe("voiceMessageFormat", () => {
       helperSince: Date.parse("2026-12-15T21:14:00.000Z"),
     });
     expect(late).toMatch(
-      /\n\(The fast helper began listening at \d{1,2}:\d{2} [AP]M; anything said before that is not listed\.\)\nUser \(already sent\): water the ferns\]$/,
+      /\n\(The fast helper began listening at \d{1,2}:\d{2} [AP]M; anything said before that is not listed\.\)\nUser said aloud \(already sent\): water the ferns\]$/,
     );
     expect(voiceCallContextNote({ lines: [], helperSince: null })).toContain(
       "(The fast helper has no record of this call, so its earlier lines are not available.)]",
@@ -67,8 +72,8 @@ describe("voiceMessageFormat", () => {
     const note = voiceCallContextNote({ lines });
     expect(note).toContain("(8 earlier lines left out)");
     expect(note).not.toContain("garden line 8\n");
-    expect(note).toContain("User: garden line 9");
-    expect(note.endsWith("Fast helper: garden line 28]")).toBe(true);
+    expect(note).toContain("User said aloud: garden line 9");
+    expect(note.endsWith("Voice said aloud: garden line 28]")).toBe(true);
 
     const long = voiceCallContextNote({
       lines: Array.from({ length: 12 }, () => ({
@@ -78,6 +83,117 @@ describe("voiceMessageFormat", () => {
     });
     expect(long.length).toBeLessThan(3_000);
     expect(long).toContain("earlier lines left out");
+  });
+
+  it("marks a cut-off line with what was heard and missed, and only that line", () => {
+    const note = voiceCallContextNote({
+      lines: [
+        { speaker: "helper", text: "The fence is painted." },
+        {
+          speaker: "helper",
+          text: "The shed is dry. The paint shop opens at noon.",
+          heardChars: 16,
+        },
+        // Every character played: the stop came after the end, so nothing was missed.
+        { speaker: "helper", text: "Lamps are on.", heardChars: 13 },
+      ],
+    });
+    expect(note).toContain(
+      'Voice said aloud (cut off; heard: "The shed is dry." / not heard: "The paint shop opens at noon.")',
+    );
+    expect(note).toContain("\nVoice said aloud: The fence is painted.\n");
+    expect(note).toContain("\nVoice said aloud: Lamps are on.]");
+    expect(note.match(/cut off/g)).toHaveLength(1);
+  });
+
+  it("says how much was heard is not known for a line stopped with nothing measured", () => {
+    // The real speaker reports no progress, so a barge-in records 0 characters played.
+    const note = voiceCallContextNote({
+      lines: [
+        {
+          speaker: "helper",
+          text: "The shed is dry. The paint shop opens at noon.",
+          heardChars: 0,
+          interrupted: true,
+        },
+        { speaker: "helper", text: "Both porch lamps are fixed.", heardChars: 0 },
+        {
+          speaker: "helper",
+          text: "The gate is shut. The hose is coiled.",
+          heardChars: 17,
+          interrupted: true,
+        },
+      ],
+    });
+    expect(note).toContain(
+      'Voice line, cut off (how much the user heard is not known): "The shed is dry. The paint shop opens at noon."',
+    );
+    expect(note).not.toContain('never played (the user heard none of it): "The shed is dry.');
+    // Never started: still never played.
+    expect(note).toContain(
+      'Voice line, never played (the user heard none of it): "Both porch lamps are fixed."',
+    );
+    // A measured part still shows heard and not heard.
+    expect(note).toContain(
+      'Voice said aloud (cut off; heard: "The gate is shut." / not heard: "The hose is coiled.")',
+    );
+    expect(note.match(/is not known/g)).toHaveLength(1);
+  });
+
+  it("keeps a line that never played and marks it, and only it", () => {
+    const note = voiceCallContextNote({
+      lines: [
+        { speaker: "user", text: "check the greenhouse" },
+        { speaker: "helper", text: "Both porch lamps are fixed.", heardChars: 0 },
+        { speaker: "helper", text: "   The kettle is ready.", heardChars: 3 },
+        { speaker: "helper", text: "The garden gate is shut." },
+      ],
+    });
+    expect(note).toContain(
+      'Voice line, never played (the user heard none of it): "Both porch lamps are fixed."',
+    );
+    // Only spaces played: the user heard nothing of it either.
+    expect(note).toContain(
+      'Voice line, never played (the user heard none of it): "The kettle is ready."',
+    );
+    expect(note).toContain("\nVoice said aloud: The garden gate is shut.]");
+    expect(note).toContain("\nUser said aloud: check the greenhouse\n");
+    expect(note.match(/never played/g)).toHaveLength(2);
+  });
+
+  it("says once that the user's words are speech-to-text, and only when the user spoke", () => {
+    const many = voiceCallContextNote({
+      lines: [
+        { speaker: "user", text: "water the ferns" },
+        { speaker: "helper", text: "Done soon." },
+        { speaker: "user", text: "and the tulips" },
+      ],
+    });
+    expect(many.split(STT_WORDS_NOTE)).toHaveLength(2);
+    expect(many).toContain('"threat" for "thread"');
+    const helperOnly = voiceCallContextNote({
+      lines: [{ speaker: "helper", text: "The library opens at nine." }],
+    });
+    expect(helperOnly).not.toContain(STT_WORDS_NOTE);
+    expect(voiceCallContextNote({ lines: [] })).not.toContain(STT_WORDS_NOTE);
+  });
+
+  it("keeps the opening the typed-message filter relies on, and the line caps", () => {
+    const note = voiceCallContextNote({
+      lines: [
+        { speaker: "user", text: "lamp ".repeat(100) },
+        { speaker: "helper", text: `${"fern ".repeat(50)}${"moss ".repeat(80)}`, heardChars: 250 },
+      ],
+    });
+    expect(note.startsWith("[Voice call context: what was said on this call")).toBe(true);
+    expect(voiceCallContextNote({ lines: [] })).toBe(
+      "[Voice call context: nothing was said on this call before the request above.]",
+    );
+    const [, , user, voice] = note.split("\n");
+    expect(user!.length).toBeLessThanOrEqual("User said aloud: ".length + 300);
+    const parts = /heard: "(.*)" \/ not heard: "(.*)"\)/.exec(voice!);
+    expect(parts![1]!.length + parts![2]!.length).toBeLessThanOrEqual(300);
+    expect(withoutVoiceCallNotes(`dim the lamps\n\n${note}`)).toBe("dim the lamps");
   });
 
   it("does not strip the context words when the user only quotes them", () => {
