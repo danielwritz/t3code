@@ -1,7 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId, MessageId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 
@@ -329,6 +329,62 @@ it("steers a stop note even while the thread waits for approval or input", () =>
   ]) {
     expect(sendPlan(shell, true).dispatchMode).toBe("steer");
   }
+});
+
+describe("hard and soft steer", () => {
+  const latestRun = { runId: "run-3" } as EnvironmentThreadShell["latestRun"];
+  const running = { status: "running" } as EnvironmentThreadShell["runtime"];
+  const idle = { runtime: null, latestRun, hasPendingApprovals: false, hasPendingUserInput: false };
+  const busy = { ...idle, runtime: running };
+  const question = { ...busy, hasPendingUserInput: true };
+  const approval = { ...busy, hasPendingApprovals: true };
+  const both = { ...busy, hasPendingApprovals: true, hasPendingUserInput: true };
+
+  it("stops a thread waiting on a question and sends the words as its new input", () => {
+    // The same run goes on after a restart, so the watch never waits for a later run.
+    expect(sendPlan(question)).toEqual({ dispatchMode: "restart", baselineRunId: null });
+    expect(sendPlan({ ...question, runtime: null })).toEqual({
+      dispatchMode: "restart",
+      baselineRunId: null,
+    });
+    // A question wins over an approval waiting with it.
+    expect(sendPlan(both).dispatchMode).toBe("restart");
+  });
+
+  it("leaves an approval card alone unless the user said hard steer", () => {
+    expect(sendPlan(approval)).toEqual({ dispatchMode: "queue", baselineRunId: "run-3" });
+    expect(sendPlan(approval, false, "soft").dispatchMode).toBe("queue");
+    expect(sendPlan(approval, false, "hard")).toEqual({
+      dispatchMode: "restart",
+      baselineRunId: null,
+    });
+  });
+
+  it("soft steers a running thread and sends normally to an idle one", () => {
+    expect(sendPlan(busy).dispatchMode).toBe("steer");
+    expect(sendPlan(idle)).toEqual({ dispatchMode: "queue", baselineRunId: "run-3" });
+    // Nothing runs, so a spoken word has nothing to stop or join.
+    expect(sendPlan(idle, false, "hard").dispatchMode).toBe("queue");
+    expect(sendPlan(idle, false, "soft").dispatchMode).toBe("queue");
+  });
+
+  it("lets the spoken word win over the thread's state", () => {
+    expect(sendPlan(busy, false, "hard")).toEqual({ dispatchMode: "restart", baselineRunId: null });
+    // Soft on a question: the words wait behind it, as before this change.
+    expect(sendPlan(question, false, "soft")).toEqual({
+      dispatchMode: "queue",
+      baselineRunId: "run-3",
+    });
+    expect(sendPlan(both, false, "soft").dispatchMode).toBe("queue");
+  });
+
+  it("keeps a stop note a plain steer, whatever word or card", () => {
+    for (const shell of [busy, question, approval, both]) {
+      expect(sendPlan(shell, true).dispatchMode).toBe("steer");
+      expect(sendPlan(shell, true, "hard").dispatchMode).toBe("steer");
+      expect(sendPlan(shell, true, "soft").dispatchMode).toBe("steer");
+    }
+  });
 });
 
 it("steers words into a busy thread's running turn and queues them in an idle one", () => {

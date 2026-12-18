@@ -42,6 +42,7 @@ import type { CallHelperHost } from "../voiceFastConversation";
 import { matchThreadName, readVoiceEverythingRef } from "../../voiceCallIntents";
 import type { CallHelperThread, LookSettled, ThreadSettled } from "./callHelper";
 import type { ScreenNow, TypedLine } from "./callHelperBoard";
+import type { Steer } from "./callHelperTags";
 import {
   changesWork,
   forgetSecondLookRun,
@@ -210,18 +211,34 @@ export function hubThreadNamed(
   return { threadId: found.threadRef.threadId, title: plain(found.title) };
 }
 
-/** A stop note goes straight to the turn, even when it is waiting for the user. */
+/**
+ * Hard steer stops the turn and sends the words as its new input; an open card is dropped, never
+ * answered. Soft steer joins a working turn or waits behind a card. Unspoken: a question gets hard,
+ * an approval alone keeps its card. A stop note goes straight to the turn.
+ */
 export function sendPlan(
   shell: Pick<
     EnvironmentThreadShell,
     "runtime" | "latestRun" | "hasPendingApprovals" | "hasPendingUserInput"
   >,
   stop = false,
+  steer?: Steer,
 ) {
-  const busy = BUSY.has(stateOf(shell));
+  const state = stateOf(shell);
+  const busy = BUSY.has(state);
+  const active = busy || state === "waiting";
+  const how = steer ?? (shell.hasPendingUserInput ? "hard" : busy ? "soft" : null);
+  const dispatchMode = stop
+    ? ("steer" as const)
+    : active && how === "hard"
+      ? ("restart" as const)
+      : busy
+        ? ("steer" as const)
+        : ("queue" as const);
   return {
-    dispatchMode: stop || busy ? ("steer" as const) : ("queue" as const),
-    baselineRunId: busy ? null : (shell.latestRun?.runId ?? null),
+    dispatchMode,
+    // A restart goes on in the same run, so the watch follows that run, not the next one.
+    baselineRunId: busy || dispatchMode === "restart" ? null : (shell.latestRun?.runId ?? null),
   };
 }
 
@@ -263,8 +280,11 @@ function watchTurn(
   ref: ScopedThreadRef,
   baselineRunId: string | null,
   settled: (outcome: ThreadSettled) => void,
+  /** A hard steer: the card it drops is not the new turn's own wait. */
+  pastOpenCard = false,
 ): () => void {
   let done = false;
+  let cardGone = !pastOpenCard;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const stops: Array<() => void> = [];
   const stop = () => {
@@ -294,6 +314,10 @@ function watchTurn(
   const onShell = (shell: EnvironmentThreadShell | null) => {
     const runId = shell?.latestRun?.runId;
     if (done || timer || !shell || !runId || runId === baselineRunId) return;
+    if (!cardGone) {
+      if (shell.hasPendingApprovals || shell.hasPendingUserInput) return;
+      cardGone = true;
+    }
     if (shell.hasPendingApprovals || shell.hasPendingUserInput || stateOf(shell) === "waiting")
       return finish({ kind: "approval", text: "" });
     const status = shell.latestRun?.status ?? "completed";
@@ -462,11 +486,16 @@ export const appCallHelperHost =
     const watches = new Set<() => void>();
     /** Messages this host sent itself: never shown back as typed by the user. */
     const ours = new Set<string>();
-    const watch = (ref: ScopedThreadRef, baseline: string | null) => {
-      const stop = watchTurn(ref, baseline, (outcome) => {
-        watches.delete(stop);
-        settled(ref.threadId, outcome);
-      });
+    const watch = (ref: ScopedThreadRef, baseline: string | null, pastOpenCard = false) => {
+      const stop = watchTurn(
+        ref,
+        baseline,
+        (outcome) => {
+          watches.delete(stop);
+          settled(ref.threadId, outcome);
+        },
+        pastOpenCard,
+      );
       watches.add(stop);
     };
     return {
@@ -504,12 +533,12 @@ export const appCallHelperHost =
         });
         return threadId;
       },
-      async send({ threadId, text, stop }) {
+      async send({ threadId, text, stop, steer }) {
         const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
         const shell = readThreadShell(ref);
         if (!shell) throw new Error("That thread is not loaded.");
-        const plan = sendPlan(shell, stop);
-        if (!stop) watch(ref, plan.baselineRunId);
+        const plan = sendPlan(shell, stop, steer);
+        if (!stop) watch(ref, plan.baselineRunId, plan.dispatchMode === "restart");
         const messageId = newMessageId();
         ours.add(messageId);
         await run(threadEnvironment.startTurn, {
@@ -550,7 +579,8 @@ export const appCallHelperHost =
       follow(threadId) {
         const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
         const shell = readThreadShell(ref);
-        watch(ref, shell ? sendPlan(shell).baselineRunId : null);
+        // Following sends nothing, so it never stops the turn: it waits for the next one.
+        watch(ref, shell ? sendPlan(shell, false, "soft").baselineRunId : null);
       },
       open(threadId) {
         open(scopeThreadRef(environmentId, ThreadId.make(threadId)));

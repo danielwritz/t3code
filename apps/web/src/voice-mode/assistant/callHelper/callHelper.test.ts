@@ -10,6 +10,7 @@ import {
   type LookSettled,
 } from "./callHelper";
 import { SECOND_LOOK_HEADER } from "./callHelperSecondLook";
+import { readTags } from "./callHelperTags";
 import type { TalkLine } from "./callHelperWords";
 
 /** A call on "Garden plan" whose helper replies come from `script`, by turn. */
@@ -1178,5 +1179,91 @@ describe("thread names", () => {
       threadId: "Lamp list@Garden lamps",
     });
     expect(threadNamed(two, "Rain gauge")).toBeUndefined();
+  });
+});
+
+describe("hard and soft steer tags", () => {
+  it("reads an optional last word hard or soft, and ignores any other word", () => {
+    expect(readTags('{work in "Kite club" "Sunday wind" hard}')).toEqual([
+      { kind: "work-in", thread: "Kite club", ref: "Sunday wind", steer: "hard" },
+    ]);
+    expect(readTags('{work in "Kite club" "Sunday wind" SOFT}')).toEqual([
+      { kind: "work-in", thread: "Kite club", ref: "Sunday wind", steer: "soft" },
+    ]);
+    expect(readTags("{work same R2 hard}")).toEqual([
+      { kind: "work-same", ref: "R2", steer: "hard" },
+    ]);
+    expect(readTags('{work same R2 "green paint" soft}')).toEqual([
+      { kind: "work-same", ref: "R2", text: "green paint", steer: "soft" },
+    ]);
+    // Unknown words: the tag still works, with no steer.
+    expect(readTags('{work in "Kite club" "Sunday wind" gently}')).toEqual([
+      { kind: "work-in", thread: "Kite club", ref: "Sunday wind" },
+    ]);
+    expect(readTags("{work same R2 now}")).toEqual([{ kind: "work-same", ref: "R2" }]);
+    // Without a word nothing changes.
+    expect(readTags('{work same R2 "green paint"}')).toEqual([
+      { kind: "work-same", ref: "R2", text: "green paint" },
+    ]);
+  });
+
+  it("passes the spoken steer to the send, and sends none when the user said none", async () => {
+    const call = setup([
+      '{work in "Kite club" "Sunday wind" hard} Stopped it and sent.',
+      "{work same R1 soft} Sent; it'll read it next.",
+      '{work in "Kite club" "kite string"} On it.',
+      "{work same R1 sideways} On it.",
+    ]);
+    await call.say("Hard steer the kite club about Sunday's wind");
+    await vi.runAllTicks();
+    await call.say("Soft steer: make it Saturday too");
+    await vi.runAllTicks();
+    await call.say("Ask the kite club about string");
+    await vi.runAllTicks();
+    await call.say("And Monday");
+    await vi.runAllTicks();
+    expect(call.sent.map((s) => [s.threadId, s.steer])).toEqual([
+      ["kites", "hard"],
+      ["kites", "soft"],
+      ["kites", undefined],
+      ["kites", undefined],
+    ]);
+    expect(call.sent.slice(2).every((s) => !("steer" in s))).toBe(true);
+  });
+
+  it("an answer to a thread's question carries the steer, and never a stop", async () => {
+    const call = setup([
+      '{work new "fence paint"} On it.',
+      "{ask R1} The fence paint asks: green or blue?",
+      '{work same R1 "green" hard} Stopped it and sent.',
+    ]);
+    await call.say("Paint the fence");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", { kind: "done", text: "Question: Green or blue?" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await call.say("Hard steer, green.");
+    await vi.runAllTicks();
+    expect(call.sent).toEqual([
+      {
+        threadId: "thread-1",
+        text: 'Your question was: "Green or blue?" The answer: green',
+        steer: "hard",
+      },
+    ]);
+  });
+
+  it("a stop note stays a stop, with no steer word", async () => {
+    const call = setup(['{work new "porch lamp"} On it.', "{stop R1} Stopped."]);
+    await call.say("Plan the porch lamp");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", { kind: "approval", text: "" });
+    expect((await call.say("Forget the porch lamp")).speech).toBe("I told it to stop.");
+    expect(call.sent).toEqual([
+      {
+        threadId: "thread-1",
+        stop: true,
+        text: 'The user cancelled this on the call: "porch lamp". Drop only that and go on with your other work.',
+      },
+    ]);
   });
 });
