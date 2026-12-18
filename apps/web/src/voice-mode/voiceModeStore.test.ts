@@ -390,6 +390,16 @@ describe("useVoiceModeStore", () => {
     expect(settings).not.toHaveProperty("callDeskOrbShape");
   });
 
+  it("has Screen sight on by default, also for saved settings from before it, and off stays off", async () => {
+    expect(DEFAULT_VOICE_MODE_SETTINGS.screenSight).toBe(true);
+    useVoiceModeStore.getState().updateSettings({ screenSight: false });
+    expect(useVoiceModeStore.getState().settings.screenSight).toBe(false);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ttsSpeed: 1.1 }));
+    vi.resetModules();
+    const fresh = await import("./voiceModeStore");
+    expect(fresh.useVoiceModeStore.getState().settings.screenSight).toBe(true);
+  });
+
   it("waits 1.5s of silence by default and moves both old defaults up", () => {
     expect(DEFAULT_VOICE_MODE_SETTINGS.silenceMs).toBe(1_500);
     const store = () => useVoiceModeStore.getState();

@@ -612,6 +612,12 @@ export function VoiceSettingsPopover(props: {
                   onCheckedChange={(checked) => updateSettings({ secondLook: checked })}
                 />
               ) : null}
+              <ToggleRow
+                label={gt`Screen sight`}
+                description={gt`On a call, a picture of the window you mark or ask about goes to a Claude thread. Other models never get it.`}
+                checked={settings.screenSight}
+                onCheckedChange={(checked) => updateSettings({ screenSight: checked })}
+              />
               {fastConversationSupported &&
               settings.fastConversation &&
               availableVoices.length > 0 ? (
