@@ -2,9 +2,14 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { createCallHelper, type CallHelperWorkAction } from "./assistant/callHelper/callHelper";
+import {
+  CALL_HELPER_MAX_THREADS,
+  createCallHelper,
+  type CallHelperWorkAction,
+} from "./assistant/callHelper/callHelper";
 import type { HelperTag } from "./assistant/callHelper/callHelperTags";
 import { recordHelperActionCues } from "./assistant/voiceFastConversationHost";
+import { placeOrbCues } from "../components/voice/GlobalVoiceDock";
 import {
   HELPER_ACTION_CUE_HOLD_MS,
   HELPER_ACTION_CUE_MS,
@@ -215,5 +220,121 @@ describe("Call Helper orb action cues", () => {
       { kind: "sent", title: "Porch lamps", threadId: "thread-lamps" },
     ]);
     expect(store().helperActionCues).toEqual([]);
+  });
+
+  it("emits Queued when all 6 slots are busy, links once dequeued, and clears failed starts at once", async () => {
+    const store = () => useVoiceModeStore.getState();
+    const callKey = store().joinThread({ threadRef: callRefA, title: "Everything" });
+    const logged: Array<ReadonlyArray<CallHelperWorkAction>> = [];
+    const pending: Array<{
+      readonly title: string;
+      readonly resolve: (id: string) => void;
+      readonly reject: (err: Error) => void;
+    }> = [];
+    const replies: string[] = [];
+
+    const helper = createCallHelper({
+      callThread: { threadId: "t-call", title: "Everything" },
+      converse: async () => replies.shift() ?? "",
+      actions: {
+        start: ({ title }) =>
+          new Promise<string>((resolve, reject) => {
+            pending.push({ title, resolve, reject });
+          }),
+        send: async () => {},
+        open: () => {},
+        threads: () => [
+          { threadId: "t-call", title: "Everything" },
+          { threadId: "t-garden", title: "Garden fence", state: "finished its last work" },
+        ],
+        latestReply: () => null,
+      },
+      announce: () => {},
+      busy: () => false,
+      talk: () => [],
+      now: () => 1_000,
+      clock: () => "3:55 PM",
+      onActions: (_tags, work) => {
+        logged.push(work);
+        recordHelperActionCues(callKey, work);
+      },
+    });
+
+    // Fill all 6 active slots.
+    for (let i = 1; i <= CALL_HELPER_MAX_THREADS; i += 1) {
+      replies.push(`{work new "job ${i}"} Starting job ${i}.`);
+      await helper.respond(`start job ${i}`, new AbortController().signal);
+      pending.at(-1)?.resolve(`t-slot-${i}`);
+    }
+    await Promise.resolve();
+    store().clearHelperActionCue();
+
+    // 7th job queues behind the 6 busy slots: cue says Queued (not Started), no link yet.
+    replies.push('{work new "paint the gate"} Queued behind running work.');
+    await helper.respond("start painting the gate", new AbortController().signal);
+    expect(logged.at(-1)).toMatchObject([
+      { kind: "queued", title: "Paint the gate", threadId: null },
+    ]);
+    expect(store().helperActionCues[0]).toMatchObject({
+      kind: "queued",
+      title: "Paint the gate",
+    });
+    expect(store().helperActionCues[0]?.threadRef).toBeUndefined();
+
+    // Existing thread while full also queues as Queued (not Sent to), keeping its known threadId.
+    replies.push('{work in "Garden fence" "tighten latch"} Queued for Garden fence.');
+    await helper.respond("tell Garden fence to tighten the latch", new AbortController().signal);
+    expect(logged.at(-1)).toEqual([
+      { kind: "queued", title: "Garden fence", threadId: "t-garden" },
+    ]);
+
+    // Free slot 1: Paint the gate dequeues, starts, and attaches its link once id arrives.
+    helper.threadSettled("t-slot-1", { kind: "done", text: "Spoken: Slot 1 done." });
+    const dequeued = pending.find((p) => p.title === "Paint the gate");
+    expect(dequeued).toBeDefined();
+    dequeued?.resolve("t-gate");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store().helperActionCues[0]?.threadRef).toEqual(
+      scopeThreadRef(envId, "t-gate" as ThreadId),
+    );
+
+    // Free another slot and test a failing start: its Started cue clears immediately on rejection.
+    store().clearHelperActionCue();
+    helper.threadSettled("t-slot-2", { kind: "done", text: "Spoken: Slot 2 done." });
+    helper.threadSettled("t-slot-3", { kind: "done", text: "Spoken: Slot 3 done." });
+    replies.push('{work new "fix broken porch"} Starting now.');
+    await helper.respond("start fixing the broken porch", new AbortController().signal);
+    expect(store().helperActionCues.map((c) => `${c.kind}:${c.title}`)).toEqual([
+      "started:Fix broken porch",
+    ]);
+    pending.find((p) => p.title === "Fix broken porch")?.reject(new Error("RPC offline"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store().helperActionCues).toEqual([]);
+
+    helper.close();
+  });
+
+  it("places header-level cues beside the orb when there is 180 px of room and falls back below on narrow screens", () => {
+    expect(placeOrbCues({ placement: "above", leftRoomPx: 500, rightRoomPx: 500 })).toEqual({
+      side: "above",
+    });
+    expect(placeOrbCues({ placement: "below", leftRoomPx: 540, rightRoomPx: 420 })).toEqual({
+      side: "left",
+      maxWidthPx: 352,
+    });
+    expect(placeOrbCues({ placement: "below", leftRoomPx: 40, rightRoomPx: 500 })).toEqual({
+      side: "right",
+      maxWidthPx: 352,
+    });
+    expect(placeOrbCues({ placement: "below", leftRoomPx: 210, rightRoomPx: 80 })).toEqual({
+      side: "left",
+      maxWidthPx: 210,
+    });
+    // Narrow 390 px fallback: neither side reaches 180 px.
+    expect(placeOrbCues({ placement: "below", leftRoomPx: 140, rightRoomPx: 60 })).toEqual({
+      side: "below",
+    });
   });
 });

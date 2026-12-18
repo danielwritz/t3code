@@ -7,6 +7,7 @@ import { part, plural, useGT } from "gt-react";
 import {
   ArrowUpRightIcon,
   CameraIcon,
+  ClockIcon,
   EllipsisIcon,
   GripVerticalIcon,
   PlusIcon,
@@ -81,6 +82,40 @@ const SUBTITLE_WIDTH = "min(28rem, calc(100vw - 2rem))";
 const ORB_ROW_PX = 60;
 /** Room kept right of the orb row for the controls, join and reset buttons. */
 const TRAILING_ROOM_PX = 100;
+const CUE_SIDE_MIN_PX = 180;
+const CUE_MAX_WIDTH_PX = 352;
+const CUE_EDGE_PAD_PX = 8;
+
+export type VoiceOrbCueSlot =
+  | { readonly side: "above" }
+  | { readonly side: "below" }
+  | { readonly side: "left"; readonly maxWidthPx: number }
+  | { readonly side: "right"; readonly maxWidthPx: number };
+
+/**
+ * Picks where the orb cue stack sits. Above the orb by default; when the orb is in the top half
+ * (for example dragged into the header), prefer sitting beside it in the header strip so cues
+ * never block clicks on the page below.
+ */
+export function placeOrbCues(input: {
+  readonly placement: "above" | "below";
+  readonly leftRoomPx: number;
+  readonly rightRoomPx: number;
+}): VoiceOrbCueSlot {
+  if (input.placement === "above") return { side: "above" };
+  const left = Math.floor(Math.max(0, input.leftRoomPx));
+  const right = Math.floor(Math.max(0, input.rightRoomPx));
+  if (left >= CUE_SIDE_MIN_PX && left >= right) {
+    return { side: "left", maxWidthPx: Math.min(CUE_MAX_WIDTH_PX, left) };
+  }
+  if (right >= CUE_SIDE_MIN_PX) {
+    return { side: "right", maxWidthPx: Math.min(CUE_MAX_WIDTH_PX, right) };
+  }
+  if (left >= CUE_SIDE_MIN_PX) {
+    return { side: "left", maxWidthPx: Math.min(CUE_MAX_WIDTH_PX, left) };
+  }
+  return { side: "below" };
+}
 
 export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
   return (
@@ -170,6 +205,7 @@ export function VoiceOrbCluster() {
   /** Where the cluster was when a drag began; a dragged cluster stays there whatever the composer does. */
   const [heldPlacement, setHeldPlacement] = useState<OrbPlacement | null>(null);
   const [placement, setPlacement] = useState<"above" | "below">("above");
+  const [cueSlot, setCueSlot] = useState<VoiceOrbCueSlot>({ side: "above" });
   const [cardMaxPx, setCardMaxPx] = useState<number | null>(null);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dragStart = useRef<DragStart | null>(null);
@@ -181,6 +217,7 @@ export function VoiceOrbCluster() {
       setOffset({ x: 0, y: 0 });
       setHeldPlacement(null);
       setPlacement("above");
+      setCueSlot({ side: "above" });
       setCardMaxPx(null);
     };
     window.addEventListener("resize", goHome);
@@ -304,8 +341,16 @@ export function VoiceOrbCluster() {
     const top = start.rect.top + dy;
     const bottom = start.rect.bottom + dy;
     const below = top < viewport.height * 0.45;
+    const nextPlacement = below ? "below" : "above";
     setOffset({ x: start.origin.x + dx, y: start.origin.y + dy });
-    setPlacement(below ? "below" : "above");
+    setPlacement(nextPlacement);
+    setCueSlot(
+      placeOrbCues({
+        placement: nextPlacement,
+        leftRoomPx: start.rect.left + dx - CUE_EDGE_PAD_PX,
+        rightRoomPx: viewport.width - (start.rect.right + dx) - CUE_EDGE_PAD_PX,
+      }),
+    );
     setCardMaxPx(Math.max(160, Math.round(below ? viewport.height - bottom - 16 : top - 16)));
   };
   const onGripUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -319,6 +364,7 @@ export function VoiceOrbCluster() {
     setOffset({ x: 0, y: 0 });
     setHeldPlacement(null);
     setPlacement("above");
+    setCueSlot({ side: "above" });
     setCardMaxPx(null);
   };
   const moved = offset.x !== 0 || offset.y !== 0;
@@ -383,7 +429,7 @@ export function VoiceOrbCluster() {
         </VoiceOrbPopover>
       ) : null}
 
-      <VoiceOrbCueStack compact={compact} placement={placement} />
+      <VoiceOrbCueStack compact={compact} slot={cueSlot} />
 
       <div className="flex items-center gap-0.5 rounded-full bg-background/55 py-0.5 pr-1 pl-0.5 backdrop-blur-sm">
         <button
@@ -494,10 +540,7 @@ export function VoiceOrbCluster() {
  * and Call Helper's confirmed start/send cues in one stack so they never overlap each other or
  * header/composer controls.
  */
-function VoiceOrbCueStack(props: {
-  readonly compact: boolean;
-  readonly placement: "above" | "below";
-}) {
+function VoiceOrbCueStack(props: { readonly compact: boolean; readonly slot: VoiceOrbCueSlot }) {
   const gt = useGT();
   const navigate = useNavigate();
   const capture = useVoiceModeStore((s) => s.screenSightCapture);
@@ -517,16 +560,33 @@ function VoiceOrbCueStack(props: {
         )}`
       : gt`Screen captured`;
 
+  const side = props.slot.side;
+  const stackStyle =
+    props.slot.side === "left"
+      ? { maxWidth: `${props.slot.maxWidthPx}px` }
+      : props.slot.side === "right"
+        ? {
+            left: `calc(100% + ${TRAILING_ROOM_PX}px)`,
+            maxWidth: `${props.slot.maxWidthPx}px`,
+          }
+        : undefined;
+
   return (
     <div
       role="status"
       aria-live="polite"
       aria-atomic="false"
       data-voice-orb-cues
+      data-voice-orb-cues-side={side}
+      style={stackStyle}
       className={cn(
-        "pointer-events-none absolute z-0 flex max-w-[min(22rem,calc(100vw-1.5rem))] flex-col gap-1",
-        props.placement === "below" ? "top-full mt-10" : "bottom-full mb-1.5",
-        props.compact ? "left-0 items-start" : "left-1/2 -translate-x-1/2 items-center",
+        "pointer-events-none absolute z-0 flex flex-col gap-1",
+        side === "above" && "bottom-full mb-1.5 max-w-[min(22rem,calc(100vw-1.5rem))]",
+        side === "below" && "top-full mt-10 max-w-[min(22rem,calc(100vw-1.5rem))]",
+        side === "left" && "top-1 right-full mr-2 items-end",
+        side === "right" && "top-1 items-start",
+        (side === "above" || side === "below") &&
+          (props.compact ? "left-0 items-start" : "left-1/2 -translate-x-1/2 items-center"),
       )}
     >
       {capture ? (
@@ -542,11 +602,18 @@ function VoiceOrbCueStack(props: {
         </div>
       ) : null}
       {helperCues.map((cue) => {
-        const verb = cue.kind === "started" ? gt`Started` : gt`Sent to`;
+        const verb =
+          cue.kind === "started" ? gt`Started` : cue.kind === "queued" ? gt`Queued` : gt`Sent to`;
         const ref = cue.threadRef;
         const body = (
           <>
-            {cue.kind === "started" ? <PlusIcon aria-hidden /> : <ArrowUpRightIcon aria-hidden />}
+            {cue.kind === "started" ? (
+              <PlusIcon aria-hidden />
+            ) : cue.kind === "queued" ? (
+              <ClockIcon aria-hidden />
+            ) : (
+              <ArrowUpRightIcon aria-hidden />
+            )}
             <span className="shrink-0 font-semibold">{verb}</span>
             <span aria-hidden className="shrink-0 opacity-60">
               {" · "}
@@ -570,14 +637,16 @@ function VoiceOrbCueStack(props: {
               <Badge
                 variant="info"
                 size="control"
-                className="max-w-full transition-colors hover:bg-info/15 dark:hover:bg-info/24"
+                className="max-w-full transition-colors after:pointer-events-none hover:bg-info/15 dark:hover:bg-info/24"
                 render={
                   <button
                     type="button"
                     aria-label={
                       cue.kind === "started"
                         ? gt`Started · ${{ title: cue.title }}, open thread`
-                        : gt`Sent to · ${{ title: cue.title }}, open thread`
+                        : cue.kind === "queued"
+                          ? gt`Queued · ${{ title: cue.title }}, open thread`
+                          : gt`Sent to · ${{ title: cue.title }}, open thread`
                     }
                     onClick={() => {
                       clearHelperActionCue(cue.id);

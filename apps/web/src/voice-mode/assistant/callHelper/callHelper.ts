@@ -150,12 +150,12 @@ export interface CallHelperDeps {
   ) => void;
 }
 
-/** One confirmed start or send action run by the call helper, with its resolved thread title. */
+/** One confirmed start, send, or queued action run by the call helper, with its resolved thread title. */
 export interface CallHelperWorkAction {
-  readonly kind: "started" | "sent";
+  readonly kind: "started" | "sent" | "queued";
   readonly title: string;
   readonly threadId: string | null;
-  /** Resolves with the new thread's id once `actions.start` finishes, when `threadId` is null. */
+  /** Resolves with the new thread's id once `actions.start` finishes (including after dequeuing). */
   readonly threadIdReady?: Promise<string>;
 }
 
@@ -187,6 +187,8 @@ interface Request extends BoardRequest {
   thread: string;
   threadId: string | null;
   starting?: Promise<string>;
+  /** Resolves when a started or queued new thread gets its id, or rejects if starting fails. */
+  ready?: Promise<string>;
   state: RequestState;
   told: "started" | "no" | "yes";
   startedAtMs: number;
@@ -224,12 +226,12 @@ interface Did {
 
 const workActionsOf = (items: ReadonlyArray<Did>): CallHelperWorkAction[] =>
   items
-    .filter((d) => d.how !== "stop")
+    .filter((d) => d.how !== "stop" && d.r.state !== "failed")
     .map((d) => ({
-      kind: d.started ? "started" : "sent",
+      kind: d.r.state === "queued" ? "queued" : d.started ? "started" : "sent",
       title: d.r.thread,
       threadId: d.r.threadId,
-      ...(!d.r.threadId && d.r.starting ? { threadIdReady: d.r.starting } : {}),
+      ...(!d.r.threadId && d.r.ready ? { threadIdReady: d.r.ready } : {}),
     }));
 
 const NEW_TASK =
@@ -414,14 +416,27 @@ export function createCallHelper(deps: CallHelperDeps) {
     const run = ++r.run;
     r.made = true;
     const text = briefText(board(), r);
+    let resolveReady!: (threadId: string) => void;
+    let rejectReady!: (error: unknown) => void;
+    const ready = new Promise<string>((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+    // Avoid unhandled rejection when no caller observes `onActions`.
+    void ready.catch(() => {});
+    r.ready = ready;
     whenFree(r, () => {
       r.starting = actions.start({ title: r.thread, text });
       r.sending = r.starting;
       void r.starting.then(
         (threadId) => {
           r.threadId = threadId;
+          resolveReady(threadId);
         },
-        (error: unknown) => fail(r, run, error),
+        (error: unknown) => {
+          rejectReady(error);
+          fail(r, run, error);
+        },
       );
     });
   };

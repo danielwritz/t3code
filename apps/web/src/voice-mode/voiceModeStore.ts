@@ -146,7 +146,7 @@ export const HELPER_ACTION_CUE_MS = HELPER_ACTION_CUE_HOLD_MS + HELPER_ACTION_CU
 /** Maximum simultaneous Call Helper action cues; newest replaces oldest. */
 export const HELPER_ACTION_CUE_MAX = 2;
 
-export type VoiceHelperActionKind = "started" | "sent";
+export type VoiceHelperActionKind = "started" | "sent" | "queued";
 
 export interface VoiceHelperActionCue {
   readonly id: number;
