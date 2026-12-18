@@ -20,11 +20,48 @@ import {
 } from "../recording/evaluation";
 import { useVoiceModeStore } from "../voiceModeStore";
 import type { VoiceNarrationQueue } from "../voiceNarrationQueue";
+import type { CallHelperWorkAction } from "./callHelper/callHelper";
 import { appCallHelperHost } from "./callHelper/callHelperHost";
 import { createFastConversation } from "./voiceFastConversation";
 import { createNarrationSpeaker } from "./voiceNarrationSpeaker";
 import { withScreenSightConverse } from "../screenSight/screenSightApp";
 import { withCurrentGroup } from "./voiceStatusPort";
+
+/** Records quiet orb cues for confirmed Call Helper start/send actions on an active call. */
+export function recordHelperActionCues(
+  callId: string,
+  work: ReadonlyArray<CallHelperWorkAction>,
+): void {
+  if (work.length === 0) return;
+  const store = useVoiceModeStore.getState();
+  const session = store.sessions[callId];
+  if (!session) return;
+  const { environmentId } = session.threadRef;
+  for (const action of work) {
+    const threadRef = action.threadId
+      ? scopeThreadRef(environmentId, action.threadId as ThreadId)
+      : undefined;
+    const cueId = store.recordHelperActionCue({
+      kind: action.kind,
+      title: action.title,
+      callKey: callId,
+      ...(threadRef ? { threadRef } : {}),
+    });
+    if (cueId !== null && !threadRef && action.threadIdReady) {
+      void action.threadIdReady.then(
+        (threadId) => {
+          const current = useVoiceModeStore.getState();
+          if (!threadId || !(callId in current.sessions)) return;
+          current.attachHelperActionCueThread(
+            cueId,
+            scopeThreadRef(environmentId, threadId as ThreadId),
+          );
+        },
+        () => {},
+      );
+    }
+  }
+}
 
 export function createAppFastConversation(
   queue: Pick<VoiceNarrationQueue, "enqueue" | "stopThread" | "onStop">,
@@ -76,6 +113,9 @@ export function createAppFastConversation(
     onFirstPhrase: (callId) => traceCall(callId, "first-output"),
     onError: (callId, message) => traceCall(callId, "helper-error", undefined, message),
     onTiming: traceTiming,
-    onHelperActions: traceHelperActions,
+    onHelperActions: (callId, tags, work) => {
+      traceHelperActions(callId, tags);
+      recordHelperActionCues(callId, work);
+    },
   });
 }

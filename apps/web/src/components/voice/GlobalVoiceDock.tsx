@@ -2,8 +2,16 @@
 // composer (voiceOrbPlacement.ts), with a one-line caption. Clicking an orb mutes or unmutes that call; a muted orb
 // turns grey. Hover raises a small card (Mute, Hang up); the … button pins the full card.
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
-import { CameraIcon, EllipsisIcon, GripVerticalIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
+import {
+  ArrowUpRightIcon,
+  CameraIcon,
+  EllipsisIcon,
+  GripVerticalIcon,
+  PlusIcon,
+  RotateCcwIcon,
+} from "lucide-react";
 import {
   useEffect,
   useRef,
@@ -14,8 +22,10 @@ import {
 
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
 import { everythingDraftTarget, useEverythingThread } from "~/components/chat/duetEverything";
+import { resolveThreadOpenRoute } from "../../lib/sideChatPane";
 import { cn } from "~/lib/utils";
-import { useThreadShell } from "../../state/entities";
+import { readThreadShell, useThreadShell } from "../../state/entities";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   noteHumanCall,
   noteVisibleThread,
@@ -373,7 +383,7 @@ export function VoiceOrbCluster() {
         </VoiceOrbPopover>
       ) : null}
 
-      <ScreenCapturedPill compact={compact} placement={placement} />
+      <VoiceOrbCueStack compact={compact} placement={placement} />
 
       <div className="flex items-center gap-0.5 rounded-full bg-background/55 py-0.5 pr-1 pl-0.5 backdrop-blur-sm">
         <button
@@ -479,16 +489,24 @@ export function VoiceOrbCluster() {
   );
 }
 
-/** Short-lived confirmation shown near the voice orbs after Screen Sight attaches a picture. */
-function ScreenCapturedPill(props: {
+/**
+ * Shared short-lived confirmation area near the voice orbs: houses both the Screen captured pill
+ * and Call Helper's confirmed start/send cues in one stack so they never overlap each other or
+ * header/composer controls.
+ */
+function VoiceOrbCueStack(props: {
   readonly compact: boolean;
   readonly placement: "above" | "below";
 }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const capture = useVoiceModeStore((s) => s.screenSightCapture);
-  if (!capture) return null;
-  const count = capture.markCount;
-  const label =
+  const helperCues = useVoiceModeStore((s) => s.helperActionCues);
+  const clearHelperActionCue = useVoiceModeStore((s) => s.clearHelperActionCue);
+  if (!capture && helperCues.length === 0) return null;
+
+  const count = capture?.markCount ?? 0;
+  const captureLabel =
     count > 0
       ? gt`Screen captured · ${plural(
           { count },
@@ -498,21 +516,91 @@ function ScreenCapturedPill(props: {
           },
         )}`
       : gt`Screen captured`;
+
   return (
     <div
-      key={capture.id}
       role="status"
-      data-screen-sight-captured={String(count)}
+      aria-live="polite"
+      aria-atomic="false"
+      data-voice-orb-cues
       className={cn(
-        "pointer-events-none absolute z-0 flex max-w-[calc(100vw-1rem)] items-center overflow-hidden rounded-md bg-popover/95 shadow-sm ring-1 ring-border backdrop-blur-md",
+        "pointer-events-none absolute z-0 flex max-w-[min(22rem,calc(100vw-1.5rem))] flex-col gap-1",
         props.placement === "below" ? "top-full mt-10" : "bottom-full mb-1.5",
-        props.compact ? "left-0" : "left-1/2 -translate-x-1/2",
+        props.compact ? "left-0 items-start" : "left-1/2 -translate-x-1/2 items-center",
       )}
     >
-      <Badge variant="success" size="control">
-        <CameraIcon aria-hidden />
-        <span>{label}</span>
-      </Badge>
+      {capture ? (
+        <div
+          key={`capture-${capture.id}`}
+          data-screen-sight-captured={String(count)}
+          className="pointer-events-none flex max-w-full items-center overflow-hidden rounded-md bg-popover/95 shadow-sm ring-1 ring-border backdrop-blur-md"
+        >
+          <Badge variant="success" size="control" className="max-w-full">
+            <CameraIcon aria-hidden />
+            <span className="truncate">{captureLabel}</span>
+          </Badge>
+        </div>
+      ) : null}
+      {helperCues.map((cue) => {
+        const verb = cue.kind === "started" ? gt`Started` : gt`Sent to`;
+        const ref = cue.threadRef;
+        const body = (
+          <>
+            {cue.kind === "started" ? <PlusIcon aria-hidden /> : <ArrowUpRightIcon aria-hidden />}
+            <span className="shrink-0 font-semibold">{verb}</span>
+            <span aria-hidden className="shrink-0 opacity-60">
+              {" · "}
+            </span>
+            <span className="min-w-0 truncate text-foreground">{cue.title}</span>
+          </>
+        );
+        return (
+          <div
+            key={`helper-${cue.id}`}
+            data-voice-helper-cue={cue.kind}
+            data-voice-helper-cue-fading={cue.fading ? "true" : undefined}
+            className={cn(
+              "flex max-w-full items-center overflow-hidden rounded-md bg-popover/95 shadow-sm ring-1 ring-border backdrop-blur-md",
+              "animate-step-in transition-opacity duration-300 ease-out motion-reduce:animate-none",
+              cue.fading ? "pointer-events-none opacity-0" : "opacity-100",
+              ref && !cue.fading ? "pointer-events-auto" : "pointer-events-none",
+            )}
+          >
+            {ref ? (
+              <Badge
+                variant="info"
+                size="control"
+                className="max-w-full transition-colors hover:bg-info/15 dark:hover:bg-info/24"
+                render={
+                  <button
+                    type="button"
+                    aria-label={
+                      cue.kind === "started"
+                        ? gt`Started · ${{ title: cue.title }}, open thread`
+                        : gt`Sent to · ${{ title: cue.title }}, open thread`
+                    }
+                    onClick={() => {
+                      clearHelperActionCue(cue.id);
+                      void navigate({
+                        to: "/$environmentId/$threadId",
+                        params: buildThreadRouteParams(
+                          resolveThreadOpenRoute(ref, readThreadShell(ref), false),
+                        ),
+                      });
+                    }}
+                  />
+                }
+              >
+                {body}
+              </Badge>
+            ) : (
+              <Badge variant="info" size="control" className="max-w-full">
+                {body}
+              </Badge>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

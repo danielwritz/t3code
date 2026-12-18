@@ -137,6 +137,59 @@ function clearScreenSightCaptureTimer() {
   }
 }
 
+/** How long a Call Helper action cue holds near the voice orbs before fading out. */
+export const HELPER_ACTION_CUE_HOLD_MS = 3_500;
+/** Fade-out tail after the hold before the cue leaves the DOM. */
+export const HELPER_ACTION_CUE_FADE_MS = 300;
+/** Total lifetime of one Call Helper action cue (hold + fade). */
+export const HELPER_ACTION_CUE_MS = HELPER_ACTION_CUE_HOLD_MS + HELPER_ACTION_CUE_FADE_MS;
+/** Maximum simultaneous Call Helper action cues; newest replaces oldest. */
+export const HELPER_ACTION_CUE_MAX = 2;
+
+export type VoiceHelperActionKind = "started" | "sent";
+
+export interface VoiceHelperActionCue {
+  readonly id: number;
+  readonly kind: VoiceHelperActionKind;
+  readonly title: string;
+  readonly threadRef?: ScopedThreadRef;
+  readonly callKey?: string;
+  readonly createdAtMs: number;
+  /** True during the fade-out tail right before the cue clears. */
+  readonly fading: boolean;
+}
+
+interface HelperActionCueTimers {
+  hold: ReturnType<typeof setTimeout> | undefined;
+  remove: ReturnType<typeof setTimeout> | undefined;
+}
+
+let nextHelperActionCueId = 0;
+const helperActionCueTimers = new Map<number, HelperActionCueTimers>();
+
+function clearHelperActionCueTimer(id: number) {
+  const timers = helperActionCueTimers.get(id);
+  if (!timers) return;
+  if (timers.hold !== undefined) clearTimeout(timers.hold);
+  if (timers.remove !== undefined) clearTimeout(timers.remove);
+  helperActionCueTimers.delete(id);
+}
+
+function clearAllHelperActionCueTimers() {
+  for (const id of helperActionCueTimers.keys()) clearHelperActionCueTimer(id);
+}
+
+function isSameHelperActionCue(
+  a: Pick<VoiceHelperActionCue, "kind" | "title" | "threadRef">,
+  b: Pick<VoiceHelperActionCue, "kind" | "title" | "threadRef">,
+): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.threadRef && b.threadRef) {
+    return scopedThreadKey(a.threadRef) === scopedThreadKey(b.threadRef);
+  }
+  return a.title.trim().toLowerCase() === b.title.trim().toLowerCase();
+}
+
 /** The fast helper is deciding, the words stayed in the call, or they went on to the thread. */
 export type VoiceWordsHandled =
   | { readonly to: "helper" }
@@ -204,6 +257,8 @@ export interface VoiceModeState {
   readonly stitchFlushRequest: number;
   /** Short-lived confirmation shown near the voice orbs after Screen Sight attaches a picture. */
   readonly screenSightCapture: VoiceScreenSightCapture | null;
+  /** Short-lived confirmations shown near the voice orbs when Call Helper starts or sends work. */
+  readonly helperActionCues: ReadonlyArray<VoiceHelperActionCue>;
 
   joinThread: (input: {
     readonly threadRef: ScopedThreadRef;
@@ -296,6 +351,16 @@ export interface VoiceModeState {
     readonly markCount: number;
   }) => void;
   clearScreenSightCapture: (id?: number) => void;
+  /** Shows a quiet fade-away cue near the voice orbs for a confirmed Call Helper start/send. */
+  recordHelperActionCue: (input: {
+    readonly kind: VoiceHelperActionKind;
+    readonly title: string;
+    readonly threadRef?: ScopedThreadRef;
+    readonly callKey?: string;
+  }) => number | null;
+  /** Attaches the created thread's ref to an active `Started` cue once its id is known. */
+  attachHelperActionCueThread: (id: number, threadRef: ScopedThreadRef) => void;
+  clearHelperActionCue: (id?: number) => void;
   resetAllForTests: () => void;
 }
 
@@ -520,6 +585,7 @@ function createInitialRuntimeState() {
     stitchPending: false,
     stitchFlushRequest: 0,
     screenSightCapture: null as VoiceScreenSightCapture | null,
+    helperActionCues: [] as ReadonlyArray<VoiceHelperActionCue>,
   };
 }
 
@@ -617,13 +683,27 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
         };
       }
 
-      if (nextOrder.length === 0) clearScreenSightCaptureTimer();
+      let nextHelperCues = state.helperActionCues;
+      if (nextOrder.length === 0) {
+        clearScreenSightCaptureTimer();
+        clearAllHelperActionCueTimers();
+        nextHelperCues = [];
+      } else if (state.helperActionCues.some((cue) => cue.callKey === threadKey)) {
+        nextHelperCues = state.helperActionCues.filter((cue) => {
+          if (cue.callKey === threadKey) {
+            clearHelperActionCueTimer(cue.id);
+            return false;
+          }
+          return true;
+        });
+      }
       return {
         sessions: nextSessions,
         sessionOrder: nextOrder,
         transferredFrom:
           nextOrder.length === 0 ? {} : withoutTransfersInvolving(state.transferredFrom, threadKey),
         micTargetKey: nextMicTarget,
+        helperActionCues: nextHelperCues,
         ...(handsMicOn ? micMutedPatch(true) : {}),
         ...(nextOrder.length === 0
           ? {
@@ -682,6 +762,9 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
       sessionOrder: state.sessionOrder.map((id) => (id === fromKey ? toKey : id)),
       transferredFrom: nextTransferredFrom,
       micTargetKey: micMoves ? toKey : state.micTargetKey,
+      helperActionCues: state.helperActionCues.map((cue) =>
+        cue.callKey === fromKey ? { ...cue, callKey: toKey } : cue,
+      ),
     });
     return { ok: true, threadKey: toKey };
   },
@@ -699,6 +782,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
 
   leaveAll: () => {
     clearScreenSightCaptureTimer();
+    clearAllHelperActionCueTimers();
     set(() => createInitialRuntimeState());
   },
 
@@ -923,10 +1007,112 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
     });
   },
 
+  recordHelperActionCue: ({ kind, title, threadRef, callKey }) => {
+    const cleanTitle = title.trim();
+    if (!cleanTitle) return null;
+    const incoming = {
+      kind,
+      title: cleanTitle,
+      ...(threadRef ? { threadRef } : {}),
+    };
+    const nowMs = Date.now();
+    let cueId = 0;
+
+    set((state) => {
+      const existingIndex = state.helperActionCues.findIndex((cue) =>
+        isSameHelperActionCue(cue, incoming),
+      );
+      if (existingIndex >= 0) {
+        const existing = state.helperActionCues[existingIndex]!;
+        cueId = existing.id;
+        clearHelperActionCueTimer(cueId);
+        const refreshed: VoiceHelperActionCue = {
+          id: cueId,
+          kind,
+          title: cleanTitle,
+          ...(threadRef
+            ? { threadRef }
+            : existing.threadRef
+              ? { threadRef: existing.threadRef }
+              : {}),
+          ...(callKey ? { callKey } : existing.callKey ? { callKey: existing.callKey } : {}),
+          createdAtMs: nowMs,
+          fading: false,
+        };
+        const rest = state.helperActionCues.filter((_, index) => index !== existingIndex);
+        return { helperActionCues: [...rest, refreshed] };
+      }
+
+      cueId = ++nextHelperActionCueId;
+      const added: VoiceHelperActionCue = {
+        id: cueId,
+        kind,
+        title: cleanTitle,
+        ...(threadRef ? { threadRef } : {}),
+        ...(callKey ? { callKey } : {}),
+        createdAtMs: nowMs,
+        fading: false,
+      };
+      const combined = [...state.helperActionCues, added];
+      if (combined.length > HELPER_ACTION_CUE_MAX) {
+        const overflow = combined.length - HELPER_ACTION_CUE_MAX;
+        for (const evicted of combined.slice(0, overflow)) {
+          clearHelperActionCueTimer(evicted.id);
+        }
+        return { helperActionCues: combined.slice(overflow) };
+      }
+      return { helperActionCues: combined };
+    });
+
+    const hold = setTimeout(() => {
+      set((state) => {
+        const index = state.helperActionCues.findIndex((cue) => cue.id === cueId);
+        if (index < 0 || state.helperActionCues[index]!.fading) return state;
+        const next = state.helperActionCues.slice();
+        next[index] = { ...next[index]!, fading: true };
+        return { helperActionCues: next };
+      });
+    }, HELPER_ACTION_CUE_HOLD_MS);
+    const remove = setTimeout(() => {
+      helperActionCueTimers.delete(cueId);
+      get().clearHelperActionCue(cueId);
+    }, HELPER_ACTION_CUE_MS);
+    helperActionCueTimers.set(cueId, { hold, remove });
+    return cueId;
+  },
+
+  attachHelperActionCueThread: (id, threadRef) => {
+    set((state) => {
+      const index = state.helperActionCues.findIndex((cue) => cue.id === id);
+      if (index < 0) return state;
+      const current = state.helperActionCues[index]!;
+      if (current.threadRef && scopedThreadKey(current.threadRef) === scopedThreadKey(threadRef)) {
+        return state;
+      }
+      const next = state.helperActionCues.slice();
+      next[index] = { ...current, threadRef };
+      return { helperActionCues: next };
+    });
+  },
+
+  clearHelperActionCue: (id) => {
+    set((state) => {
+      if (id === undefined) {
+        clearAllHelperActionCueTimers();
+        return state.helperActionCues.length === 0 ? state : { helperActionCues: [] };
+      }
+      clearHelperActionCueTimer(id);
+      const next = state.helperActionCues.filter((cue) => cue.id !== id);
+      return next.length === state.helperActionCues.length ? state : { helperActionCues: next };
+    });
+  },
+
   resetAllForTests: () => {
     nextCallSeq = 0;
     nextScreenSightCaptureId = 0;
+    nextHelperActionCueId = 0;
     clearScreenSightCaptureTimer();
+    clearAllHelperActionCueTimers();
     set(() => ({
       settings: DEFAULT_VOICE_MODE_SETTINGS,
       ...createInitialRuntimeState(),
