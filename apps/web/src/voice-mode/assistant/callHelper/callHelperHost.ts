@@ -137,7 +137,8 @@ export const isHubCall = (call: ScopedThreadRef, everything: ScopedThreadRef | n
 
 /**
  * The board's threads: the call project's, waiting and working ones first, then the newest. A hub
- * call adds the busy ones from the environment's other projects, each with its project's name.
+ * call adds the busy ones from the environment's other projects, sorted the same way, each with
+ * its project's name.
  */
 export function boardThreads(
   shells: ReadonlyArray<EnvironmentThreadShell>,
@@ -161,6 +162,7 @@ export function boardThreads(
   if (!options.crossProject) return here;
   const elsewhere = listed
     .filter((shell) => shell.projectId !== projectId && !isSettled(shell) && rank(shell) < 2)
+    .toSorted((a, b) => rank(a) - rank(b))
     .slice(0, OTHER_PROJECT_THREADS)
     .map((shell) => {
       const project = plain(options.projectTitle?.(shell.projectId)?.trim() ?? "");
