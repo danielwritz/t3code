@@ -176,6 +176,8 @@ export interface FastConversationDeps {
   readonly onTiming?: (event: VoiceTimingEvent) => void;
   /** Present when this window can run the call helper. */
   readonly callHelper?: CallHelperHost;
+  /** The "Second look" setting, read at each helper turn. */
+  readonly secondLook?: () => boolean;
 }
 
 /** "handoff" and "failed" both send the words to the thread as today. */
@@ -312,6 +314,7 @@ export function createFastConversation(deps: FastConversationDeps) {
           timeZone,
         }),
       onError: (message) => deps.onError?.(call.callId, message),
+      secondLook: () => deps.secondLook?.() === true,
     });
     call.running = { core, close: actions.close };
     callsWithHelper.set(call.callId, core);

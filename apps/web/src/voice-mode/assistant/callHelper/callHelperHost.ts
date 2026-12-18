@@ -32,7 +32,14 @@ import {
 } from "../../../state/threads";
 import { DEFAULT_INTERACTION_MODE } from "../../../types";
 import type { CallHelperHost } from "../voiceFastConversation";
-import type { ThreadSettled } from "./callHelper";
+import type { LookSettled, ThreadSettled } from "./callHelper";
+import {
+  changesWork,
+  forgetSecondLookRun,
+  markSecondLookRun,
+  secondLookRuns,
+  takesOtherWords,
+} from "./callHelperSecondLook";
 
 /** A finished turn's reply may still be loading; past this the helper hears what is there. */
 const REPLY_WAIT_MS = 10_000;
@@ -232,6 +239,99 @@ function watchTurn(
   return stop;
 }
 
+/**
+ * Where the run that note `messageId` started stands: not there yet (null), still going, or how
+ * it ended. A run that also took the user's own words is theirs, and the look ends with nothing.
+ */
+export function lookRunOutcome(
+  thread: {
+    readonly runs: ReadonlyArray<{
+      readonly id: string;
+      readonly userMessageId: string;
+      readonly status: string;
+    }>;
+    readonly messages: Parameters<typeof takesOtherWords>[0];
+  },
+  messageId: string,
+) {
+  const run = thread.runs.find((r) => r.userMessageId === messageId);
+  if (!run) return null;
+  const state = takesOtherWords(thread.messages, run.id, messageId)
+    ? ("steered" as const)
+    : run.status === "waiting"
+      ? ("waiting" as const)
+      : BUSY.has(run.status)
+        ? ("busy" as const)
+        : run.status === "completed"
+          ? ("completed" as const)
+          : ("failed" as const);
+  return { runId: run.id, state };
+}
+
+/**
+ * Calls `settled` once, when the run that message `messageId` started has ended. A queued note
+ * waits behind a busy turn, so it is found by its own message, never by "the next run".
+ */
+function watchMessageRun(
+  ref: ScopedThreadRef,
+  messageId: MessageId,
+  settled: (outcome: LookSettled) => void,
+): () => void {
+  let done = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const stops: Array<() => void> = [];
+  const stop = () => {
+    done = true;
+    if (timer) clearTimeout(timer);
+    for (const s of stops.splice(0)) s();
+  };
+  let runId: string | null = null;
+  /** The note's run sent, started or stopped work; reading threads does not count. */
+  const acted = () =>
+    appAtomRegistry
+      .get(environmentThreadDetails.quietVisibleTurnItemsAtom(ref))
+      .some(({ item }) => item.runId === runId && changesWork(item));
+  const finish = (outcome: ThreadSettled) => {
+    if (done) return;
+    const used = acted();
+    stop();
+    settled({ ...outcome, text: plain(outcome.text), acted: used });
+  };
+  const check = () => {
+    if (done) return;
+    const projection = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref))?.projection;
+    const run = projection ? lookRunOutcome(projection, messageId) : null;
+    if (!run) return;
+    runId = run.runId;
+    if (run.state === "steered") {
+      forgetSecondLookRun(run.runId);
+      return finish({ kind: "done", text: "" });
+    }
+    markSecondLookRun(run.runId);
+    if (run.state === "waiting") {
+      const shell = readThreadShell(ref);
+      if (shell?.hasPendingApprovals || shell?.hasPendingUserInput)
+        finish({ kind: "approval", text: "" });
+      return;
+    }
+    if (run.state === "busy") return;
+    const text = readReply(ref, run.runId);
+    if (run.state === "failed") return finish({ kind: "failed", text: text ?? "" });
+    if (text?.trim()) return finish({ kind: "done", text });
+    timer ??= setTimeout(
+      () => finish({ kind: "done", text: readReply(ref, run.runId) ?? "" }),
+      REPLY_WAIT_MS,
+    );
+  };
+  stops.push(
+    appAtomRegistry.subscribe(environmentThreadDetails.quietVisibleTurnItemsAtom(ref), check, {
+      immediate: true,
+    }),
+  );
+  stops.push(subscribeAtomChanges(environmentThreadDetails.threadAtom(ref), check));
+  return stop;
+}
+
 /** The real host: one per call, closed with it. */
 export const appCallHelperHost =
   (open: (ref: ScopedThreadRef) => void): CallHelperHost =>
@@ -295,6 +395,32 @@ export const appCallHelperHost =
           },
         });
       },
+      async look(text) {
+        const shell = readThreadShell(callRef);
+        if (!shell) throw new Error("The call's thread is not loaded.");
+        const messageId = newMessageId();
+        let stop: () => void = () => {};
+        const settledTurn = new Promise<LookSettled>((resolve) => {
+          stop = watchMessageRun(callRef, messageId, (outcome) => {
+            watches.delete(stop);
+            resolve(outcome);
+          });
+          watches.add(stop);
+        });
+        try {
+          // Queued, never steered: the note waits for a running turn and leaves it alone.
+          await run(threadEnvironment.startTurn, {
+            environmentId,
+            input: sendTurnInput(shell, text, messageId, new Date().toISOString()),
+          });
+        } catch (error) {
+          stop();
+          watches.delete(stop);
+          throw error;
+        }
+        return settledTurn;
+      },
+      link: (threadId) => `t3-thread://v2/${environmentId}/${threadId}`,
       follow(threadId) {
         const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
         const shell = readThreadShell(ref);
@@ -308,9 +434,17 @@ export const appCallHelperHost =
         return projectId ? boardThreads(readThreadShells(), environmentId, projectId) : [];
       },
       latestReply() {
+        const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(callRef));
+        // A second look's reply is not news of the thread's own work.
+        const looks = thread ? secondLookRuns(thread.projection) : new Set<string>();
         const reply = appAtomRegistry
           .get(environmentThreadDetails.quietVisibleTurnItemsAtom(callRef))
-          .findLast(({ item }) => item.type === "assistant_message" && item.delivery !== "async");
+          .findLast(
+            ({ item }) =>
+              item.type === "assistant_message" &&
+              item.delivery !== "async" &&
+              !looks.has(item.runId ?? ""),
+          );
         if (!reply) return null;
         const text = appAtomRegistry.get(
           environmentThreadDetails.assistantMessageTextAtom(callRef, reply.item.id),

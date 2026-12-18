@@ -604,6 +604,14 @@ export function VoiceSettingsPopover(props: {
                   onCheckedChange={(checked) => updateSettings({ callHelper: checked })}
                 />
               ) : null}
+              {callHelperSupported && settings.fastConversation && settings.callHelper ? (
+                <ToggleRow
+                  label={gt`Second look`}
+                  description={gt`On the Everything call, the main thread checks each job the helper hands out and fixes a wrong one.`}
+                  checked={settings.secondLook}
+                  onCheckedChange={(checked) => updateSettings({ secondLook: checked })}
+                />
+              ) : null}
               {fastConversationSupported &&
               settings.fastConversation &&
               availableVoices.length > 0 ? (

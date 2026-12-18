@@ -39,6 +39,7 @@ import { useVoiceModeStore, voiceDeliveryRef, type VoiceThreadSession } from "./
 import type { VoiceNarrationQueue } from "./voiceNarrationQueue";
 import { playSoftVoiceChime, voiceNarrationQueue } from "./voiceNarrationQueue";
 import { capWhisperText, StreamingSentenceExtractor } from "./voiceTextFormatter";
+import { secondLookRuns } from "./assistant/callHelper/callHelperSecondLook";
 import { helperSpeaksForCall, type FastConversation } from "./assistant/voiceFastConversation";
 import { createAppFastConversation } from "./assistant/voiceFastConversationHost";
 import { fastConversationCalls } from "./assistant/voiceFastSupport";
@@ -362,7 +363,11 @@ function VoiceThreadWatcher({
     const currentSession = store.sessions[threadKey];
     if (!currentSession) return;
 
-    const isRunActive = projection.runs.some((run) => RUNNING_STATUSES.has(run.status));
+    // A second look reaches the call only through the call helper: never read out or whispered.
+    const lookRuns = secondLookRuns(projection);
+    const isRunActive = projection.runs.some(
+      (run) => RUNNING_STATUSES.has(run.status) && !lookRuns.has(run.id),
+    );
     noteThreadActivity(threadKey, projection.turnItems, isRunActive);
     const pendingRequests = projection.runtimeRequests.filter((req) => req.status === "pending");
 
@@ -411,7 +416,8 @@ function VoiceThreadWatcher({
 
       const chunks = item.streaming ? extractor.push(item.text) : extractor.flush(item.text);
       // Work the call helper sent here comes back through the helper, so it is not read out twice.
-      const toHelper = helperSpeaksForCall(threadKey, threadRef.threadId);
+      const toHelper =
+        lookRuns.has(item.runId ?? "") || helperSpeaksForCall(threadKey, threadRef.threadId);
       // Cut the whisper first so the real reply starts at full voice without waiting for it.
       if (chunks.length > 0) drivers.narrationQueue.stopWhispersForThread(threadKey);
       for (const sentence of toHelper ? [] : chunks) {
@@ -526,7 +532,7 @@ function VoiceThreadWatcher({
         item.streaming || item.textOmitted === true
           ? extractor.push(item.text)
           : extractor.flush(item.text);
-      if (canWhisper && !catchingUp) {
+      if (canWhisper && !catchingUp && !lookRuns.has(item.runId ?? "")) {
         for (const sentence of chunks) {
           drivers.narrationQueue.enqueue({
             threadKey,

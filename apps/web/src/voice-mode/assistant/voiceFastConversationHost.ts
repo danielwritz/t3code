@@ -26,6 +26,7 @@ export function createAppFastConversation(
 ) {
   return createFastConversation({
     callHelper: appCallHelperHost(openThread),
+    secondLook: () => useVoiceModeStore.getState().settings.secondLook,
     converse: recordConverse((environmentId, payload, signal) => {
       const prepared = readPreparedConnection(environmentId as EnvironmentId);
       if (!prepared) return Promise.reject(new Error("Environment is disconnected."));

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, fakeTimers, render } from "../../test/render";
 import { moveVoiceCallBySpeech } from "./voiceCallIntents";
+import { SECOND_LOOK_HEADER } from "./assistant/callHelper/callHelperSecondLook";
 import { DIRECT_AUDIO_BRIEF_PROMPT } from "./voiceMessageFormat";
 import type { VoiceMicCaptureConfig } from "./voiceMicCapture";
 import { VoiceModeRuntime, type VoiceRuntimeDrivers } from "./VoiceModeRuntime";
@@ -33,11 +34,23 @@ function makeProjection(input: {
     readonly startedAt?: string;
     readonly completedAt?: string | null;
     readonly updatedAt?: string;
+    readonly runId?: string;
+  }>;
+  readonly runs?: ReadonlyArray<{
+    readonly id: string;
+    readonly userMessageId: string;
+    readonly status: string;
+  }>;
+  readonly messages?: ReadonlyArray<{
+    readonly id: string;
+    readonly role: string;
+    readonly text: string;
   }>;
 }) {
   return {
     thread: { title: "Voice Thread", modelSelection: null },
-    runs: [],
+    runs: input.runs ?? [],
+    messages: input.messages ?? [],
     runtimeRequests: [],
     subagents: [],
     turnItems: input.turnItems,
@@ -468,6 +481,57 @@ describe("VoiceModeRuntime regressions", () => {
       expect(text).not.toContain("memo");
       expect(text).not.toContain("Water per day");
     }
+  });
+
+  it("never reads out or whispers the call helper's second look, even once its turn ends", async () => {
+    using harness = createTestHarness();
+    harness.setProjection(makeProjection({ turnItems: [] }));
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+    const messages = [
+      { id: "note-1", role: "user", text: `${SECOND_LOOK_HEADER}\nHeard: "Water the garden"` },
+    ];
+    const show = async (
+      status: string,
+      ...turnItems: Parameters<typeof makeProjection>[0]["turnItems"][number][]
+    ) => {
+      const runs = [{ id: "run-look", userMessageId: "note-1", status }];
+      harness.setProjection(makeProjection({ turnItems, runs, messages }));
+      await screen.rerender(<VoiceModeRuntime drivers={harness.drivers} />);
+    };
+    const thought = {
+      id: "think-look",
+      type: "reasoning",
+      ordinal: 5,
+      text: "Checking the garden job. It looks right. Done",
+      streaming: true,
+      runId: "run-look",
+    } as const;
+    await show("running", thought);
+    // The reply settles after the run: the last sentence is where a one-word reply would leak.
+    await show(
+      "completed",
+      { ...thought, streaming: false },
+      {
+        id: "look-reply",
+        type: "assistant_message",
+        ordinal: 6,
+        text: "Fine.",
+        streaming: false,
+        runId: "run-look",
+      },
+    );
+    expect(harness.enqueueSpy).not.toHaveBeenCalled();
+
+    await show("completed", {
+      id: "reply-2",
+      type: "assistant_message",
+      ordinal: 7,
+      text: "The lamps are on.",
+      streaming: false,
+      runId: "run-2",
+    });
+    expect(harness.enqueueSpy.mock.calls.map(([item]) => item.text)).toEqual(["The lamps are on."]);
   });
 
   it("stops narration when the user starts talking, even without the barge-in flag (#22)", async () => {

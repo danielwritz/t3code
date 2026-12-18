@@ -187,6 +187,10 @@ export interface NewsItem {
   readonly req: string;
   readonly kind: "done" | "question" | "failed";
   readonly line: string;
+  /** Set on a second look's reply: the jobs it is about and when they started. */
+  readonly about?: string;
+  /** The second look changed work itself; otherwise it changed nothing and may ask the user. */
+  readonly fixed?: boolean;
 }
 
 /** What came in from threads since the helper last spoke. Not the user's words. */
@@ -199,6 +203,15 @@ export function newsBlock(
   },
 ): string {
   const rows = items.map((n) => {
+    if (n.about) {
+      const end = /[.!?]$/.test(n.line) ? "" : ".";
+      if (n.fixed) {
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+        return `- ${n.req} the main thread "${input.title}" checked your reading of ${n.about} and corrected it: "${n.line}"${end} The main thread made this change; no other thread reported it. Say it once as your own, the job's name first.`;
+      }
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+      return `- ${n.req} the main thread "${input.title}" checked your reading of ${n.about} and changed nothing. It says: "${n.line}"${end} If that asks the user something, ask it once as your own question, the job's name first; otherwise say it once.`;
+    }
     const r = input.requests.find((q) => q.id === n.req);
     const what =
       n.kind === "done"

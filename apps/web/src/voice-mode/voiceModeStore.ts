@@ -76,6 +76,8 @@ export interface VoiceModeSettings {
    * in one voice. It needs a server that has it; off keeps today's fast helper.
    */
   readonly callHelper: boolean;
+  /** With the call helper on: the Everything call's main thread checks each job handed out. */
+  readonly secondLook: boolean;
   /** The fast helper's own voice; "" picks one that differs from the thread's. */
   readonly fastHelperVoice: string;
   /** Saves call sound, words and timings in this window's own storage on this PC (#47). */
@@ -297,6 +299,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   perThreadOrb: {},
   fastConversation: false,
   callHelper: true,
+  secondLook: false,
   fastHelperVoice: "",
   recordCalls: false,
 };
@@ -403,6 +406,7 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
         : DEFAULT_VOICE_MODE_SETTINGS.whisperThinking,
     fastConversation: obj.fastConversation === true,
     callHelper: obj.callHelper !== false,
+    secondLook: obj.secondLook === true,
     fastHelperVoice: typeof obj.fastHelperVoice === "string" ? obj.fastHelperVoice : "",
     recordCalls: obj.recordCalls === true,
     perThreadVoice,

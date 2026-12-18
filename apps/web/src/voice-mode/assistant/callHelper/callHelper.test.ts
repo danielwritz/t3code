@@ -5,19 +5,28 @@ import {
   createCallHelper,
   readThreadReply,
   type CallHelperActions,
+  type CallHelperThread,
+  type LookSettled,
 } from "./callHelper";
+import { SECOND_LOOK_HEADER } from "./callHelperSecondLook";
 import type { TalkLine } from "./callHelperWords";
 
 /** A call on "Garden plan" whose helper replies come from `script`, by turn. */
 function setup(
   script: Array<string | Error>,
   talk: TalkLine[] = [],
-  listed = [
+  listed: CallHelperThread[] = [
     { threadId: "garden", title: "Garden plan" },
     { threadId: "kites", title: "Kite club", state: "idle" },
   ],
+  extra: {
+    readonly callThread?: CallHelperThread;
+    readonly look?: CallHelperActions["look"];
+    readonly secondLook?: boolean;
+  } = {},
 ) {
   const followed: string[] = [];
+  const errors: string[] = [];
   const contexts: string[] = [];
   const started: Array<{ title: string; text: string }> = [];
   const sent: Array<Parameters<CallHelperActions["send"]>[0]> = [];
@@ -32,7 +41,7 @@ function setup(
     sent.push(input);
   });
   const helper = createCallHelper({
-    callThread: { threadId: "garden", title: "Garden plan" },
+    callThread: extra.callThread ?? { threadId: "garden", title: "Garden plan" },
     converse: async ({ context }) => {
       contexts.push(context);
       const next = script.shift();
@@ -46,15 +55,53 @@ function setup(
       threads: () => listed,
       latestReply: () => null,
       follow: (threadId) => followed.push(threadId),
+      ...(extra.look ? { look: extra.look, link: (threadId: string) => `link:${threadId}` } : {}),
     },
     announce: (text) => said.push(text),
     busy: () => false,
     talk: () => talk,
     now: () => vi.getMockedSystemTime()?.getTime() ?? 0,
     clock: () => "9:15 AM",
+    onError: (message) => errors.push(message),
+    ...(extra.secondLook === undefined ? {} : { secondLook: () => extra.secondLook === true }),
   });
   const say = (words: string) => helper.respond(words, new AbortController().signal);
-  return { helper, say, contexts, started, sent, start, send, opened, said, followed };
+  return { helper, say, contexts, started, sent, start, send, opened, said, followed, errors };
+}
+
+/** A hub call on "Everything" with the second look on; each note's reply is held for the test. */
+function hub(
+  script: Array<string | Error>,
+  options: { readonly secondLook?: boolean; readonly title?: string } = {},
+) {
+  const events: string[] = [];
+  const notes: Array<{ text: string; reply: PromiseWithResolvers<LookSettled> }> = [];
+  const look = vi.fn<NonNullable<CallHelperActions["look"]>>(async (text) => {
+    events.push("look");
+    const reply = Promise.withResolvers<LookSettled>();
+    notes.push({ text, reply });
+    return reply.promise;
+  });
+  const title = options.title ?? "Everything";
+  const call = setup(
+    script,
+    [],
+    [
+      { threadId: "hub", title },
+      { threadId: "kites", title: "Kite club", state: "idle" },
+    ],
+    { callThread: { threadId: "hub", title }, look, secondLook: options.secondLook ?? true },
+  );
+  call.start.mockImplementation(async (input) => {
+    events.push(`start:${input.title}`);
+    call.started.push(input);
+    return `thread-${call.started.length}`;
+  });
+  call.send.mockImplementation(async (input) => {
+    events.push(`send:${input.threadId}`);
+    call.sent.push(input);
+  });
+  return { ...call, events, notes, look };
 }
 
 beforeEach(() => {
@@ -470,5 +517,232 @@ describe("call helper", () => {
     });
     expect(readThreadReply({ kind: "approval", text: "" }).state).toBe("question");
     expect(readThreadReply({ kind: "done", text: "" }).state).toBe("failed");
+  });
+});
+
+describe("call helper second look", () => {
+  it("sends one note per turn after its jobs, with the words, each thread's link and the time", async () => {
+    const call = hub(['{work in "Kite club" "Sunday wind"} {work new "lamp list"} On it.']);
+    const words = "Ask the kite club about Sunday's wind and make a lamp list";
+    expect(await call.say(words)).toEqual({ speech: "On it.", hold: false, handoff: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call.events).toEqual(["send:kites", "start:Lamp list", "look"]);
+    const note = call.notes[0]?.text ?? "";
+    expect(note.startsWith(SECOND_LOOK_HEADER)).toBe(true);
+    expect(note).toContain(`Heard at 9:15 AM, exactly as transcribed: "${words}"`);
+    expect(note).toContain(
+      '- Gave the job to the existing thread "Kite club" (link:kites), topic "Sunday wind".',
+    );
+    expect(note).toContain(
+      '- Started a new thread "Lamp list" (link:thread-1), topic "lamp list".',
+    );
+    expect(note).toContain("do not do the jobs yourself and do not start them again.");
+    // A correction starts with the job, never a thread's name.
+    expect(note).toContain(
+      'never a thread\'s name, like: "Sunday wind: I moved it to the right thread."',
+    );
+    // The note carries no call note, so it must not read as the end of the call.
+    expect(note).toContain("The voice call is still on.");
+    expect(note).not.toContain("It got:");
+    // The note is no request of the user's: nothing on the board, nothing said.
+    expect(call.helper.requests().map((r) => r.topic)).toEqual(["Sunday wind", "lamp list"]);
+    expect(call.said).toEqual([]);
+  });
+
+  it("names the words a thread got only when the turn was split between threads", async () => {
+    const call = hub([
+      '{work new "lamp list"} On it.',
+      '{work same R1 "only brass lamps"} {work in "Kite club" "kite tails"} On it.',
+    ]);
+    await call.say("Make a lamp list");
+    await vi.advanceTimersByTimeAsync(0);
+    await call.say("Brass lamps only, and ask the kite club about tails");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call.notes).toHaveLength(2);
+    expect(call.notes[1]?.text).toContain(
+      '- Sent more words to its earlier request in "Lamp list" (link:thread-1), topic "lamp list".\n  It got: "only brass lamps"',
+    );
+  });
+
+  it("sends an ask with no owner to the main thread as a real request, with no note", async () => {
+    const call = hub([
+      '{work in "Everything" "next priorities"} On it.',
+      "Glad it helps.",
+      "{quiet}",
+    ]);
+    await call.say("What should I do next?");
+    await call.say("Thanks");
+    await call.say("And the");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(call.contexts[0]).toContain("or for an ask with no clear owner");
+    expect(call.helper.requests()).toEqual([
+      expect.objectContaining({ topic: "next priorities", main: true, state: "working" }),
+    ]);
+    expect(call.sent.map((s) => s.threadId)).toEqual(["hub"]);
+    expect(call.look).not.toHaveBeenCalled();
+  });
+
+  it("says nothing and tells no news when the main thread answers with the fixed word", async () => {
+    const call = hub([
+      '{work new "lamp list"} On it.',
+      '{work new "bird book"} On it.',
+      '{work new "fern spray"} On it.',
+    ]);
+    await call.say("Make a lamp list");
+    await call.say("Find a bird book");
+    await call.say("Mix a fern spray");
+    await vi.advanceTimersByTimeAsync(0);
+    call.notes[0]?.reply.resolve({ kind: "done", text: "Fine.", acted: false });
+    call.notes[1]?.reply.resolve({ kind: "done", text: " “fine!” ", acted: false });
+    // A look the user's own words were steered into ends with nothing to tell.
+    call.notes[2]?.reply.resolve({ kind: "done", text: "", acted: false });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(call.said).toEqual([]);
+    expect(call.contexts).toHaveLength(3);
+  });
+
+  it("treats a reply that only starts with the fixed word as a correction", async () => {
+    const call = hub([
+      '{work new "lamp list"} On it.',
+      "{told S1} Lamp list: the name was wrong, it is the brass lamp list.",
+    ]);
+    await call.say("Make a lamp list");
+    await vi.advanceTimersByTimeAsync(0);
+    call.notes[0]?.reply.resolve({
+      kind: "done",
+      text: "Wrong name.\nFine, but the lamp list is the brass lamp list.",
+      acted: true,
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.contexts.at(-1)).toContain(
+      'and corrected it: "Fine, but the lamp list is the brass lamp list."',
+    );
+    expect(call.said).toEqual(["Lamp list: the name was wrong, it is the brass lamp list."]);
+  });
+
+  it("tells a correction once, as news that names the job, even after later turns", async () => {
+    const call = hub([
+      '{work new "weather check"} On it.',
+      "Nothing else is open.",
+      "Sure.",
+      "{told S1} Weather check: moved to the garden thread.",
+    ]);
+    await call.say("Check tomorrow's weather");
+    await vi.advanceTimersByTimeAsync(0);
+    await call.say("What else is open?");
+    await call.say("Good.");
+    call.notes[0]?.reply.resolve({
+      kind: "done",
+      text: "Weather check: I moved it to the garden thread.",
+      acted: true,
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.contexts.at(-1)).toContain(
+      'S1 the main thread "Everything" checked your reading of "weather check" in "Weather check" (from 9:15 AM) and corrected it: "Weather check: I moved it to the garden thread." The main thread made this change; no other thread reported it.',
+    );
+    expect(call.said).toEqual(["Weather check: moved to the garden thread."]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(call.said).toHaveLength(1);
+    expect(call.contexts).toHaveLength(4);
+  });
+
+  it("asks once when the second look changed nothing, and leaves the answer to the user", async () => {
+    const call = hub([
+      '{work new "lamp list"} On it.',
+      "{told S1} Lamp list: which thread should do it?",
+      "{told R1} The lamp list is ready.",
+      "Sure.",
+    ]);
+    await call.say("Make a lamp list");
+    await vi.advanceTimersByTimeAsync(0);
+    call.notes[0]?.reply.resolve({
+      kind: "done",
+      text: "Lamp list: which thread should do it?",
+      acted: false,
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.contexts.at(-1)).toContain(
+      'and changed nothing. It says: "Lamp list: which thread should do it?" If that asks the user something',
+    );
+    expect(call.said).toEqual(["Lamp list: which thread should do it?"]);
+    // The job's own result comes in before the user answers; the question stays the user's.
+    call.helper.threadSettled("thread-1", {
+      kind: "done",
+      text: "Spoken: The lamp list is ready.",
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.contexts.at(-1)).toContain(
+      'Your last line asked the user: "Lamp list: which thread should do it?". They have not answered yet: never answer it yourself.',
+    );
+    await call.say("The garden one");
+    expect(call.contexts.at(-1)).toContain(
+      'Your last turn asked the user: "Lamp list: which thread should do it?"',
+    );
+  });
+
+  it("leaves the job alone when a note fails, and logs notes that pile up", async () => {
+    const call = hub(['{work new "lamp list"} On it.', '{work new "bird book"} On it.']);
+    await call.say("Make a lamp list");
+    await vi.advanceTimersByTimeAsync(0);
+    await call.say("Find a bird book");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call.errors).toEqual(["Second look: 2 notes open at once."]);
+    call.notes[0]?.reply.reject(new Error("The call's thread is not loaded."));
+    call.notes[1]?.reply.resolve({ kind: "failed", text: "", acted: false });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(call.errors.slice(1)).toEqual([
+      "The call's thread is not loaded.",
+      "Second look: the turn failed.",
+    ]);
+    expect(call.helper.requests().map((r) => r.state)).toEqual(["working", "working"]);
+    expect(call.said).toEqual([]);
+    expect(call.events).toEqual(["start:Lamp list", "look", "start:Bird book", "look"]);
+  });
+
+  it("sends no note with the switch off or on a call that is not the hub", async () => {
+    for (const options of [{ secondLook: false }, { title: "Garden plan" }]) {
+      const call = hub(['{work in "Kite club" "Sunday wind"} On it.'], options);
+      await call.say("Ask the kite club about Sunday's wind");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(call.look).not.toHaveBeenCalled();
+    }
+  });
+
+  it("with the switch off, a call goes exactly as it does without the second look", async () => {
+    const script = () => [
+      '{work in "Kite club" "Sunday wind"} {work new "lamp list"} On it.',
+      "{told R1} Light wind on Sunday.",
+      "{stop R2} Dropped it.",
+    ];
+    const run = async (call: ReturnType<typeof setup>) => {
+      // Both calls start at the same moment, so request times compare equal.
+      vi.setSystemTime(new Date("2026-03-02T14:00:00Z"));
+      const replies = [
+        await call.say("Ask the kite club about Sunday's wind and make a lamp list"),
+      ];
+      await vi.advanceTimersByTimeAsync(0);
+      call.helper.threadSettled("kites", { kind: "done", text: "Spoken: Light wind on Sunday." });
+      await vi.advanceTimersByTimeAsync(3_000);
+      replies.push(await call.say("Forget the lamp list"));
+      await vi.advanceTimersByTimeAsync(5_000);
+      const { contexts, started, sent, said, errors } = call;
+      return { replies, contexts, started, sent, said, errors, requests: call.helper.requests() };
+    };
+    const listed = [
+      { threadId: "hub", title: "Everything" },
+      { threadId: "kites", title: "Kite club", state: "idle" },
+    ];
+    const callThread = { threadId: "hub", title: "Everything" };
+    const today = await run(setup(script(), [], listed, { callThread }));
+    const off = hub(script(), { secondLook: false });
+    const second = await run(off);
+    expect(second.replies).toEqual(today.replies);
+    expect(second.contexts).toEqual(today.contexts);
+    expect(second.started).toEqual(today.started);
+    expect(second.sent).toEqual(today.sent);
+    expect(second.said).toEqual(today.said);
+    expect(second.errors).toEqual(today.errors);
+    expect(second.requests).toEqual(today.requests);
+    expect(off.look).not.toHaveBeenCalled();
   });
 });

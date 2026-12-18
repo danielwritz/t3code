@@ -2,7 +2,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { EnvironmentId, MessageId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
-import { boardThreads, sendPlan, sendTurnInput } from "./callHelperHost";
+import { boardThreads, lookRunOutcome, sendPlan, sendTurnInput } from "./callHelperHost";
+import { SECOND_LOOK_HEADER, secondLookRuns } from "./callHelperSecondLook";
 
 it("sends the helper's words in the target thread's own mode", () => {
   const shell = {
@@ -93,4 +94,33 @@ it("steers words into a busy thread's running turn and queues them in an idle on
     dispatchMode: "queue",
     baselineRunId: "run-7",
   });
+});
+
+it("a second look that took the user's own words is their turn, not a look", () => {
+  type Message = { id: string; role: string; text: string; runId: string };
+  const note: Message = {
+    id: "note",
+    role: "user",
+    text: `${SECOND_LOOK_HEADER}\nHeard: "Water the ferns"`,
+    runId: "look",
+  };
+  const reply: Message = { id: "reply", role: "assistant", text: "Fine.", runId: "look" };
+  const steer: Message = { id: "words", role: "user", text: "And the roses?", runId: "look" };
+  const thread = (status: string, ...steered: Message[]) => ({
+    runs: [{ id: "look", userMessageId: "note", status }],
+    messages: [note, ...steered, reply],
+  });
+  expect(lookRunOutcome(thread("running"), "note")).toEqual({ runId: "look", state: "busy" });
+  expect(lookRunOutcome(thread("completed"), "note")).toEqual({
+    runId: "look",
+    state: "completed",
+  });
+  expect(secondLookRuns(thread("completed"))).toEqual(new Set(["look"]));
+  // Steered in while the look runs: its answer is read aloud as usual and the look says nothing.
+  expect(lookRunOutcome(thread("running", steer), "note")).toEqual({
+    runId: "look",
+    state: "steered",
+  });
+  expect(secondLookRuns(thread("completed", steer))).toEqual(new Set());
+  expect(lookRunOutcome(thread("running"), "other")).toBeNull();
 });
