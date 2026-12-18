@@ -144,7 +144,19 @@ export interface CallHelperDeps {
   /** The "Second look" setting, read at each turn. */
   readonly secondLook?: () => boolean;
   /** Called with the tags the helper actually ran in a turn (never refused or discarded ones). */
-  readonly onActions?: (tags: ReadonlyArray<HelperTag>) => void;
+  readonly onActions?: (
+    tags: ReadonlyArray<HelperTag>,
+    work: ReadonlyArray<CallHelperWorkAction>,
+  ) => void;
+}
+
+/** One confirmed start or send action run by the call helper, with its resolved thread title. */
+export interface CallHelperWorkAction {
+  readonly kind: "started" | "sent";
+  readonly title: string;
+  readonly threadId: string | null;
+  /** Resolves with the new thread's id once `actions.start` finishes, when `threadId` is null. */
+  readonly threadIdReady?: Promise<string>;
 }
 
 /**
@@ -206,7 +218,19 @@ interface Did {
   readonly r: Request;
   readonly how: LookJob["how"];
   readonly got?: string | undefined;
+  /** True when this action started a new thread rather than sending to an existing one. */
+  readonly started?: boolean;
 }
+
+const workActionsOf = (items: ReadonlyArray<Did>): CallHelperWorkAction[] =>
+  items
+    .filter((d) => d.how !== "stop")
+    .map((d) => ({
+      kind: d.started ? "started" : "sent",
+      title: d.r.thread,
+      threadId: d.r.threadId,
+      ...(!d.r.threadId && d.r.starting ? { threadIdReady: d.r.starting } : {}),
+    }));
 
 const NEW_TASK =
   /^\s*(?:(?:ok(?:ay)?|and|also|now)[,\s]+)?(?:(?:a|one\s+more)\s+)?(?:new\s+(?:task|job|request)|start\s+(?:a\s+)?new\s+(?:task|job|one)|another\s+(?:task|job))\s*(?:[:,.-]|please\b)[\s:,.-]*/i;
@@ -595,7 +619,7 @@ export function createCallHelper(deps: CallHelperDeps) {
         split,
       });
       if (under) nameParts(under.id);
-      did.push({ r, how: r.threadId ? "existing" : "new" });
+      did.push({ r, how: r.threadId ? "existing" : "new", started: !r.threadId });
       const steer = spokenSteer(tag.kind === "work-in" ? tag.steer : undefined, words);
       if (r.threadId) sendThread(r, briefText(board(), r), steer);
       else startThread(r);
@@ -628,7 +652,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     if (!r) return;
     focus = { id: r.id, name: r.short };
     if (tag.kind === "resume") {
-      did.push({ r, how: "resume" });
+      did.push({ r, how: "resume", started: !r.threadId });
       r.question = undefined;
       if (r.threadId) sendThread(r, words || `Go on with your request: ${r.topic}`);
       else startThread(r);
@@ -639,7 +663,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     const tagText = tag.kind === "work-same" ? tag.text : undefined;
     const steer = spokenSteer(tag.kind === "work-same" ? tag.steer : undefined, words);
     const text = tagText ?? (words || `Go on with your request: ${r.topic}`);
-    did.push({ r, how: "more", got: tagText });
+    did.push({ r, how: "more", got: tagText, started: r.state !== "question" && !r.threadId });
     if (r.state === "question") return answerThread(r, text, steer);
     r.question = undefined;
     const part =
@@ -852,6 +876,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     words: string,
     signal: AbortSignal,
     ran: HelperTag[],
+    did: Did[],
     onConversed: () => void,
   ): Promise<CallHelperReply> => {
     lookAsk = null;
@@ -1008,7 +1033,6 @@ export function createCallHelper(deps: CallHelperDeps) {
     const split =
       tags.filter((t) => ["work-new", "work-in", "work-same"].includes(t.kind)).length > 1;
     const started: Request[] = [];
-    const did: Did[] = [];
     const stops: Promise<string>[] = [];
     const stopped: Array<Request | undefined> = [];
     const stopTags: HelperTag[] = [];
@@ -1242,7 +1266,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       doWork(tag, "", work.length > 1, started, newsDid, newsRan);
       if (newsDid.length > before) newsRan.push(tag);
     }
-    if (newsRan.length) deps.onActions?.(newsRan);
+    if (newsRan.length) deps.onActions?.(newsRan, workActionsOf(newsDid));
     if (work.length)
       for (const n of items) {
         const r = find(n.req);
@@ -1308,13 +1332,14 @@ export function createCallHelper(deps: CallHelperDeps) {
 
   const runUserTurn = async (words: string, signal: AbortSignal): Promise<CallHelperReply> => {
     const ran: HelperTag[] = [];
+    const did: Did[] = [];
     let conversed = false;
     try {
-      return await userTurn(words, signal, ran, () => {
+      return await userTurn(words, signal, ran, did, () => {
         conversed = true;
       });
     } finally {
-      if (conversed) deps.onActions?.(ran);
+      if (conversed) deps.onActions?.(ran, workActionsOf(did));
     }
   };
 
