@@ -31,6 +31,7 @@ vi.mock("./hooks/useLocalStorage", () => ({
   useLocalStorage: vi.fn(),
 }));
 
+import { openCardFileLink } from "./components/design-area/designArea.logic";
 import { useOpenInPreferredEditor } from "./editorPreferences";
 
 const primary = EnvironmentId.make("primary");
@@ -90,5 +91,61 @@ it("opens a saved Devin preference", async () => {
   expect(state.run).toHaveBeenCalledExactlyOnceWith({
     environmentId: secondary,
     input: { cwd: "/work", editor: "devin" },
+  });
+});
+
+it("always reveals files instead of launching them when File Manager is preferred", async () => {
+  state.allowed.add(secondary);
+  state.getPreference.mockReturnValue("file-manager");
+  const open = useOpenInPreferredEditor(secondary, ["vscode", "file-manager"]);
+
+  expect(await open("D:/garden/setup.exe")).toMatchObject({
+    _tag: "Success",
+    value: "file-manager",
+  });
+  expect(state.run).toHaveBeenLastCalledWith({
+    environmentId: secondary,
+    input: { cwd: "D:/garden/setup.exe", editor: "file-manager", reveal: true },
+  });
+
+  expect(await open("file:///D:/garden/run.bat")).toMatchObject({
+    _tag: "Success",
+    value: "file-manager",
+  });
+  expect(state.run).toHaveBeenLastCalledWith({
+    environmentId: secondary,
+    input: { cwd: "D:/garden/run.bat", position: {}, editor: "file-manager", reveal: true },
+  });
+
+  const outcome = await openCardFileLink("D:/garden/installer.exe", {
+    httpBaseUrl: "http://127.0.0.1:5752",
+    thread: null,
+    createAssetUrl: async () => ({ _tag: "Failure", cause: new Error("disallowed") }),
+    openInBrowser: async () => undefined,
+    openInEditor: async (path) => (await open(path))._tag === "Success",
+  });
+  expect(outcome).toBe("editor");
+  expect(state.run).toHaveBeenLastCalledWith({
+    environmentId: secondary,
+    input: { cwd: "D:/garden/installer.exe", editor: "file-manager", reveal: true },
+  });
+});
+
+it("keeps folder opens and non-file-manager editors without reveal", async () => {
+  state.allowed.add(secondary);
+  state.getPreference.mockReturnValue("file-manager");
+  const openFolder = useOpenInPreferredEditor(secondary, ["file-manager"]);
+  await openFolder("D:/garden/logs", { isDirectory: true });
+  expect(state.run).toHaveBeenLastCalledWith({
+    environmentId: secondary,
+    input: { cwd: "D:/garden/logs", editor: "file-manager" },
+  });
+
+  state.getPreference.mockReturnValue("vscode");
+  const openCode = useOpenInPreferredEditor(secondary, ["vscode", "file-manager"]);
+  await openCode("D:/garden/setup.exe");
+  expect(state.run).toHaveBeenLastCalledWith({
+    environmentId: secondary,
+    input: { cwd: "D:/garden/setup.exe", editor: "vscode" },
   });
 });

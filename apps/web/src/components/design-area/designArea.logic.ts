@@ -545,11 +545,12 @@ export async function openCardFileLink(
   path: string,
   deps: OpenCardFileDeps,
 ): Promise<OpenCardFileResult> {
-  if (deps.httpBaseUrl !== null) {
-    const resource: AssetResource =
-      deps.thread !== null
-        ? { _tag: "media-file", threadId: deps.thread.threadId, path }
-        : { _tag: "draft-workspace-file", cwd: ".", path };
+  if (deps.httpBaseUrl !== null && deps.thread !== null) {
+    const resource: AssetResource = {
+      _tag: "media-file",
+      threadId: deps.thread.threadId,
+      path,
+    };
     try {
       const result = await deps.createAssetUrl(resource);
       if (result._tag === "Interrupted") return "interrupted";

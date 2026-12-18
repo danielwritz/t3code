@@ -824,7 +824,7 @@ function DiagnosticsSettingsBody() {
     setIsOpeningLogsDirectory(true);
     setOpenLogsDirectoryError(null);
     void (async () => {
-      const result = await openInEditor(logsDirectoryPath);
+      const result = await openInEditor(logsDirectoryPath, { isDirectory: true });
       setIsOpeningLogsDirectory(false);
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);

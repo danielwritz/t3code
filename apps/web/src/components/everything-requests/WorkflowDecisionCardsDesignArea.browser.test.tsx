@@ -6,7 +6,11 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { render } from "../../../test/render";
-import { WorkflowDecisionCardList, type WorkflowAnswerPayload } from "./WorkflowDecisionCards";
+import {
+  WorkflowCardInlineDesignAreaView,
+  WorkflowDecisionCardList,
+  type WorkflowAnswerPayload,
+} from "./WorkflowDecisionCards";
 import { workflowDecisionCards } from "./workflowDecisionCards.logic";
 
 const env = EnvironmentId.make("local");
@@ -155,5 +159,129 @@ describe("WorkflowDecisionCards Design Area context (#196)", () => {
     expect(area.element().querySelector("[data-design-one-way]")).toBeNull();
     await area.getByRole("button", { name: "Choose Cedar" }).click();
     expect(submitted).toEqual([{ runId: "shed-1", name: "decision", choice: "Cedar" }]);
+  });
+
+  it("keeps inline /tasks one-way Design Area locked against key 1 and clicks, and reveals the card via Show card", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const groups = workflowDecisionCards(env, {
+      runs: [makeRun("gate-inline", "Garden gate")],
+      questions: [
+        makeQuestion("gate-inline", {
+          title: "Order the new cedar garden gate?",
+          kind: "one-way",
+          choices: ["Place order", "Hold"],
+          data: {
+            body: "Total is $240 with delivery on Friday. Cannot cancel after checkout.",
+            kind: "one-way",
+            clickOnly: true,
+            ownerThreadId: "thread-gate",
+            ownerThreadTitle: "Garden gate lead",
+            choiceMeta: [
+              { value: "Place order", recommended: true },
+              { value: "Hold", recommended: false },
+            ],
+          },
+        }),
+      ],
+    });
+    const card = groups.active[0]!;
+
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <div className="flex h-[700px] flex-col">
+          <WorkflowCardInlineDesignAreaView
+            card={card}
+            onClose={() => {}}
+            canAnswer
+            onAnswer={async (input) => {
+              submitted.push(input);
+              return null;
+            }}
+          />
+        </div>
+      </AppAtomRegistryProvider>,
+    );
+
+    const area = screen.container.querySelector<HTMLElement>("[data-design-area]")!;
+    expect(area).not.toBeNull();
+    await expect
+      .element(screen.getByRole("note"))
+      .toHaveTextContent(
+        "One-way action: buttons stay locked here. Open the card to pick and confirm.",
+      );
+    await expect.element(screen.getByText("Suggested")).not.toBeInTheDocument();
+
+    const firstChoice = screen.getByRole("button", { name: "Choose Place order" });
+    const secondChoice = screen.getByRole("button", { name: "Choose Hold" });
+    await expect.element(firstChoice).toBeDisabled();
+    await expect.element(secondChoice).toBeDisabled();
+
+    // Clicking disabled buttons and pressing key 1 after focusing the area must submit nothing.
+    (firstChoice.element() as HTMLButtonElement).click();
+    (secondChoice.element() as HTMLButtonElement).click();
+    area.focus();
+    await userEvent.keyboard("1");
+    expect(submitted).toEqual([]);
+
+    // Show card reveals the existing card controls with Choose + Confirm and no pre-select.
+    await screen.getByRole("button", { name: "Show card" }).click();
+    await expect.element(screen.getByText("Recommended")).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Place order" }).click();
+    await expect.element(screen.getByText("Confirm Place order?")).toBeVisible();
+    expect(submitted).toEqual([]);
+
+    // Back to Design Area returns to the locked view cleanly.
+    await screen.getByRole("button", { name: "Back to Design Area" }).click();
+    await expect.element(screen.getByRole("button", { name: "Choose Place order" })).toBeDisabled();
+    await userEvent.keyboard("1");
+    expect(submitted).toEqual([]);
+
+    // Confirming from the revealed card submits once.
+    await screen.getByRole("button", { name: "Show card" }).click();
+    await screen.getByRole("button", { name: "Place order" }).click();
+    await screen.getByRole("button", { name: "Confirm" }).click();
+    expect(submitted).toEqual([{ runId: "gate-inline", name: "decision", choice: "Place order" }]);
+  });
+
+  it("shows no one-way bar or Show card button for a normal inline /tasks pick card", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const groups = workflowDecisionCards(env, {
+      runs: [makeRun("shed-inline", "Garden shed")],
+      questions: [
+        makeQuestion("shed-inline", {
+          title: "Pick roof trim for the garden shed",
+          kind: "pick",
+          choices: ["Slate", "Cedar"],
+          data: {
+            body: "Both trims cost the same and ship next Tuesday.",
+            kind: "pick",
+            clickOnly: false,
+            ownerThreadId: "thread-shed",
+            ownerThreadTitle: "Shed build",
+          },
+        }),
+      ],
+    });
+
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <div className="flex h-[700px] flex-col">
+          <WorkflowCardInlineDesignAreaView
+            card={groups.active[0]!}
+            onClose={() => {}}
+            canAnswer
+            onAnswer={async (input) => {
+              submitted.push(input);
+              return null;
+            }}
+          />
+        </div>
+      </AppAtomRegistryProvider>,
+    );
+
+    expect(screen.container.querySelector("[data-design-one-way]")).toBeNull();
+    expect(screen.container.querySelector("[data-design-show-card]")).toBeNull();
+    await screen.getByRole("button", { name: "Choose Cedar" }).click();
+    expect(submitted).toEqual([{ runId: "shed-inline", name: "decision", choice: "Cedar" }]);
   });
 });

@@ -594,4 +594,38 @@ describe("card links", () => {
     });
     expect(interrupted).toBe("interrupted");
   });
+
+  it("skips the asset endpoint when a card has no owner thread", async () => {
+    const requested: unknown[] = [];
+    const editorOpened: string[] = [];
+    const withEditor = await openCardFileLink("D:/garden/setup.exe", {
+      httpBaseUrl: "http://127.0.0.1:5752",
+      thread: null,
+      createAssetUrl: async (resource) => {
+        requested.push(resource);
+        return { _tag: "Success", value: { relativeUrl: "/api/assets/tok/setup.exe" } };
+      },
+      openInBrowser: async () => undefined,
+      openInEditor: async (path) => {
+        editorOpened.push(path);
+        return true;
+      },
+    });
+    expect(withEditor).toBe("editor");
+    expect(requested).toEqual([]);
+    expect(editorOpened).toEqual(["D:/garden/setup.exe"]);
+
+    const withoutEditor = await openCardFileLink("D:/garden/setup.exe", {
+      httpBaseUrl: "http://127.0.0.1:5752",
+      thread: null,
+      createAssetUrl: async (resource) => {
+        requested.push(resource);
+        return { _tag: "Success", value: { relativeUrl: "/api/assets/tok/setup.exe" } };
+      },
+      openInBrowser: async () => undefined,
+      openInEditor: null,
+    });
+    expect(withoutEditor).toBe("unsupported");
+    expect(requested).toEqual([]);
+  });
 });

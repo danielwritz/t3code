@@ -945,9 +945,14 @@ function useChatMarkdownState(
         ? issueTrackerEnvironment.connections({ environmentId, input: {} })
         : null,
     ).data ?? undefined;
-  const [preferredEditor] = usePreferredEditor(availableEditors);
+  // Never fall back to file-manager for a file link unless the server can reveal instead of launching.
+  const fileEditors =
+    revealInFileManager !== undefined
+      ? availableEditors
+      : availableEditors.filter((editor) => editor !== "file-manager");
+  const [preferredEditor] = usePreferredEditor(fileEditors);
   const preferredEditorMenuLabel = openInEditorMenuLabel(preferredEditor, messages);
-  const openInPreferredEditor = useOpenInPreferredEditor(environmentId, availableEditors, cwd);
+  const openInPreferredEditor = useOpenInPreferredEditor(environmentId, fileEditors, cwd);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, {
     reportFailure: false,
   });
