@@ -1,6 +1,13 @@
 // Fork-only: the board each helper turn starts with, the brief each started thread gets, and the
 // news block, ported from the approved Call Lab rules. Everything here is written from facts.
-import { asHeard, heardPart, type JobWords, type TalkLine } from "./callHelperWords";
+import {
+  asHeard,
+  heardPart,
+  isCut,
+  sentences,
+  type JobWords,
+  type TalkLine,
+} from "./callHelperWords";
 
 export type RequestState = "working" | "queued" | "question" | "done" | "failed" | "cancelled";
 
@@ -95,9 +102,79 @@ function stateWords(r: BoardRequest): string {
   }
 }
 
+const threadReadAloudLabel = (threadTitle?: string): string => {
+  const title = threadTitle?.trim();
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  return title ? `Thread "${title}", read aloud` : "Thread, read aloud";
+};
+
 /** A talk line for a model outside the helper: who said it aloud and what the user heard. */
 export const saidAloud = (t: TalkLine) =>
-  `${t.who === "user" ? "User" : "Voice"} said aloud: ${asHeard(t)}`;
+  t.who === "thread"
+    ? `${threadReadAloudLabel(t.threadTitle)}: ${asHeard(t)}`
+    : `${t.who === "user" ? "User" : "Voice"} said aloud: ${asHeard(t)}`;
+
+const normForMatch = (text: string): string =>
+  text
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+const hasSubstantialMatch = (norm: string): boolean =>
+  norm.length >= 20 || norm.split(" ").length >= 4;
+
+/**
+ * Checks whether the call thread's latest on-screen reply was read aloud during the call, so the
+ * board never contradicts Recent talk with "(on screen, not read aloud)".
+ */
+function callLatestReadState(
+  callLatest: string,
+  callTitle: string,
+  talk: ReadonlyArray<TalkLine>,
+): "unread" | "read" | "cut" {
+  const latestNorm = normForMatch(callLatest);
+  if (!latestNorm) return "unread";
+  const callTitleNorm = callTitle.trim().toLowerCase();
+  for (let index = talk.length - 1; index >= 0; index -= 1) {
+    const line = talk[index]!;
+    if (line.who !== "thread") continue;
+    const spokenTitle = line.threadTitle?.trim().toLowerCase();
+    if (spokenTitle && callTitleNorm && spokenTitle !== callTitleNorm) continue;
+    const lineNorm = normForMatch(line.text);
+    if (!lineNorm) continue;
+    if (lineNorm === latestNorm || lineNorm.includes(latestNorm)) {
+      return isCut(line) ? "cut" : "read";
+    }
+    if (hasSubstantialMatch(lineNorm) && latestNorm.includes(lineNorm)) {
+      return "cut";
+    }
+    const matchedSentence = sentences(line.text)
+      .map(normForMatch)
+      .some((s) => s.length >= 20 && s.split(" ").length >= 4 && latestNorm.includes(s));
+    if (matchedSentence) {
+      return isCut(line) ? "cut" : "read";
+    }
+  }
+  return "unread";
+}
+
+function callLatestLabel(
+  callLatest: string,
+  callTitle: string,
+  talk: ReadonlyArray<TalkLine>,
+): string {
+  const state = callLatestReadState(callLatest, callTitle, talk);
+  const qualifier =
+    state === "read"
+      ? "read aloud"
+      : state === "cut"
+        ? "read aloud, cut off"
+        : "on screen, not read aloud";
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  return `. Its latest reply (${qualifier}): "${cut(callLatest, 300)}"`;
+}
 
 const threadOf = (input: BoardInput, r: BoardRequest) => (r.main ? input.title : r.thread);
 
@@ -129,9 +206,7 @@ export function boardText(input: BoardInput): string {
     {
       name: input.title,
       about: `the call itself. Work goes here when the user names this thread, or for an ask with no clear owner${
-        input.callLatest
-          ? `. Its latest reply (on screen, not read aloud): "${cut(input.callLatest, 300)}"`
-          : ""
+        input.callLatest ? callLatestLabel(input.callLatest, input.title, input.talk) : ""
       }`,
     },
     ...known,
@@ -152,7 +227,10 @@ export function boardText(input: BoardInput): string {
   const talk = [
     ...input.talk.slice(-6).map((t) => ({
       atMs: t.atMs,
-      line: `${t.who === "user" ? "User" : "You"} said aloud (${input.clock(t.atMs)}): ${asHeard(t)}`,
+      line:
+        t.who === "thread"
+          ? `${threadReadAloudLabel(t.threadTitle)} (${input.clock(t.atMs)}): ${asHeard(t)}`
+          : `${t.who === "user" ? "User" : "You"} said aloud (${input.clock(t.atMs)}): ${asHeard(t)}`,
     })),
     ...typed.map((t) => ({
       atMs: t.atMs,
@@ -302,13 +380,34 @@ export function cutNote(lines: ReadonlyArray<TalkLine>): string {
   if (!lines.length) return "";
   const one = (line: TalkLine) => {
     const heard = heardPart(line);
+    const isThread = line.who === "thread";
+    const threadTitle = line.threadTitle?.trim();
+    const threadSubject = threadTitle
+      ? `thread "${threadTitle}" read-aloud`
+      : "a thread read-aloud";
     if (!heard && line.interrupted) {
+      if (isThread) {
+        const subject = threadTitle ? `Thread "${threadTitle}" read-aloud` : "A thread read-aloud";
+        return `${subject} was cut off; how much the user heard is not known: "${line.text}"`;
+      }
       // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
       return `Your line was cut off; how much the user heard is not known: "${line.text}"`;
     }
     // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
     if (!heard) return `The user did NOT hear this at all: "${line.text}"`;
     const unheard = line.text.slice(line.heardChars).trim();
+    if (line.partialUncertain) {
+      if (isThread) {
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+        return `The user cut off ${threadSubject}. They heard: "${heard}" It was cut off during the next part (how much of this they heard is not known): "${unheard}"`;
+      }
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+      return `The user cut you off. They heard: "${heard}" It was cut off during the next part (how much of this they heard is not known): "${unheard}"`;
+    }
+    if (isThread) {
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+      return `The user cut off ${threadSubject}. They heard only: "${heard}" They did NOT hear: "${unheard}"`;
+    }
     // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
     return `The user cut you off. They heard only: "${heard}" They did NOT hear: "${unheard}"`;
   };

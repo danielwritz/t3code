@@ -86,15 +86,22 @@ export const shortName = (topic: string) =>
 
 /** A line of talk; `heardChars` is set when the user cut the voice off there. */
 export interface TalkLine {
-  readonly who: "user" | "helper";
+  readonly who: "user" | "helper" | "thread";
   readonly text: string;
   readonly atMs: number;
+  /** Thread only: title of the thread that spoke this line aloud. */
+  readonly threadTitle?: string;
   readonly heardChars?: number;
   /**
    * The line was stopped while playing (the user spoke over it, muted, or the voice failed). The
    * app does not measure how much played, so `heardChars` 0 then means "not known".
    */
   readonly interrupted?: boolean;
+  /**
+   * Earlier sentences up to `heardChars` finished playing; the remaining tail was cut off with
+   * unknown playback progress.
+   */
+  readonly partialUncertain?: boolean;
   /** The same line on every turn: `atMs` is rebuilt from two clocks and can move by 1 ms. */
   readonly key?: number;
 }
@@ -127,6 +134,9 @@ export function asHeard(line: TalkLine): string {
     return `[CUT OFF; how much the user heard is not known: "${line.text}"]`;
   }
   if (!heard) return `[NOT HEARD by the user: "${line.text}"]`;
+  if (line.partialUncertain) {
+    return `${heard} [CUT OFF during the rest; how much of this the user heard is not known: "${unheardPart(line)}"]`;
+  }
   // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
   return `${heard} [CUT OFF. The user did not hear the rest: "${unheardPart(line)}"]`;
 }

@@ -53,6 +53,15 @@ export interface NarrationItem {
   readonly speaker?: "helper" | "window";
 }
 
+export interface NarrationLineEnd {
+  readonly threadKey: string;
+  readonly threadTitle: string;
+  readonly speaker: "thread" | "helper" | "window";
+  readonly text: string;
+  readonly interrupted: boolean;
+  readonly playedChars: number | undefined;
+}
+
 const WHISPER_VOLUME = 0.32;
 const WHISPER_RATE_MULTIPLIER = 1.15;
 const MAX_PLAYBACK_RATE = 2;
@@ -512,6 +521,9 @@ export class VoiceNarrationQueue {
   private localKokoroAvailable = false;
   private catalogs: Partial<Record<"local" | "elevenlabs", SpeechSynthesisCatalog>> = {};
   private stopListeners = new Set<(threadKey: string | null) => void>();
+  private lineEndListeners = new Set<(event: NarrationLineEnd) => void>();
+  private finishActiveLine: ((interrupted: boolean, rawPlayed: number | undefined) => void) | null =
+    null;
   private wakeWaitingPump: (() => void) | null = null;
   private nextId = 1;
 
@@ -530,6 +542,23 @@ export class VoiceNarrationQueue {
   private notifyStopped(threadKey: string | null): void {
     for (const listener of this.stopListeners) {
       listener(threadKey);
+    }
+  }
+
+  /**
+   * Subscribe to non-whisper lines after playback actually starts and either finishes or is
+   * interrupted by `stopAll()` / `stopThread()`. Never fires for whispers or unplayed queued lines.
+   */
+  onLineEnd(listener: (event: NarrationLineEnd) => void): () => void {
+    this.lineEndListeners.add(listener);
+    return () => {
+      this.lineEndListeners.delete(listener);
+    };
+  }
+
+  private notifyLineEnd(event: NarrationLineEnd): void {
+    for (const listener of this.lineEndListeners) {
+      listener(event);
     }
   }
 
@@ -652,6 +681,9 @@ export class VoiceNarrationQueue {
       queued.abort.abort();
     }
     this.queue = [];
+    const finishLine = this.finishActiveLine;
+    this.finishActiveLine = null;
+    const rawPlayed = finishLine ? this.activeHandle?.playedChars?.() : undefined;
     if (this.activeEntry) {
       this.activeEntry.abort.abort();
       this.activeEntry = null;
@@ -669,6 +701,7 @@ export class VoiceNarrationQueue {
       speakingLevel: 0,
       queuedSpeechCount: 0,
     });
+    finishLine?.(true, rawPlayed);
     this.notifyStopped(null);
   }
 
@@ -680,7 +713,12 @@ export class VoiceNarrationQueue {
       else remaining.push(entry);
     }
     this.queue = remaining;
+    let finishLine: ((interrupted: boolean, rawPlayed: number | undefined) => void) | null = null;
+    let rawPlayed: number | undefined;
     if (this.activeEntry?.item.threadKey === threadKey) {
+      finishLine = this.finishActiveLine;
+      this.finishActiveLine = null;
+      rawPlayed = finishLine ? this.activeHandle?.playedChars?.() : undefined;
       this.activeEntry.abort.abort();
       this.activeHandle?.stop();
       this.activeHandle = null;
@@ -688,6 +726,7 @@ export class VoiceNarrationQueue {
     }
     this.wakeWaitingPump?.();
     this.syncCounts();
+    finishLine?.(true, rawPlayed);
     this.notifyStopped(threadKey);
     if (useVoiceModeStore.getState().sessionOrder.length === 0) this.cancelKokoroReprobe();
   }
@@ -1057,6 +1096,8 @@ export class VoiceNarrationQueue {
         // A whispering thread is still thinking, so its phase stays as it is.
         if (!whisper) store.patchSession(entry.item.threadKey, { phase: "speaking" });
 
+        let emitLineEnd: ((interrupted: boolean, rawPlayed: number | undefined) => void) | null =
+          null;
         try {
           const handle = await this.prepareEntry(entry);
           if (
@@ -1089,7 +1130,31 @@ export class VoiceNarrationQueue {
           }
           this.activeHandle = handle;
           // Whispers are unannounced, so the reply after one still announces its thread.
-          if (!whisper) this.lastSpokenThreadKey = entry.item.threadKey;
+          if (!whisper) {
+            this.lastSpokenThreadKey = entry.item.threadKey;
+            let lineEnded = false;
+            emitLineEnd = (interrupted: boolean, rawPlayed: number | undefined) => {
+              if (lineEnded) return;
+              lineEnded = true;
+              if (this.finishActiveLine === emitLineEnd) this.finishActiveLine = null;
+              const prefixLen = entry.effectiveText.length - entry.item.text.length;
+              const playedChars =
+                rawPlayed === undefined
+                  ? undefined
+                  : prefixLen > 0
+                    ? Math.min(entry.item.text.length, Math.max(0, rawPlayed - prefixLen))
+                    : Math.min(entry.item.text.length, rawPlayed);
+              this.notifyLineEnd({
+                threadKey: entry.item.threadKey,
+                threadTitle: entry.item.threadTitle,
+                speaker: entry.item.speaker ?? "thread",
+                text: entry.item.text,
+                interrupted,
+                playedChars,
+              });
+            };
+            this.finishActiveLine = emitLineEnd;
+          }
           traceVoice("play", entry);
           await handle.play((level, tone) => {
             if (this.activeEntry === entry) {
@@ -1103,11 +1168,16 @@ export class VoiceNarrationQueue {
               );
             }
           });
-          traceVoice("end", entry, handle.playedChars?.());
+          const rawPlayed = handle.playedChars?.();
+          traceVoice("end", entry, rawPlayed);
+          emitLineEnd?.(entry.abort.signal.aborted, rawPlayed);
         } catch {
           // Aborted or failed playback; proceed cleanly to next item.
           traceVoice("failed", entry);
         } finally {
+          if (emitLineEnd !== null && this.finishActiveLine === emitLineEnd) {
+            this.finishActiveLine = null;
+          }
           if (this.activeEntry === entry) {
             this.activeHandle = null;
             this.activeEntry = null;

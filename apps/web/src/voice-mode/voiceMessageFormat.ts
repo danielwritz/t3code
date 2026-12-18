@@ -74,16 +74,23 @@ const VOICE_TEXT_HINTS: ReadonlyArray<string> = [
 
 /** One line of a call's conversation, with how much of it the user heard. */
 export interface VoiceCallContextLine {
-  readonly speaker: "user" | "helper";
+  readonly speaker: "user" | "helper" | "thread";
   /** The whole line, played or not. */
   readonly text: string;
+  /** Thread only: title of the thread that spoke this line aloud. */
+  readonly threadTitle?: string;
   /**
-   * Set when the helper was stopped: how much of `text` played. 0 means it never played, unless
+   * Set when the voice was stopped: how much of `text` played. 0 means it never played, unless
    * `interrupted`: then how much played is not known.
    */
   readonly heardChars?: number;
   /** Stopped while playing (barge-in, mute or a voice error); how much played is not measured. */
   readonly interrupted?: boolean;
+  /**
+   * Earlier sentences up to `heardChars` finished playing; the remainder was cut off with unknown
+   * playback progress.
+   */
+  readonly partialUncertain?: boolean;
   /** A request an earlier hand-off already sent to the thread. */
   readonly sent?: boolean;
 }
@@ -115,16 +122,40 @@ function contextLine(line: VoiceCallContextLine): string | null {
     // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
     return `User said aloud${line.sent ? " (already sent)" : ""}: ${text}`;
   }
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
-  if (!isCut(line)) return `Voice said aloud: ${text}`;
+  const thread = line.speaker === "thread";
+  const threadTitle = line.threadTitle?.trim();
+  const threadLabel = threadTitle ? `Thread "${threadTitle}", read aloud` : "Thread, read aloud";
+  if (!isCut(line)) {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+    return thread ? `${threadLabel}: ${text}` : `Voice said aloud: ${text}`;
+  }
   const heard = oneLine(heardPart(line));
   if (!heard && line.interrupted) {
+    if (thread) {
+      return `${threadLabel}, cut off (how much the user heard is not known): "${text}"`;
+    }
     // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
     return `Voice line, cut off (how much the user heard is not known): "${text}"`;
   }
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
-  if (!heard) return `Voice line, never played (the user heard none of it): "${text}"`;
+  if (!heard) {
+    if (thread) {
+      const prefix = threadTitle ? `Thread "${threadTitle}"` : "Thread";
+      return `${prefix} line, never played (the user heard none of it): "${text}"`;
+    }
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+    return `Voice line, never played (the user heard none of it): "${text}"`;
+  }
   const unheard = oneLine(unheardPart(line), LINE_CHARS - heard.length);
+  if (line.partialUncertain) {
+    if (thread) {
+      return `${threadLabel} (heard: "${heard}" / cut off during rest, how much heard is not known: "${unheard}")`;
+    }
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+    return `Voice said aloud (heard: "${heard}" / cut off during rest, how much heard is not known: "${unheard}")`;
+  }
+  if (thread) {
+    return `${threadLabel} (cut off; heard: "${heard}" / not heard: "${unheard}")`;
+  }
   // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
   return `Voice said aloud (cut off; heard: "${heard}" / not heard: "${unheard}")`;
 }

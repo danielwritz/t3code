@@ -360,4 +360,43 @@ describe("voiceMessageFormat", () => {
     expect(isDirectAudioBoilerplateText(SENT_BY_56.clipBrief)).toBe(true);
     expect(isDirectAudioBoilerplateText(SENT_BY_56.clipNormal)).toBe(true);
   });
+
+  it("formats thread read-aloud lines with thread title and honest cut-off states", () => {
+    const note = voiceCallContextNote({
+      lines: [
+        { speaker: "thread", threadTitle: "Garden plan", text: "The porch lamp is wired." },
+        {
+          speaker: "thread",
+          threadTitle: "Garden plan",
+          text: "The GFC feeder task is set. Next check the paint shop.",
+          heardChars: 27,
+          interrupted: true,
+        },
+        {
+          speaker: "thread",
+          threadTitle: "Paint shop",
+          text: "The shed is dry. Primer dries by noon.",
+          heardChars: 16,
+          partialUncertain: true,
+          interrupted: true,
+        },
+        {
+          speaker: "thread",
+          text: "Gate latch is tight.",
+          heardChars: 0,
+          interrupted: true,
+        },
+      ],
+    });
+    expect(note).toContain('Thread "Garden plan", read aloud: The porch lamp is wired.');
+    expect(note).toContain(
+      'Thread "Garden plan", read aloud (cut off; heard: "The GFC feeder task is set." / not heard: "Next check the paint shop.")',
+    );
+    expect(note).toContain(
+      'Thread "Paint shop", read aloud (heard: "The shed is dry." / cut off during rest, how much heard is not known: "Primer dries by noon.")',
+    );
+    expect(note).toContain(
+      'Thread, read aloud, cut off (how much the user heard is not known): "Gate latch is tight."',
+    );
+  });
 });

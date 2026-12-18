@@ -355,7 +355,7 @@ export function capWhisperText(sentence: string): string {
 
 /**
  * Words a reply may speak before its middle is skipped. Narration streams sentence by sentence,
- * so a long reply cannot open with its last line; past this budget it says the rest is on screen
+ * so a long reply cannot open with its last line; past this budget it skips the details
  * and then reads the last line or two, where the direct answer usually sits.
  */
 export const SPOKEN_WORD_BUDGET = 60;
@@ -466,7 +466,7 @@ export class StreamingSentenceExtractor {
     const skippedOnlyTheTail = this.firstSkippedAt >= tailStart;
     this.firstSkippedAt = null;
     if (skippedOnlyTheTail) return [...said, ...tail];
-    return [...said, m(msg("The rest is on screen.")), ...tail];
+    return [...said, m(msg("Skipping the details.")), ...tail];
   }
 
   reset(): void {

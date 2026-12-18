@@ -19,7 +19,7 @@ import {
   traceTiming,
 } from "../recording/evaluation";
 import { useVoiceModeStore } from "../voiceModeStore";
-import type { VoiceNarrationQueue } from "../voiceNarrationQueue";
+import type { NarrationLineEnd, VoiceNarrationQueue } from "../voiceNarrationQueue";
 import type { CallHelperWorkAction } from "./callHelper/callHelper";
 import { appCallHelperHost } from "./callHelper/callHelperHost";
 import { createFastConversation } from "./voiceFastConversation";
@@ -66,10 +66,11 @@ export function recordHelperActionCues(
 }
 
 export function createAppFastConversation(
-  queue: Pick<VoiceNarrationQueue, "enqueue" | "stopThread" | "onStop">,
+  queue: Pick<VoiceNarrationQueue, "enqueue" | "stopThread" | "onStop"> &
+    Partial<Pick<VoiceNarrationQueue, "onLineEnd">>,
   openThread: (ref: ScopedThreadRef) => void = () => {},
 ) {
-  return createFastConversation({
+  const fast = createFastConversation({
     callHelper: appCallHelperHost(openThread),
     secondLook: () => useVoiceModeStore.getState().settings.secondLook,
     converse: withScreenSightConverse(
@@ -120,4 +121,21 @@ export function createAppFastConversation(
       recordHelperActionCues(callId, work);
     },
   });
+  const offLineEnd = queue.onLineEnd?.((line: NarrationLineEnd) => {
+    if (line.speaker === "thread") {
+      fast.recordThreadSpeech(line.threadKey, {
+        text: line.text,
+        threadTitle: line.threadTitle,
+        interrupted: line.interrupted,
+        playedChars: line.playedChars,
+      });
+    }
+  });
+  return {
+    ...fast,
+    dispose(): void {
+      offLineEnd?.();
+      fast.dispose();
+    },
+  };
 }

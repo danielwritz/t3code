@@ -1,11 +1,18 @@
 import type { VoiceActionReceipt } from "./actionContract";
 
 export interface VoiceExchange {
-  readonly role: "user" | "assistant";
+  readonly role: "user" | "assistant" | "thread";
   readonly text: string;
   readonly atMs: number;
-  /** Assistant only: characters actually played. Absent means the whole line played. */
+  /** Thread only: title of the thread that read this line aloud. */
+  readonly threadTitle?: string;
+  /** Assistant/thread only: characters actually played. Absent means the whole line played. */
   readonly spokenChars?: number;
+  /**
+   * True when an earlier sentence in a merged thread burst finished playing (`spokenChars`) and
+   * the final sentence was cut off with unknown character-level progress.
+   */
+  readonly partialUncertain?: boolean;
   /** Links an interrupted reply and the user turns that followed it. */
   readonly interruptionId?: string;
 }
@@ -57,10 +64,13 @@ const TERMINAL: ReadonlySet<VoiceActionReceipt["state"]> = new Set([
 ]);
 
 /** Only what was played goes into the recap; a cut line says so. */
-const recapLine = (entry: VoiceExchange) =>
-  entry.spokenChars === undefined
-    ? `${entry.role}: ${entry.text}`
-    : `${entry.role} (cut off): ${entry.text.slice(0, entry.spokenChars)}`.trimEnd();
+const recapLine = (entry: VoiceExchange) => {
+  const who =
+    entry.role === "thread" && entry.threadTitle ? `thread "${entry.threadTitle}"` : entry.role;
+  return entry.spokenChars === undefined
+    ? `${who}: ${entry.text}`
+    : `${who} (cut off): ${entry.text.slice(0, entry.spokenChars)}`.trimEnd();
+};
 
 /** One call's conversation. Each call owns its own instance; nothing is shared or cloned. */
 export class VoiceCallMemory {
@@ -80,8 +90,93 @@ export class VoiceCallMemory {
       exchange.role === "user" && this.openInterruption !== null
         ? { ...exchange, interruptionId: this.openInterruption }
         : exchange;
-    if (exchange.role === "assistant") this.openInterruption = null;
+    if (exchange.role === "assistant" || exchange.role === "thread") this.openInterruption = null;
     this.transcript.push(linked);
+    this.fold();
+    return this.transcript.length - 1;
+  }
+
+  /**
+   * Records a thread-narrated sentence once playback ends or is interrupted. Consecutive played
+   * sentences within an unbroken narration burst merge into one exchange so a multi-sentence reply
+   * does not evict prior user/helper turns from the recent window.
+   */
+  recordThreadLine(input: {
+    readonly text: string;
+    readonly atMs: number;
+    readonly interrupted: boolean;
+    readonly threadTitle?: string | undefined;
+    readonly playedChars?: number | undefined;
+    readonly interruptionId?: string | undefined;
+  }): number {
+    const text = input.text.trim();
+    if (!text) return -1;
+    const threadTitle = input.threadTitle?.trim() || undefined;
+    const played =
+      input.playedChars === undefined
+        ? undefined
+        : Math.max(0, Math.min(text.length, input.playedChars));
+    const cut = input.interrupted && (played === undefined || played < text.length);
+    const interruptionId = cut ? input.interruptionId : undefined;
+    const lastIndex = this.transcript.length - 1;
+    const prev = lastIndex >= 0 ? this.transcript[lastIndex] : undefined;
+    const canMerge =
+      prev !== undefined &&
+      prev.role === "thread" &&
+      prev.threadTitle === threadTitle &&
+      prev.spokenChars === undefined &&
+      prev.interruptionId === undefined;
+    const titleField = threadTitle === undefined ? {} : { threadTitle };
+
+    if (canMerge) {
+      const mergedText = `${prev.text} ${text}`;
+      if (!cut) {
+        this.transcript[lastIndex] = {
+          role: "thread",
+          text: mergedText,
+          atMs: input.atMs,
+          ...titleField,
+        };
+        this.openInterruption = null;
+        return lastIndex;
+      }
+      if (played === undefined) {
+        this.transcript[lastIndex] = {
+          role: "thread",
+          text: mergedText,
+          atMs: input.atMs,
+          ...titleField,
+          spokenChars: prev.text.length,
+          partialUncertain: true,
+          ...(interruptionId === undefined ? {} : { interruptionId }),
+        };
+      } else {
+        const spokenChars = played === 0 ? prev.text.length : prev.text.length + 1 + played;
+        this.transcript[lastIndex] = {
+          role: "thread",
+          text: mergedText,
+          atMs: input.atMs,
+          ...titleField,
+          spokenChars,
+          ...(interruptionId === undefined ? {} : { interruptionId }),
+        };
+      }
+      if (interruptionId !== undefined) this.openInterruption = interruptionId;
+      return lastIndex;
+    }
+
+    if (!cut) {
+      return this.record({ role: "thread", text, atMs: input.atMs, ...titleField });
+    }
+    this.transcript.push({
+      role: "thread",
+      text,
+      atMs: input.atMs,
+      ...titleField,
+      spokenChars: played ?? 0,
+      ...(interruptionId === undefined ? {} : { interruptionId }),
+    });
+    if (interruptionId !== undefined) this.openInterruption = interruptionId;
     this.fold();
     return this.transcript.length - 1;
   }
