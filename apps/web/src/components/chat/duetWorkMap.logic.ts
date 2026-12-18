@@ -102,3 +102,8 @@ export function scheduleDays(tasks: readonly ScheduledTask[], nowMs: number) {
   }
   return [...days].map(([day, list]) => ({ day, tasks: list }));
 }
+
+/** A run due on a day before today: under Today it needs its date, not the clock time alone. */
+export function overdueDay(nextRunAt: string, nowMs: number) {
+  return localDay(Date.parse(nextRunAt)) < localDay(nowMs);
+}

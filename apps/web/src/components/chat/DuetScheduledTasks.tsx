@@ -34,7 +34,7 @@ import { toastManager } from "../ui/toast";
 import { taskScheduleLine } from "./ThreadAutomationsPanel";
 import { DuetRowActions } from "./DuetRowActions";
 import { MapChips, useMapFilter } from "./DuetWorkMap";
-import { scheduleBucket, scheduleDays } from "./duetWorkMap.logic";
+import { overdueDay, scheduleBucket, scheduleDays } from "./duetWorkMap.logic";
 
 const heading = "mt-4 flex h-7 items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground";
 
@@ -286,11 +286,27 @@ export function DuetScheduledTasks({
               </h3>
               <ul className="px-2">
                 {due.map((task, index) => {
-                  const time = formatShortTimestamp(task.nextRunAt!, format);
+                  // An overdue run from an earlier day shows its date above the clock time.
+                  const dateOf = (at: string) =>
+                    overdueDay(at, now)
+                      ? new Date(at).toLocaleDateString(getLocale(), {
+                          month: "short",
+                          day: "numeric",
+                        })
+                      : null;
+                  const clock = formatShortTimestamp(task.nextRunAt!, format);
+                  const date = dateOf(task.nextRunAt!);
                   const before = due[index - 1];
                   const repeat =
                     before !== undefined &&
-                    formatShortTimestamp(before.nextRunAt!, format) === time;
+                    formatShortTimestamp(before.nextRunAt!, format) === clock &&
+                    dateOf(before.nextRunAt!) === date;
+                  const time = (
+                    <>
+                      {date !== null && <span className="block">{date}</span>}
+                      {clock}
+                    </>
+                  );
                   return (
                     <li key={task.id} className="grid grid-cols-[4rem_minmax(0,1fr)] gap-x-2">
                       <span className="pt-2.5 text-end text-xs text-muted-foreground tabular-nums">
