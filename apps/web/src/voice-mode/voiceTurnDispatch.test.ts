@@ -101,6 +101,33 @@ describe("voice turn dispatch with the fast helper", () => {
     expect(result).toMatchObject({ handled: { to: "thread", fastFailed: true } });
   });
 
+  it("uses steer when the thread is already running and queue when idle", async () => {
+    const modes: Array<string | undefined> = [];
+    for (const threadRunning of [false, true]) {
+      await dispatchVoiceUtterance(utterance as CapturedVoiceUtterance, {
+        threadRef,
+        modelSelection: null,
+        runtimeMode: null,
+        threadRunning,
+        providers: [],
+        inputMode: "stt",
+        replyStyle: "brief",
+        conciseVoiceHint: false,
+        liveStream: {
+          finish: async () => ({ text: "check the weather", routeLabel: "Live Local STT" }),
+          cancel: () => {},
+        } as unknown as NonNullable<VoiceDispatchContext["liveStream"]>,
+        drivers: {
+          startTurn: async ({ input }) => {
+            modes.push(input.dispatchMode);
+          },
+          newMessageId: (() => "message-1") as never,
+        },
+      });
+    }
+    expect(modes).toEqual(["queue", "steer"]);
+  });
+
   it("opens a named thread before the fast helper hears the words, and sends nothing", async () => {
     const opened: string[] = [];
     const open = (transcript: string) => {

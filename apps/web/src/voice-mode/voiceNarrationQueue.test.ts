@@ -14,6 +14,21 @@ const fakeConnection = {
   httpBaseUrl: "http://127.0.0.1:5782",
 } as PreparedConnection;
 
+/** Flush pending promise microtasks without vi.waitFor's 50ms real-timer poll delay. */
+async function flushQueue(check: () => void): Promise<void> {
+  let lastError: unknown;
+  for (let i = 0; i < 60; i++) {
+    try {
+      check();
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+    await Promise.resolve();
+  }
+  throw lastError;
+}
+
 describe("VoiceNarrationQueue", () => {
   beforeEach(() => {
     useVoiceModeStore.getState().resetAllForTests();
@@ -65,7 +80,7 @@ describe("VoiceNarrationQueue", () => {
       text: "Build finished.",
     });
 
-    await vi.waitFor(() => {
+    await flushQueue(() => {
       expect(startedPlays.length).toBe(1);
       // Lookahead must already have requested synthesis for sentence 2 before sentence 1 ends!
       expect(synthCalls.length).toBe(2);
@@ -76,13 +91,13 @@ describe("VoiceNarrationQueue", () => {
 
     // Finish first playback -> second plays and triggers speaker switch chime.
     startedPlays[0]!.finish();
-    await vi.waitFor(() => {
+    await flushQueue(() => {
       expect(startedPlays.length).toBe(2);
     });
     expect(chimes).toContain("switch");
 
     startedPlays[1]!.finish();
-    await vi.waitFor(() => {
+    await flushQueue(() => {
       expect(queue.isSpeaking()).toBe(false);
     });
   });
@@ -115,7 +130,7 @@ describe("VoiceNarrationQueue", () => {
       text: "Fallback test works.",
     });
 
-    await vi.waitFor(() => {
+    await flushQueue(() => {
       expect(systemSpoken).toEqual(["Fallback test works."]);
     });
   });
@@ -143,7 +158,7 @@ describe("VoiceNarrationQueue", () => {
     queue.enqueue({ threadKey: keyA, threadTitle: "Hub", environmentId: envId, text: "Line one." });
     queue.enqueue({ threadKey: keyA, threadTitle: "Hub", environmentId: envId, text: "Line two." });
 
-    await vi.waitFor(() => {
+    await flushQueue(() => {
       expect(queue.isSpeaking()).toBe(true);
     });
 
@@ -216,7 +231,7 @@ describe("VoiceNarrationQueue", () => {
       text: "Speed check.",
     });
 
-    await vi.waitFor(() => {
+    await flushQueue(() => {
       expect(playbackRates.length).toBe(1);
     });
     // Must pick the actually-installed non-first model and NOT double-multiply speed!
@@ -302,7 +317,7 @@ describe("VoiceNarrationQueue", () => {
       });
 
       say(h.queue, keyA, "Kokoro speaks first.");
-      await vi.waitFor(() => expect(h.plays).toHaveLength(1));
+      await flushQueue(() => expect(h.plays).toHaveLength(1));
       expect(h.kokoroCalls).toEqual([
         { text: "Kokoro speaks first.", voice: "am_eric", speed: 1.25 },
       ]);
@@ -313,8 +328,8 @@ describe("VoiceNarrationQueue", () => {
       expect(h.revoked).toEqual([]);
 
       h.plays[0]!.finish();
-      await vi.waitFor(() => expect(h.revoked).toEqual(["blob:kokoro-1"]));
-      await vi.waitFor(() => expect(h.queue.isSpeaking()).toBe(false));
+      await flushQueue(() => expect(h.revoked).toEqual(["blob:kokoro-1"]));
+      await flushQueue(() => expect(h.queue.isSpeaking()).toBe(false));
     });
 
     it("needs no T3 connection, and uses the thread's own Kokoro voice", async () => {
@@ -332,7 +347,7 @@ describe("VoiceNarrationQueue", () => {
       });
       queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
       say(queue, keyA, "No connection needed.");
-      await vi.waitFor(() => expect(kokoroCalls).toEqual(["bf_emma"]));
+      await flushQueue(() => expect(kokoroCalls).toEqual(["bf_emma"]));
     });
 
     it("gives each open call its own Kokoro voice and keeps it for the whole call", async () => {
@@ -354,7 +369,7 @@ describe("VoiceNarrationQueue", () => {
       say(queue, keyB, "The library opens at nine.");
       say(queue, keyA, "The garden lamps are on.");
       say(queue, keyB, "Bring the lamp book back.");
-      await vi.waitFor(() => expect(kokoroCalls).toHaveLength(3));
+      await flushQueue(() => expect(kokoroCalls).toHaveLength(3));
       // Second in line takes the second voice; the first call takes the first, which is free.
       expect(kokoroCalls).toEqual(["af_heart", "am_eric", "af_heart"]);
     });
@@ -367,14 +382,14 @@ describe("VoiceNarrationQueue", () => {
 
       say(h.queue, keyA, "First sentence plays.");
       say(h.queue, keyA, "Second sentence waits.");
-      await vi.waitFor(() => {
+      await flushQueue(() => {
         expect(h.plays).toHaveLength(1);
         // Lookahead already made the second clip.
         expect(h.kokoroCalls).toHaveLength(2);
       });
 
       h.queue.stopAll();
-      await vi.waitFor(() =>
+      await flushQueue(() =>
         expect([...h.revoked].sort()).toEqual(["blob:kokoro-1", "blob:kokoro-2"]),
       );
       expect(h.plays).toHaveLength(1);
@@ -392,7 +407,7 @@ describe("VoiceNarrationQueue", () => {
         text: "Quiet thought.",
         kind: "whisper",
       });
-      await vi.waitFor(() => expect(h.plays).toHaveLength(1));
+      await flushQueue(() => expect(h.plays).toHaveLength(1));
       expect(h.plays[0]).toMatchObject({ rate: 1.15, volume: 0.32 });
       expect(h.kokoroCalls[0]!.speed).toBe(1);
     });
@@ -407,7 +422,7 @@ describe("VoiceNarrationQueue", () => {
       });
 
       say(h.queue, keyA, "Server went away.");
-      await vi.waitFor(() => expect(h.plays).toHaveLength(1));
+      await flushQueue(() => expect(h.plays).toHaveLength(1));
       expect(h.kokoroCalls).toHaveLength(1);
       expect(h.streamCalls).toEqual([{ provider: "elevenlabs", text: "Server went away." }]);
       expect(useVoiceModeStore.getState().sessions[keyA]?.lastError).toContain(
@@ -416,7 +431,7 @@ describe("VoiceNarrationQueue", () => {
 
       h.plays[0]!.finish();
       say(h.queue, keyA, "Next sentence too.");
-      await vi.waitFor(() => expect(h.plays).toHaveLength(2));
+      await flushQueue(() => expect(h.plays).toHaveLength(2));
       expect(h.kokoroCalls).toHaveLength(1);
       expect(h.streamCalls.map((call) => call.provider)).toEqual(["elevenlabs", "elevenlabs"]);
     });
@@ -433,7 +448,7 @@ describe("VoiceNarrationQueue", () => {
       });
 
       say(h.queue, keyA, "Server went away.");
-      await vi.waitFor(() => expect(h.plays).toHaveLength(1));
+      await flushQueue(() => expect(h.plays).toHaveLength(1));
       h.plays[0]!.finish();
       expect(h.probes).toEqual([]);
 
@@ -445,7 +460,7 @@ describe("VoiceNarrationQueue", () => {
       expect(h.probes).toEqual([1, 2]);
 
       say(h.queue, keyA, "Kokoro is back.");
-      await vi.waitFor(() => expect(h.plays).toHaveLength(2));
+      await flushQueue(() => expect(h.plays).toHaveLength(2));
       expect(h.plays[1]!.url).toBe("blob:kokoro-2");
       expect(h.streamCalls).toHaveLength(1);
 
@@ -479,7 +494,7 @@ describe("VoiceNarrationQueue", () => {
       expect(vi.getTimerCount()).toBe(0);
 
       say(h.queue, keyA, "Kokoro is back.");
-      await vi.waitFor(() => expect(h.plays.map((play) => play.url)).toEqual(["blob:kokoro-1"]));
+      await flushQueue(() => expect(h.plays.map((play) => play.url)).toEqual(["blob:kokoro-1"]));
       h.plays[0]!.finish();
     });
 
@@ -531,7 +546,7 @@ describe("VoiceNarrationQueue", () => {
         localKokoroAvailable: true,
       });
       say(queue, keyA, "To ElevenLabs.");
-      await vi.waitFor(() =>
+      await flushQueue(() =>
         expect(voices).toEqual([{ provider: "elevenlabs", voice: DEFAULT_ELEVENLABS_VOICE_ID }]),
       );
 
@@ -541,12 +556,12 @@ describe("VoiceNarrationQueue", () => {
         localKokoroAvailable: true,
       });
       say(queue, keyA, "To the System voice.");
-      await vi.waitFor(() => expect(systemVoices).toEqual([""]));
+      await flushQueue(() => expect(systemVoices).toEqual([""]));
 
       // T3's own Kokoro model does take the Kokoro voice.
       useVoiceModeStore.getState().updateSettings({ ttsProvider: "local", ttsModel: "kokoro-82m" });
       say(queue, keyA, "To T3 Kokoro.");
-      await vi.waitFor(() => expect(voices[1]).toEqual({ provider: "local", voice: "am_eric" }));
+      await flushQueue(() => expect(voices[1]).toEqual({ provider: "local", voice: "am_eric" }));
 
       // The Kokoro failure left one retry, and leaving Voice Mode clears it.
       expect(vi.getTimerCount()).toBe(1);
@@ -563,14 +578,14 @@ describe("VoiceNarrationQueue", () => {
 
       say(h.queue, keyA, "First sentence plays.");
       say(h.queue, keyA, "Second sentence is ready.");
-      await vi.waitFor(() => {
+      await flushQueue(() => {
         expect(h.plays).toHaveLength(1);
         expect(h.kokoroCalls).toHaveLength(2);
       });
 
       useVoiceModeStore.getState().setThreadMuted(keyA, true);
       h.plays[0]!.finish();
-      await vi.waitFor(() =>
+      await flushQueue(() =>
         expect([...h.revoked].sort()).toEqual(["blob:kokoro-1", "blob:kokoro-2"]),
       );
       expect(h.plays).toHaveLength(1);
@@ -583,7 +598,7 @@ describe("VoiceNarrationQueue", () => {
       h.queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
 
       say(h.queue, keyA, "Never silent.");
-      await vi.waitFor(() => expect(h.systemSpoken).toEqual(["Never silent."]));
+      await flushQueue(() => expect(h.systemSpoken).toEqual(["Never silent."]));
       expect(h.streamCalls).toEqual([]);
     });
 
@@ -595,7 +610,7 @@ describe("VoiceNarrationQueue", () => {
       const picked = createKokoroQueue();
       picked.queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
       say(picked.queue, keyA, "T3 local model.");
-      await vi.waitFor(() => expect(picked.plays).toHaveLength(1));
+      await flushQueue(() => expect(picked.plays).toHaveLength(1));
       expect(picked.kokoroCalls).toEqual([]);
       expect(picked.streamCalls).toEqual([{ provider: "local", text: "T3 local model." }]);
 
@@ -603,7 +618,7 @@ describe("VoiceNarrationQueue", () => {
       const offline = createKokoroQueue();
       offline.queue.setEnvironmentCapabilities({ elevenLabsKeyAvailable: true });
       say(offline.queue, keyA, "Kokoro not ready.");
-      await vi.waitFor(() => expect(offline.plays).toHaveLength(1));
+      await flushQueue(() => expect(offline.plays).toHaveLength(1));
       expect(offline.kokoroCalls).toEqual([]);
       expect(offline.streamCalls.map((call) => call.provider)).toEqual(["elevenlabs"]);
     });
@@ -689,7 +704,7 @@ describe("VoiceNarrationQueue", () => {
       const { queue, synthesized, plays, say } = createWhisperQueue();
 
       expect(say(keyA, "Thought one.", "whisper")).toBe(true);
-      await vi.waitFor(() => expect(plays).toHaveLength(1));
+      await flushQueue(() => expect(plays).toHaveLength(1));
       expect(plays[0]).toMatchObject({ text: "Thought one.", rate: 1.15, volume: 0.32 });
       expect(useVoiceModeStore.getState().speakingKind).toBe("whisper");
       // A thought must never linger as the thread's last spoken reply.
@@ -700,13 +715,13 @@ describe("VoiceNarrationQueue", () => {
       expect(useVoiceModeStore.getState().queuedSpeechCount).toBe(1);
 
       plays[0]!.finish();
-      await vi.waitFor(() => expect(plays).toHaveLength(2));
+      await flushQueue(() => expect(plays).toHaveLength(2));
       expect(plays[1]!.text).toBe("Thought three.");
       expect(synthesized).toEqual(["Thought one.", "Thought three."]);
 
       plays[1]!.finish();
-      await vi.waitFor(() => expect(queue.isSpeaking()).toBe(false));
-      await vi.waitFor(() => expect(useVoiceModeStore.getState().speakingKind).toBeNull());
+      await flushQueue(() => expect(queue.isSpeaking()).toBe(false));
+      await flushQueue(() => expect(useVoiceModeStore.getState().speakingKind).toBeNull());
     });
 
     it("cuts whispers for one thread without firing onStop, then plays the reply at full volume", async () => {
@@ -716,7 +731,7 @@ describe("VoiceNarrationQueue", () => {
       const { queue, plays, stops, say } = createWhisperQueue();
 
       say(keyA, "Thought one.", "whisper");
-      await vi.waitFor(() => expect(plays).toHaveLength(1));
+      await flushQueue(() => expect(plays).toHaveLength(1));
       say(keyA, "Thought two.", "whisper");
 
       queue.stopWhispersForThread(keyB);
@@ -732,7 +747,7 @@ describe("VoiceNarrationQueue", () => {
       });
 
       say(keyA, "Here is the answer.");
-      await vi.waitFor(() => expect(plays).toHaveLength(2));
+      await flushQueue(() => expect(plays).toHaveLength(2));
       expect(plays[1]).toMatchObject({ text: "Here is the answer.", rate: 1, volume: 1 });
       expect(useVoiceModeStore.getState().speakingKind).toBe("reply");
 
@@ -750,17 +765,17 @@ describe("VoiceNarrationQueue", () => {
       const { plays, chimes, say } = createWhisperQueue();
 
       say(keyA, "Reply from A.");
-      await vi.waitFor(() => expect(plays).toHaveLength(1));
+      await flushQueue(() => expect(plays).toHaveLength(1));
       plays[0]!.finish();
 
-      await vi.waitFor(() => expect(useVoiceModeStore.getState().speakingKind).toBeNull());
+      await flushQueue(() => expect(useVoiceModeStore.getState().speakingKind).toBeNull());
       say(keyB, "Thought from B.", "whisper");
-      await vi.waitFor(() => expect(plays).toHaveLength(2));
+      await flushQueue(() => expect(plays).toHaveLength(2));
       expect(plays[1]!.text).toBe("Thought from B.");
       expect(chimes).toEqual([]);
 
       say(keyB, "Reply from B.");
-      await vi.waitFor(() => expect(plays).toHaveLength(3));
+      await flushQueue(() => expect(plays).toHaveLength(3));
       expect(plays[1]!.stopped).toBe(true);
       expect(plays[2]!.text).toBe("In Hub: Reply from B.");
       expect(chimes).toEqual(["switch"]);
@@ -783,7 +798,7 @@ describe("VoiceNarrationQueue", () => {
         text: "Quiet thought.",
         kind: "whisper",
       });
-      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      await flushQueue(() => expect(calls).toHaveLength(1));
       expect(calls[0]!.volume).toBe(0.32);
       expect(calls[0]!.rate).toBeCloseTo(1.725);
     });
@@ -854,7 +869,7 @@ describe("VoiceNarrationQueue while the user is talking (#22)", () => {
 
     // The user is done: the line may play now.
     useVoiceModeStore.getState().setStitchPending(false);
-    await vi.waitFor(() => {
+    await flushQueue(() => {
       expect(startedPlays.map((p) => p.text)).toEqual([
         "Now adding the pictures to issues 13 and 19.",
       ]);
@@ -884,11 +899,11 @@ describe("VoiceNarrationQueue while the user is talking (#22)", () => {
     expect(useVoiceModeStore.getState().queuedSpeechCount).toBe(1);
 
     useVoiceModeStore.getState().setMicState({ micPhase: "listening" });
-    await vi.waitFor(() => expect(queue.isSpeaking()).toBe(true));
+    await flushQueue(() => expect(queue.isSpeaking()).toBe(true));
     // The thought was dropped while the user talked; only the real line plays.
     expect(startedPlays.map((p) => p.text)).toEqual(["Checking the build."]);
     startedPlays[0]!.finish();
-    await vi.waitFor(() => expect(queue.isSpeaking()).toBe(false));
+    await flushQueue(() => expect(queue.isSpeaking()).toBe(false));
   });
 
   it("a line made while the user starts talking waits, ready, until they are done", async () => {
@@ -912,7 +927,7 @@ describe("VoiceNarrationQueue while the user is talking (#22)", () => {
     expect(useVoiceModeStore.getState().speakingThreadKey).toBeNull();
 
     useVoiceModeStore.getState().setMicState({ micPhase: "listening" });
-    await vi.waitFor(() =>
+    await flushQueue(() =>
       expect(startedPlays.map((p) => p.text)).toEqual(["Running the tests now."]),
     );
     startedPlays[0]!.finish();

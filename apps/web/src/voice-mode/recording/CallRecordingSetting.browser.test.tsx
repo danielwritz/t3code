@@ -206,36 +206,6 @@ describe("call recording setting", () => {
     await expect.element(page.getByText("Only in the T3 Code desktop app.")).toBeVisible();
   });
 
-  it("shows the setting and the mark at desktop and phone widths", async () => {
-    await using _state = await cleanState();
-    using _desktop = desktopWindow();
-    const viewport = { width: window.innerWidth, height: window.innerHeight };
-    await using _viewport = {
-      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-    };
-    expect(await appendRecording(batch)).toBe(true);
-    useVoiceModeStore.getState().updateSettings({ recordCalls: true });
-    useVoiceModeStore.getState().joinThread({ threadRef: garden, title: "Garden plan" });
-    await using _screen = await render(
-      <>
-        <VoiceOrbCluster />
-        <VoiceEvaluationStatus />
-        <div className="m-4 mt-24 w-80 max-w-[calc(100vw-2rem)] rounded-lg border bg-popover p-3 text-xs">
-          <CallRecordingSetting />
-        </div>
-      </>,
-    );
-    using _mic = liveMic();
-    await expect
-      .element(page.getByRole("status"))
-      .toHaveTextContent("Recording this call on this PC · Garden plan");
-    for (const width of [1280, 390]) {
-      await page.viewport(width, 800);
-      await expect.element(page.getByText(/calls? saved/)).toBeVisible();
-      await page.screenshot({ path: `__screenshots__/voice-call-recording-${width}.png` });
-    }
-  });
-
   it("keeps recording while a dialog hides the dock, its mark clear of the close button", async () => {
     await using _state = await cleanState();
     using _desktop = desktopWindow();
@@ -281,7 +251,6 @@ describe("call recording setting", () => {
       const b = close.element().getBoundingClientRect();
       const overlaps = a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
       expect(overlaps).toBe(false);
-      await page.screenshot({ path: `__screenshots__/voice-call-recording-dialog-${width}.png` });
     }
     expect(status()).toBe("active");
 

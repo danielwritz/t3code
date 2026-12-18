@@ -1369,4 +1369,47 @@ describe("Local Kokoro probe", () => {
     });
     expect(probes[1]!.signal?.aborted).toBe(true);
   });
+
+  it("narrates a delayed assistant result only once even when the thread view re-renders twice", async () => {
+    using harness = createTestHarness();
+    let messages: Array<{
+      readonly id: string;
+      readonly ordinal: number;
+      readonly type: "assistant_message";
+      readonly streaming: boolean;
+      readonly text: string;
+    }> = [];
+    const drivers: Partial<VoiceRuntimeDrivers> = {
+      ...harness.drivers,
+      readThreadProjection: () =>
+        ({
+          thread: { title: "Thread A", modelSelection: null, runtimeMode: null, runtime: null },
+          runs: [],
+          messages: [],
+          runtimeRequests: [],
+          subagents: [],
+          turnItems: messages,
+        }) as never,
+    };
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using screen = await render(<VoiceModeRuntime drivers={drivers} />);
+
+    messages = [
+      {
+        id: "delayed-catalog",
+        ordinal: 1,
+        type: "assistant_message",
+        streaming: false,
+        text: "Catalog rebuilt.",
+      },
+    ];
+    await screen.rerender(<VoiceModeRuntime drivers={drivers} />);
+    await screen.rerender(<VoiceModeRuntime drivers={drivers} />);
+
+    expect(
+      harness.enqueueSpy.mock.calls.filter(
+        ([item]) => (item as { readonly text?: string }).text === "Catalog rebuilt.",
+      ),
+    ).toHaveLength(1);
+  });
 });
