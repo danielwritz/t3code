@@ -115,16 +115,16 @@ it("adds busy threads from other projects with their project's name on the hub c
   expect(board).toEqual([
     { threadId: "Seed order", title: "Seed order", state: "idle" },
     {
-      threadId: "Door colours",
-      title: "Door colours",
-      state: 'working now · in project "Paint shop"',
-      project: "Paint shop",
-    },
-    {
       threadId: "Lamp shades",
       title: "Lamp shades",
       state: 'waiting for the user · in project "Garden lamps"',
       project: "Garden lamps",
+    },
+    {
+      threadId: "Door colours",
+      title: "Door colours",
+      state: 'working now · in project "Paint shop"',
+      project: "Paint shop",
     },
     {
       threadId: "Fence stain",
@@ -204,6 +204,35 @@ it("caps the board at 15 project threads and 8 from other projects, newest first
   );
 });
 
+it("keeps an older waiting thread from another project when 9 are working", () => {
+  const paint = inProject("paint");
+  const working = Array.from({ length: 9 }, (_, i) =>
+    shell(`Brush ${i}`, `2026-03-02T00:00:${String(i).padStart(2, "0")}Z`, {
+      projectId: paint,
+      runtime: running,
+    }),
+  );
+  const waiting = shell("Old ladder", "2026-01-01T00:00:00Z", {
+    projectId: inProject("lamps"),
+    hasPendingApprovals: true,
+  });
+  const titlesOf = (shells: EnvironmentThreadShell[]) =>
+    boardThreads(shells, env, garden, hubOptions).map((t) => t.title);
+  expect(titlesOf([...working, waiting])).toEqual([
+    "Old ladder",
+    ...Array.from({ length: 7 }, (_, i) => `Brush ${8 - i}`),
+  ]);
+  // Not waiting: the older thread is the one cut, and an idle one is never added.
+  expect(
+    titlesOf([...working, { ...waiting, hasPendingApprovals: false, runtime: running }]),
+  ).toEqual(Array.from({ length: 8 }, (_, i) => `Brush ${8 - i}`));
+  expect(titlesOf([...working.slice(0, 3), { ...waiting, hasPendingApprovals: false }])).toEqual([
+    "Brush 2",
+    "Brush 1",
+    "Brush 0",
+  ]);
+});
+
 it("a normal call shows only its own project, even when another project is busy", () => {
   const shells = [
     shell("Seed order", "2026-03-02T10:00:00Z"),
@@ -229,8 +258,8 @@ it("a normal call shows only its own project, even when another project is busy"
     "Bird bath",
     "Rain gauge",
     "Seed order",
-    "Door colours",
     "Lamp shades",
+    "Door colours",
   ]);
 });
 
