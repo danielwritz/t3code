@@ -1,22 +1,26 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId, MessageId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 
 import { everythingRefOf } from "../../voiceCallIntents";
+import type { ThreadSettled } from "./callHelper";
 import {
   boardThreads,
   hubThreadNamed,
   isDroppedWait,
   isHubCall,
   lookRunOutcome,
+  questionWaitStep,
   screenNow,
   sendPlan,
   sendTurnInput,
+  TASK_WAIT_LIMIT_MS,
   typedSince,
   waitKind,
+  watchTurnWith,
 } from "./callHelperHost";
 import { BRIEF_VOICE_TEXT_HINT } from "../../voiceMessageFormat";
 import { SECOND_LOOK_HEADER, secondLookRuns } from "./callHelperSecondLook";
@@ -614,4 +618,279 @@ it("names the screen by title only, and whether T3 is in front", () => {
     front: true,
   });
   expect(screenNow(null)).toBeNull();
+});
+
+describe("waiting task watcher", () => {
+  const NOW = Date.parse("2026-03-02T14:00:00Z");
+  const makeShell = (
+    status: string,
+    extra: Partial<Omit<EnvironmentThreadShell, "source">> & {
+      readonly source?: ReturnType<typeof card> | typeof noCard;
+    } = {},
+  ): EnvironmentThreadShell =>
+    ({
+      ...shell("Porch lamp", "2026-03-02T14:00:00Z"),
+      snoozedUntil: null,
+      runtime: { status, lastError: null } as EnvironmentThreadShell["runtime"],
+      latestRun: { runId: "run-2", status } as EnvironmentThreadShell["latestRun"],
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      source: noCard,
+      ...extra,
+    }) as EnvironmentThreadShell;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("classifies every open question card transition cleanly", () => {
+    const waiting = makeShell("waiting", {
+      hasPendingUserInput: true,
+      source: card({ id: "q-1" }),
+    });
+    expect(questionWaitStep(waiting, "q-1", NOW)).toBe("waiting");
+    // Snoozed into the future or indefinitely puts the card aside; expired snooze stays waiting.
+    expect(questionWaitStep({ ...waiting, snoozedUntil: "2026-03-02T15:00:00Z" }, "q-1", NOW)).toBe(
+      "aside",
+    );
+    expect(questionWaitStep({ ...waiting, snoozedUntil: "2999-01-01T00:00:00Z" }, "q-1", NOW)).toBe(
+      "aside",
+    );
+    expect(questionWaitStep({ ...waiting, snoozedUntil: "2026-03-02T13:00:00Z" }, "q-1", NOW)).toBe(
+      "waiting",
+    );
+    // Answered & resumed, replaced by a new question card, or moved to approval: working.
+    expect(questionWaitStep(makeShell("running"), "q-1", NOW)).toBe("working");
+    expect(
+      questionWaitStep(
+        makeShell("waiting", { hasPendingUserInput: true, source: card({ id: "q-2" }) }),
+        "q-1",
+        NOW,
+      ),
+    ).toBe("working");
+    expect(
+      questionWaitStep(
+        makeShell("waiting", {
+          hasPendingApprovals: true,
+          source: card({ id: "a-1", kind: "permission" }),
+        }),
+        "q-1",
+        NOW,
+      ),
+    ).toBe("working");
+    // Finished turn ends; cancelled/interrupted/dismissed turns put it aside.
+    expect(questionWaitStep(makeShell("completed"), "q-1", NOW)).toBe("ended");
+    expect(questionWaitStep(makeShell("failed"), "q-1", NOW)).toBe("ended");
+    expect(questionWaitStep(makeShell("cancelled"), "q-1", NOW)).toBe("aside");
+    expect(questionWaitStep(makeShell("interrupted"), "q-1", NOW)).toBe("aside");
+    // Null cardId fallback still tracks a blocking question card and clears when gone.
+    expect(questionWaitStep(waiting, null, NOW)).toBe("waiting");
+    expect(questionWaitStep(makeShell("cancelled"), null, NOW)).toBe("aside");
+  });
+
+  function makeWatchHarness(initial: EnvironmentThreadShell | null) {
+    let current = initial;
+    let shellListener: ((s: EnvironmentThreadShell | null) => void) | null = null;
+    const itemListeners = new Set<() => void>();
+    const unsubShell = vi.fn(() => {
+      shellListener = null;
+    });
+    const unsubItems = vi.fn();
+    const onStop = vi.fn();
+    const outcomes: ThreadSettled[] = [];
+    let replyText: string | null = null;
+    let questionText = "";
+
+    const push = (next: EnvironmentThreadShell | null) => {
+      current = next;
+      shellListener?.(next);
+    };
+    const pushItems = () => {
+      for (const listener of itemListeners) listener();
+    };
+    const start = (baselineRunId: string | null = "run-1", pastOpenCard = false) =>
+      watchTurnWith(
+        {
+          readShell: () => current,
+          subscribeShell: (cb) => {
+            shellListener = cb;
+            return unsubShell;
+          },
+          readReply: () => replyText,
+          readQuestion: () => questionText,
+          subscribeItems: (cb) => {
+            itemListeners.add(cb);
+            return () => {
+              itemListeners.delete(cb);
+              unsubItems();
+            };
+          },
+          now: () => vi.getMockedSystemTime()?.getTime() ?? NOW,
+          onStop,
+        },
+        baselineRunId,
+        (outcome) => outcomes.push(outcome),
+        pastOpenCard,
+      );
+
+    return {
+      start,
+      push,
+      pushItems,
+      outcomes,
+      unsubShell,
+      unsubItems,
+      onStop,
+      setReply: (text: string | null) => {
+        replyText = text;
+      },
+      setQuestion: (text: string) => {
+        questionText = text;
+      },
+    };
+  }
+
+  it("watches an open question card until answered and then delivers the finished reply", () => {
+    const h = makeWatchHarness(makeShell("running"));
+    h.setQuestion("Pick a warm or brushed brass finish");
+    h.start("run-1");
+    expect(h.outcomes).toEqual([]);
+
+    h.push(makeShell("waiting", { hasPendingUserInput: true, source: card({ id: "q-1" }) }));
+    expect(h.outcomes).toEqual([{ kind: "question", text: "Pick a warm or brushed brass finish" }]);
+    expect(h.onStop).not.toHaveBeenCalled();
+
+    // Answering resumes the turn and emits question-cleared: working.
+    h.push(makeShell("running"));
+    expect(h.outcomes).toEqual([
+      { kind: "question", text: "Pick a warm or brushed brass finish" },
+      { kind: "question-cleared", text: "working" },
+    ]);
+    expect(h.onStop).not.toHaveBeenCalled();
+
+    // Finishing reads the reply, emits done, and cleans up every subscription.
+    h.setReply("Spoken: Saved the warm brass porch lamp.");
+    h.push(makeShell("completed"));
+    expect(h.outcomes).toEqual([
+      { kind: "question", text: "Pick a warm or brushed brass finish" },
+      { kind: "question-cleared", text: "working" },
+      { kind: "done", text: "Spoken: Saved the warm brass porch lamp." },
+    ]);
+    expect(h.unsubShell).toHaveBeenCalledTimes(1);
+    expect(h.unsubItems).toHaveBeenCalled();
+    expect(h.onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("emits aside and stops when a waiting question card is snoozed or dismissed", () => {
+    for (const next of [
+      makeShell("waiting", {
+        hasPendingUserInput: true,
+        source: card({ id: "q-1" }),
+        snoozedUntil: "2026-03-02T16:00:00Z",
+      }),
+      makeShell("cancelled"),
+    ]) {
+      const h = makeWatchHarness(makeShell("running"));
+      h.setQuestion("Pick a porch lamp");
+      h.start("run-1");
+      h.push(makeShell("waiting", { hasPendingUserInput: true, source: card({ id: "q-1" }) }));
+      h.push(next);
+      expect(h.outcomes).toEqual([
+        { kind: "question", text: "Pick a porch lamp" },
+        { kind: "question-cleared", text: "aside" },
+      ]);
+      expect(h.unsubShell).toHaveBeenCalledTimes(1);
+      expect(h.onStop).toHaveBeenCalledTimes(1);
+      // Later updates do nothing once stopped.
+      h.push(makeShell("completed"));
+      expect(h.outcomes).toHaveLength(2);
+    }
+  });
+
+  it("stops watching and clears the cap timer when the call ends", () => {
+    const h = makeWatchHarness(makeShell("running"));
+    h.setQuestion("Pick a porch lamp");
+    const stop = h.start("run-1");
+    h.push(makeShell("waiting", { hasPendingUserInput: true, source: card({ id: "q-1" }) }));
+    expect(h.outcomes).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    stop();
+    expect(h.unsubShell).toHaveBeenCalledTimes(1);
+    expect(h.unsubItems).toHaveBeenCalledTimes(1);
+    expect(h.onStop).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Neither advancing past the cap nor later shell changes emit anything.
+    vi.advanceTimersByTime(TASK_WAIT_LIMIT_MS + 60_000);
+    h.push(makeShell("running"));
+    expect(h.outcomes).toHaveLength(1);
+    expect(h.onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-stops when an open question card hits the 30-minute hard cap", () => {
+    expect(TASK_WAIT_LIMIT_MS).toBe(30 * 60_000);
+    const h = makeWatchHarness(makeShell("running"));
+    h.setQuestion("Pick a porch lamp");
+    h.start("run-1");
+    h.push(makeShell("waiting", { hasPendingUserInput: true, source: card({ id: "q-1" }) }));
+    expect(h.onStop).not.toHaveBeenCalled();
+
+    // Still alive just before the 30-minute cap.
+    vi.advanceTimersByTime(TASK_WAIT_LIMIT_MS - 1_000);
+    expect(h.onStop).not.toHaveBeenCalled();
+
+    // Hits the cap: unsubscribes and cleans up.
+    vi.advanceTimersByTime(1_000);
+    expect(h.unsubShell).toHaveBeenCalledTimes(1);
+    expect(h.unsubItems).toHaveBeenCalledTimes(1);
+    expect(h.onStop).toHaveBeenCalledTimes(1);
+
+    // Late answer after the cap emits nothing.
+    h.push(makeShell("running"));
+    expect(h.outcomes).toHaveLength(1);
+  });
+
+  it("handles a replaced question card, a hard steer past a dropped card, and immediate approvals", () => {
+    // Question card replaced directly by a second question card resets the watch cleanly.
+    const replaced = makeWatchHarness(makeShell("running"));
+    replaced.setQuestion("First choice");
+    replaced.start("run-1");
+    replaced.push(makeShell("waiting", { hasPendingUserInput: true, source: card({ id: "q-1" }) }));
+    replaced.setQuestion("Second choice");
+    replaced.push(makeShell("waiting", { hasPendingUserInput: true, source: card({ id: "q-2" }) }));
+    expect(replaced.outcomes).toEqual([
+      { kind: "question", text: "First choice" },
+      { kind: "question-cleared", text: "working" },
+      { kind: "question", text: "Second choice" },
+    ]);
+
+    // Hard steer (pastOpenCard: true) ignores the dropped card id and catches a new card id.
+    const steered = makeWatchHarness(
+      makeShell("waiting", { hasPendingUserInput: true, source: card({ id: "q-old" }) }),
+    );
+    steered.setQuestion("New question after steer");
+    steered.start(null, true);
+    expect(steered.outcomes).toEqual([]);
+    steered.push(
+      makeShell("waiting", { hasPendingUserInput: true, source: card({ id: "q-new" }) }),
+    );
+    expect(steered.outcomes).toEqual([{ kind: "question", text: "New question after steer" }]);
+
+    // Tool approval finishes immediately and cleans up.
+    const approval = makeWatchHarness(makeShell("running"));
+    approval.start("run-1");
+    approval.push(
+      makeShell("waiting", {
+        hasPendingApprovals: true,
+        source: card({ id: "perm-1", kind: "permission" }),
+      }),
+    );
+    expect(approval.outcomes).toEqual([{ kind: "approval", text: "" }]);
+    expect(approval.onStop).toHaveBeenCalledTimes(1);
+  });
 });

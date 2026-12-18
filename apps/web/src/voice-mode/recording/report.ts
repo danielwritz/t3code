@@ -93,6 +93,8 @@ function tagLabel(tag: unknown): string {
       return `resumed ${ref}`;
     case "open":
       return `opened ${ref}`;
+    case "later":
+      return `put ${ref} aside`;
     case "ask":
       return "asked which one";
     case "hold":
@@ -104,7 +106,7 @@ function tagLabel(tag: unknown): string {
       return str(data.kind) || "?";
   }
 }
-const ACTING = new Set(["work-new", "work-in", "work-same", "stop", "resume", "open"]);
+const ACTING = new Set(["work-new", "work-in", "work-same", "stop", "resume", "open", "later"]);
 
 /** The Call Helper's tags on a reply, or null for a reply recorded without them. */
 function helperTags(reply: Record<string, unknown>) {

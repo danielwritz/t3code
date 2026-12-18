@@ -13,6 +13,8 @@ export interface BoardRequest extends JobWords {
   readonly words: string;
   readonly told: "started" | "no" | "yes";
   readonly question?: string | undefined;
+  /** True when the open prompt is a Task card waiting in Tasks (not a plain spoken question). */
+  readonly task?: boolean;
   readonly qa: ReadonlyArray<{ readonly q: string; readonly a: string }>;
   readonly next?: string | undefined;
 }
@@ -76,7 +78,10 @@ export const screenLine = (screen: ScreenNow | null) => {
 function stateWords(r: BoardRequest): string {
   switch (r.state) {
     case "question":
-      return `waiting for the user: "${r.question ?? ""}"`;
+      return r.task
+        ? // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+          `waiting in Tasks: "${r.question ?? ""}"`
+        : `waiting for the user: "${r.question ?? ""}"`;
     case "done":
       return `done: "${cut(r.result ?? "", 120)}"`;
     case "failed":
@@ -237,6 +242,8 @@ export interface NewsItem {
   readonly req: string;
   readonly kind: "done" | "question" | "failed";
   readonly line: string;
+  /** True when the waiting item is a Task card in Tasks. */
+  readonly task?: boolean;
   /** Set on a second look's reply: the jobs it is about and when they started. */
   readonly about?: string;
   /** The second look changed work itself; otherwise it changed nothing and may ask the user. */
@@ -267,7 +274,9 @@ export function newsBlock(
       n.kind === "done"
         ? `done: "${n.line}"`
         : n.kind === "question"
-          ? `asks the user: "${n.line}"`
+          ? n.task
+            ? `has a task waiting in Tasks: "${n.line}"`
+            : `asks the user: "${n.line}"`
           : `failed: "${n.line}"`;
     const next =
       r?.next && n.kind === "done"

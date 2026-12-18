@@ -9,8 +9,9 @@ import {
   type CallHelperThread,
   type LookSettled,
 } from "./callHelper";
+import { CALL_HELPER_VERSION, callHelperInstructions } from "./callHelperInstructions";
 import { SECOND_LOOK_HEADER } from "./callHelperSecondLook";
-import { readTags, type HelperTag } from "./callHelperTags";
+import { readNewsTags, readTags, type HelperTag } from "./callHelperTags";
 import { STT_WORDS_NOTE, type TalkLine } from "./callHelperWords";
 
 /** A call on "Garden plan" whose helper replies come from `script`, by turn. */
@@ -1509,6 +1510,293 @@ describe("confirmed helper actions callback", () => {
     expect(logged).toEqual([
       [{ kind: "work-new", ref: "fern check" }],
       [{ kind: "work-new", ref: "shed sweep" }],
+    ]);
+  });
+});
+
+describe("waiting tasks, one at a time", () => {
+  it("bumps the version, documents waiting Tasks and {later R#}, and parses the tag", () => {
+    expect(CALL_HELPER_VERSION).toBe("voice-instructions@3.0.10");
+    const instructions = callHelperInstructions("Garden plan");
+    expect(instructions).toContain("task waiting in Tasks");
+    expect(instructions).toContain(
+      "At most one waiting task or question is put to the user at a time.",
+    );
+    expect(instructions).toContain("{later R2}");
+    expect(readTags("{later R2} Sure, I will leave it in Tasks.")).toEqual([
+      { kind: "later", ref: "R2" },
+    ]);
+    // Bare {later} stays a news-only deferral tag, never a put-aside action tag.
+    expect(readTags("{later} Keep going.")).toEqual([]);
+    expect(readNewsTags("{later}").later).toBe(true);
+    // Preserves empty-text fallback while forwarding real question prompts and durable Task lines.
+    expect(readThreadReply({ kind: "question", text: "" })).toEqual({
+      state: "question",
+      line: "Waiting for the user's answer to its question in the thread.",
+    });
+    expect(readThreadReply({ kind: "question", text: "Pick a porch lamp finish" })).toEqual({
+      state: "question",
+      line: "Pick a porch lamp finish",
+    });
+    expect(readThreadReply({ kind: "done", text: "Task: Pick a sail colour" })).toEqual({
+      state: "question",
+      line: "Pick a sail colour",
+    });
+    expect(readThreadReply({ kind: "question-cleared", text: "working" })).toEqual({
+      state: "done",
+      line: "",
+    });
+  });
+
+  it("announces one waiting Task in one short line, handles durable Task lines, and falls back cleanly", async () => {
+    const call = setup([
+      '{work new "porch lamp mockup"} On it.',
+      "{ask R1} A task waits in Tasks for the porch lamp mockup.",
+      "Still waiting on that lamp.",
+      '{work new "sail cloth"} On it.',
+      new Error("model offline"),
+      '{work new "3 lamp options"} On it.',
+      "{ask R3} A task waits in Tasks for the 3 lamp options.",
+    ]);
+    await call.say("Mock up a brass porch lamp");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", {
+      kind: "question",
+      text: "Pick a warm or brushed porch lamp finish",
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.contexts[1]).toContain(
+      'has a task waiting in Tasks: "Pick a warm or brushed porch lamp finish"',
+    );
+    expect(call.said).toEqual(["A task waits in Tasks for the porch lamp mockup."]);
+
+    await call.say("What is waiting?");
+    expect(call.contexts[2]).toContain(
+      'waiting in Tasks: "Pick a warm or brushed porch lamp finish"',
+    );
+    // Clear R1 so R2 (durable card Task: line with offline model fallback) can come through.
+    call.helper.threadSettled("thread-1", { kind: "question-cleared", text: "working" });
+    await call.say("Show me sail cloth colours");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-2", {
+      kind: "done",
+      text: "Task: Pick a sail cloth colour in Tasks",
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.contexts[4]).toContain(
+      'has a task waiting in Tasks: "Pick a sail cloth colour in Tasks"',
+    );
+    expect(call.said.at(-1)).toBe("A task waits in Tasks for sail cloth.");
+
+    // Clear R2 and confirm a number in the task topic passes newsTurn's number guard.
+    call.helper.threadSettled("thread-2", { kind: "question-cleared", text: "working" });
+    await call.say("Show me 3 lamp options");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-3", {
+      kind: "question",
+      text: "Pick your favourite porch lamp",
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.said.at(-1)).toBe("A task waits in Tasks for the 3 lamp options.");
+  });
+
+  it("announces three waiting Tasks one at a time, advancing only after answer, without blocking results", async () => {
+    const call = setup([
+      '{work new "porch lamp"} {work new "bench paint"} {work new "shed roof"} {work new "rain check"} On it.',
+      "{ask R1} A task waits in Tasks for the porch lamp.",
+      "Everything else is still running.",
+      "{told R4} Dry skies all weekend.",
+      "{ask R2} A task waits in Tasks for the bench paint.",
+      '{work same R2 "cedar green"} Sent your pick.',
+      "{ask R3} A task waits in Tasks for the shed roof.",
+    ]);
+    await call.say("Start porch lamp, bench paint, shed roof and rain check");
+    await vi.runAllTicks();
+
+    call.helper.threadSettled("thread-1", { kind: "question", text: "Warm or dark brass?" });
+    call.helper.threadSettled("thread-2", { kind: "question", text: "Cedar or slate paint?" });
+    call.helper.threadSettled("thread-3", { kind: "question", text: "Green or grey shingles?" });
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    const newsOf = (context: string | undefined) => {
+      const i = context?.indexOf("<news>") ?? -1;
+      return i >= 0 ? (context?.slice(i) ?? "") : "";
+    };
+    // Only R1 is announced in <news>; R2 and R3 stay waiting on the board behind it.
+    expect(call.said).toEqual(["A task waits in Tasks for the porch lamp."]);
+    expect(newsOf(call.contexts[1])).toContain(
+      'has a task waiting in Tasks: "Warm or dark brass?"',
+    );
+    expect(newsOf(call.contexts[1])).not.toContain("Cedar or slate paint?");
+    expect(newsOf(call.contexts[1])).not.toContain("Green or grey shingles?");
+    expect(newsOf(call.contexts[1])).toContain("Also waiting to ask: R2, R3");
+
+    // Time passing and unrelated chat keep R1 open and never spill R2 or R3 into <news> early.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await call.say("How are things going?");
+    expect(newsOf(call.contexts[2])).toContain("Open question to the user: R1");
+    expect(newsOf(call.contexts[2])).not.toContain("has a task waiting in Tasks");
+    expect(call.said).toHaveLength(1);
+
+    // A normal result (R4 done) is still announced while R1 waits.
+    call.helper.threadSettled("thread-4", { kind: "done", text: "Spoken: Dry skies all weekend." });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.said).toEqual([
+      "A task waits in Tasks for the porch lamp.",
+      "Dry skies all weekend.",
+    ]);
+
+    // Answering R1 in the UI unblocks R2, while R3 still waits.
+    call.helper.threadSettled("thread-1", { kind: "question-cleared", text: "working" });
+    expect(call.helper.requests().find((r) => r.id === "R1")?.state).toBe("working");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.said.at(-1)).toBe("A task waits in Tasks for the bench paint.");
+    expect(newsOf(call.contexts[4])).toContain("Also waiting to ask: R3");
+    expect(newsOf(call.contexts[4])).not.toContain("Green or grey shingles?");
+
+    // Answering R2 by voice sends the pick and unblocks R3.
+    await call.say("Go with cedar green for the bench paint");
+    await vi.runAllTicks();
+    expect(call.sent.at(-1)).toEqual({
+      threadId: "thread-2",
+      text: 'Your question was: "Cedar or slate paint?" The answer: cedar green',
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.said.at(-1)).toBe("A task waits in Tasks for the shed roof.");
+  });
+
+  it("advances to the next waiting Task when the first is put aside by voice, snoozed in UI, or stopped", async () => {
+    const call = setup([
+      '{work new "porch lamp"} {work new "bench paint"} {work new "shed roof"} On it.',
+      "{ask R1} A task waits in Tasks for the porch lamp.",
+      "{later R1} Left it in Tasks for later.",
+      "{ask R2} A task waits in Tasks for the bench paint.",
+      "{ask R3} A task waits in Tasks for the shed roof.",
+      "{stop R3} Dropped.",
+    ]);
+    await call.say("Mock up porch lamp, bench paint and shed roof");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", { kind: "question", text: "Pick a porch lamp" });
+    call.helper.threadSettled("thread-2", { kind: "question", text: "Pick bench paint" });
+    call.helper.threadSettled("thread-3", { kind: "question", text: "Pick roof tiles" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.said).toEqual(["A task waits in Tasks for the porch lamp."]);
+
+    // {later R1} leaves R1 waiting in Tasks without stopping its thread, and brings up R2.
+    const laterReply = await call.say("Skip the porch lamp for now, I'll look later");
+    expect(laterReply.speech).toBe("Left it in Tasks for later.");
+    expect(call.sent).toEqual([]);
+    expect(call.helper.requests().find((r) => r.id === "R1")?.state).toBe("question");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.said.at(-1)).toBe("A task waits in Tasks for the bench paint.");
+    expect(call.contexts[3]).toContain('waiting in Tasks: "Pick a porch lamp"');
+
+    // UI snooze/dismiss on R2 keeps R2 on the board as waiting in Tasks and brings up R3.
+    call.helper.threadSettled("thread-2", { kind: "question-cleared", text: "aside" });
+    expect(call.helper.requests().find((r) => r.id === "R2")?.state).toBe("question");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.said.at(-1)).toBe("A task waits in Tasks for the shed roof.");
+
+    // Stopping R3 cancels it and sends the stop note.
+    const stopReply = await call.say("Forget the shed roof");
+    expect(stopReply.speech).toBe("I told it to stop.");
+    expect(call.sent).toEqual([
+      {
+        threadId: "thread-3",
+        stop: true,
+        text: 'The user cancelled this on the call: "shed roof". Drop only that and go on with your other work.',
+      },
+    ]);
+  });
+
+  it("guards negative cases: invalid {later}, background UI clear, short unrelated turn, and {told} task", async () => {
+    const call = setup([
+      '{work new "porch lamp"} {work new "bench paint"} {work new "shed roof"} On it.',
+      "{ask R1} A task waits in Tasks for the porch lamp.",
+      "{later R3} Nothing to skip there.",
+      '{work new "bird book"} On it.',
+      "{ask R3} A task waits in Tasks for the shed roof.",
+    ]);
+    await call.say("Start porch lamp, bench paint and shed roof");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", { kind: "question", text: "Pick a lamp finish" });
+    call.helper.threadSettled("thread-2", { kind: "question", text: "Pick bench paint" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.said).toEqual(["A task waits in Tasks for the porch lamp."]);
+
+    // {later R3} while R3 is still working is a no-op and does not unblock R2.
+    await call.say("Put the shed roof aside");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(call.said).toHaveLength(1);
+
+    // R3 now opens a Task, while R2 is answered directly in the UI behind R1.
+    call.helper.threadSettled("thread-3", { kind: "question", text: "Pick shed shingles" });
+    call.helper.threadSettled("thread-2", { kind: "question-cleared", text: "working" });
+    await vi.advanceTimersByTimeAsync(5_000);
+    // R1 is still open, so R3 does NOT jump the line.
+    expect(call.said).toHaveLength(1);
+
+    // A short unrelated command while visual Task R1 waits is not rewritten as an answer to R1.
+    await call.say("Start a bird book");
+    await vi.runAllTicks();
+    expect(call.contexts[3]).not.toContain("You just asked them:");
+    expect(call.started.map((s) => s.title)).toContain("Bird book");
+    expect(call.sent).toEqual([]);
+
+    // Once R1 clears, already-answered R2 is skipped and R3 comes next.
+    call.helper.threadSettled("thread-1", { kind: "question-cleared", text: "working" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.said).toEqual([
+      "A task waits in Tasks for the porch lamp.",
+      "A task waits in Tasks for the shed roof.",
+    ]);
+
+    // A task folded into a user turn with {told} (without "?") still holds the queue.
+    const fold = setup([
+      '{work new "lamp stand"} {work new "garden gate"} On it.',
+      "{told R1} Sure, and a task waits in Tasks for the lamp stand.",
+      "{ask R2} A task waits in Tasks for the garden gate.",
+    ]);
+    await fold.say("Start lamp stand and garden gate");
+    await vi.runAllTicks();
+    fold.helper.threadSettled("thread-1", { kind: "question", text: "Pick a lamp stand" });
+    fold.helper.threadSettled("thread-2", { kind: "question", text: "Pick a gate latch" });
+    await fold.say("How is the garden?");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fold.said).toEqual([]);
+    fold.helper.threadSettled("thread-1", { kind: "question-cleared", text: "working" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(fold.said).toEqual(["A task waits in Tasks for the garden gate."]);
+  });
+
+  it("reports {later R#} through onActions only when it actually puts a waiting task aside", async () => {
+    const logged: Array<ReadonlyArray<HelperTag>> = [];
+    const call = setup(
+      [
+        '{work new "porch lamp"} {work new "shed roof"} On it.',
+        "{ask R1} A task waits in Tasks for the porch lamp.",
+        "{later R2} Nothing to skip there.",
+        "{later R1} Left it in Tasks for later.",
+      ],
+      [],
+      [{ threadId: "garden", title: "Garden plan" }],
+      { onActions: (tags) => logged.push(tags) },
+    );
+    await call.say("Start porch lamp and shed roof");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", { kind: "question", text: "Pick a porch lamp" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    // R2 is still working: {later R2} is a no-op and omitted from onActions.
+    await call.say("Put the shed roof aside");
+    // R1 is waiting in Tasks: {later R1} runs and is reported through onActions.
+    await call.say("Skip the porch lamp for now");
+    expect(logged).toEqual([
+      [
+        { kind: "work-new", ref: "porch lamp" },
+        { kind: "work-new", ref: "shed roof" },
+      ],
+      [],
+      [{ kind: "later", ref: "R1" }],
     ]);
   });
 });

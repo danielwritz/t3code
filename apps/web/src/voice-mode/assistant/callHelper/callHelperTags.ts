@@ -18,7 +18,7 @@ export type HelperTag =
       readonly text?: string;
       readonly steer?: Steer;
     }
-  | { readonly kind: "stop" | "resume" | "open"; readonly ref: string }
+  | { readonly kind: "stop" | "resume" | "open" | "later"; readonly ref: string }
   | { readonly kind: "ask" | "hold" | "silent" | "quiet" };
 
 const Q = String.raw`["“]([^"”]*)["”]`;
@@ -51,6 +51,7 @@ const FORMS: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => HelperTag]>
   ],
   [/^stop\s+(R\d+)$/i, (m) => ({ kind: "stop", ref: id(m[1]) })],
   [/^resume\s+(R\d+)$/i, (m) => ({ kind: "resume", ref: id(m[1]) })],
+  [/^later\s+(R\d+)$/i, (m) => ({ kind: "later", ref: id(m[1]) })],
   [new RegExp(String.raw`^open\s+${Q}$`, "i"), (m) => ({ kind: "open", ref: text(m[1]) })],
   [/^open\s+([^"“”{}]+?)$/i, (m) => ({ kind: "open", ref: text(m[1]) })],
   [

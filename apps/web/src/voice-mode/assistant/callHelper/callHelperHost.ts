@@ -58,6 +58,8 @@ import {
 
 /** A finished turn's reply may still be loading; past this the helper hears what is there. */
 const REPLY_WAIT_MS = 10_000;
+/** Hard cap on watching an open question card waiting to be answered or put aside. */
+export const TASK_WAIT_LIMIT_MS = 30 * 60_000;
 const BUSY = new Set(["preparing", "queued", "starting", "running"]);
 const stateOf = (
   shell: Pick<EnvironmentThreadShell, "runtime" | "hasPendingApprovals" | "hasPendingUserInput">,
@@ -306,28 +308,98 @@ function readReply(ref: ScopedThreadRef, runId: string): string | null {
   return appAtomRegistry.get(environmentThreadDetails.assistantMessageTextAtom(ref, reply.item.id));
 }
 
+/** The pending question's first prompt text for `runId`, or "". */
+function readPendingQuestion(ref: ScopedThreadRef, runId: string): string {
+  const asked = appAtomRegistry
+    .get(environmentThreadDetails.quietVisibleTurnItemsAtom(ref))
+    .findLast(({ item }) => item.type === "user_input_request" && item.runId === runId);
+  if (!asked || asked.item.type !== "user_input_request") return "";
+  return asked.item.questions[0]?.question?.trim() ?? "";
+}
+
+type QuestionStepShell = Pick<
+  EnvironmentThreadShell,
+  "runtime" | "latestRun" | "hasPendingApprovals" | "hasPendingUserInput" | "snoozedUntil"
+> &
+  CardShell;
+
+const isSnoozed = (snoozedUntil: string | null | undefined, nowMs: number) =>
+  snoozedUntil != null && Date.parse(snoozedUntil) > nowMs;
+
 /**
- * Calls `settled` once, when the thread's newest run after `baselineRunId` ends. The thread's
- * detail stays subscribed meanwhile, so its reply is there to read.
+ * How an open question card changed since the helper announced it: still waiting, put aside
+ * (snoozed/dismissed/cancelled), resumed working (or replaced by a new card), or already ended.
  */
-function watchTurn(
-  ref: ScopedThreadRef,
+export function questionWaitStep(
+  shell: QuestionStepShell,
+  cardId: string | null,
+  nowMs = Date.now(),
+): "waiting" | "aside" | "working" | "ended" {
+  if (isSnoozed(shell.snoozedUntil, nowMs)) return "aside";
+  const currentCard = shell.source.pendingRuntimeRequest?.id ?? null;
+  const sameQuestion =
+    waitKind(shell) === "question" &&
+    (cardId === null
+      ? blockedOnQuestion(shell) || shell.hasPendingUserInput
+      : currentCard === cardId);
+  if (sameQuestion) return "waiting";
+  const status = shell.latestRun?.status ?? "completed";
+  if (
+    shell.hasPendingApprovals ||
+    waitKind(shell) === "question" ||
+    BUSY.has(status) ||
+    BUSY.has(stateOf(shell))
+  ) {
+    return "working";
+  }
+  return status === "completed" || status === "failed" ? "ended" : "aside";
+}
+
+export interface WatchTurnDeps {
+  readonly readShell: () => EnvironmentThreadShell | null;
+  readonly subscribeShell: (onChange: (shell: EnvironmentThreadShell | null) => void) => () => void;
+  readonly readReply: (runId: string) => string | null;
+  readonly readQuestion: (runId: string) => string;
+  readonly subscribeItems: (onChange: () => void) => () => void;
+  readonly now?: () => number;
+  readonly onStop?: () => void;
+}
+
+/**
+ * Watches one thread turn through completion. An open question card stays watched (until answered,
+ * dismissed, snoozed, replaced, call end, or `TASK_WAIT_LIMIT_MS`) so clearing it unblocks the
+ * next waiting task on the call.
+ */
+export function watchTurnWith(
+  deps: WatchTurnDeps,
   baselineRunId: string | null,
   settled: (outcome: ThreadSettled) => void,
   /** A hard steer: the card it drops is not the new turn's own wait. */
   pastOpenCard = false,
 ): () => void {
+  const now = deps.now ?? Date.now;
   let done = false;
   let cardGone = !pastOpenCard;
   const droppedCard = pastOpenCard
-    ? (readThreadShell(ref)?.source.pendingRuntimeRequest?.id ?? null)
+    ? (deps.readShell()?.source.pendingRuntimeRequest?.id ?? null)
     : null;
+  let openQuestion: { readonly cardId: string | null } | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let waitCap: ReturnType<typeof setTimeout> | null = null;
   const stops: Array<() => void> = [];
+  const clearWaitCap = () => {
+    if (waitCap) {
+      clearTimeout(waitCap);
+      waitCap = null;
+    }
+  };
   const stop = () => {
+    if (done) return;
     done = true;
     if (timer) clearTimeout(timer);
+    clearWaitCap();
     for (const s of stops.splice(0)) s();
+    deps.onStop?.();
   };
   const finish = (outcome: ThreadSettled) => {
     if (done) return;
@@ -336,14 +408,12 @@ function watchTurn(
   };
   const waitForText = (runId: string, failed: boolean, error: string) => {
     const check = () => {
-      const text = readReply(ref, runId);
+      const text = deps.readReply(runId);
       if (text?.trim()) finish({ kind: failed ? "failed" : "done", text });
     };
-    stops.push(
-      subscribeAtomChanges(environmentThreadDetails.quietVisibleTurnItemsAtom(ref), check),
-    );
+    stops.push(deps.subscribeItems(check));
     timer = setTimeout(
-      () => finish({ kind: failed ? "failed" : "done", text: readReply(ref, runId) ?? error }),
+      () => finish({ kind: failed ? "failed" : "done", text: deps.readReply(runId) ?? error }),
       REPLY_WAIT_MS,
     );
     check();
@@ -355,25 +425,83 @@ function watchTurn(
       if (isDroppedWait(shell, droppedCard)) return;
       cardGone = true;
     }
-    if (shell.hasPendingApprovals || shell.hasPendingUserInput || stateOf(shell) === "waiting")
-      return finish({ kind: waitKind(shell), text: "" });
+    if (openQuestion !== null) {
+      const step = questionWaitStep(shell, openQuestion.cardId, now());
+      if (step === "waiting") return;
+      openQuestion = null;
+      clearWaitCap();
+      if (step === "aside") {
+        finish({ kind: "question-cleared", text: "aside" });
+        return;
+      }
+      settled({ kind: "question-cleared", text: "working" });
+      if (done) return;
+      if (shell.hasPendingApprovals) return finish({ kind: "approval", text: "" });
+      if (waitKind(shell) === "question") {
+        openQuestion = { cardId: shell.source.pendingRuntimeRequest?.id ?? null };
+        waitCap = setTimeout(stop, TASK_WAIT_LIMIT_MS);
+        settled({ kind: "question", text: plain(deps.readQuestion(runId)) });
+        return;
+      }
+      if (step === "working") return;
+      const status = shell.latestRun?.status ?? "completed";
+      waitForText(runId, status === "failed", shell.runtime?.lastError ?? "");
+      return;
+    }
+    if (shell.hasPendingApprovals || shell.hasPendingUserInput || stateOf(shell) === "waiting") {
+      const kind = waitKind(shell);
+      if (kind === "approval") return finish({ kind: "approval", text: "" });
+      if (isSnoozed(shell.snoozedUntil, now())) return;
+      openQuestion = { cardId: shell.source.pendingRuntimeRequest?.id ?? null };
+      waitCap = setTimeout(stop, TASK_WAIT_LIMIT_MS);
+      settled({ kind: "question", text: plain(deps.readQuestion(runId)) });
+      return;
+    }
     const status = shell.latestRun?.status ?? "completed";
     if (BUSY.has(status) || BUSY.has(stateOf(shell))) return;
     waitForText(runId, status === "failed", shell.runtime?.lastError ?? "");
   };
   // Keeps the detail stream open from the start, so the reply arrives with the run.
-  stops.push(
-    appAtomRegistry.subscribe(environmentThreadDetails.quietVisibleTurnItemsAtom(ref), () => {}, {
-      immediate: true,
-    }),
-  );
-  stops.push(
-    subscribeAtomChanges(environmentThreadShells.quietThreadShellAtom(ref), (shell) =>
-      onShell(shell ?? null),
-    ),
-  );
-  onShell(readThreadShell(ref) ?? null);
+  stops.push(deps.subscribeItems(() => {}));
+  stops.push(deps.subscribeShell(onShell));
+  onShell(deps.readShell());
   return stop;
+}
+
+/**
+ * Calls `settled` once, when the thread's newest run after `baselineRunId` ends (or as a waiting
+ * question opens and clears). The thread's detail stays subscribed meanwhile.
+ */
+function watchTurn(
+  ref: ScopedThreadRef,
+  baselineRunId: string | null,
+  settled: (outcome: ThreadSettled) => void,
+  pastOpenCard = false,
+  onStop?: () => void,
+): () => void {
+  return watchTurnWith(
+    {
+      readShell: () => readThreadShell(ref) ?? null,
+      subscribeShell: (onChange) =>
+        subscribeAtomChanges(environmentThreadShells.quietThreadShellAtom(ref), (shell) =>
+          onChange(shell ?? null),
+        ),
+      readReply: (runId) => readReply(ref, runId),
+      readQuestion: (runId) => readPendingQuestion(ref, runId),
+      subscribeItems: (onChange) =>
+        appAtomRegistry.subscribe(
+          environmentThreadDetails.quietVisibleTurnItemsAtom(ref),
+          onChange,
+          {
+            immediate: true,
+          },
+        ),
+      ...(onStop ? { onStop } : {}),
+    },
+    baselineRunId,
+    settled,
+    pastOpenCard,
+  );
 }
 
 /**
@@ -509,20 +637,29 @@ export const appCallHelperHost =
     const callRef = scopeThreadRef(environmentId, ThreadId.make(call.threadId));
     const hub = isHubCall(callRef, readVoiceEverythingRef());
     const watches = new Set<() => void>();
+    const threadWatches = new Map<string, () => void>();
     /** Messages this host sent itself: never shown back as typed by the user. */
     const ours = new Set<string>();
     watches.add(trackVoiceSentMessages(call.callId, ours));
     const watch = (ref: ScopedThreadRef, baseline: string | null, pastOpenCard = false) => {
-      const stop = watchTurn(
+      threadWatches.get(ref.threadId)?.();
+      let stopped = false;
+      let stop = () => {};
+      stop = watchTurn(
         ref,
         baseline,
-        (outcome) => {
-          watches.delete(stop);
-          settled(ref.threadId, outcome);
-        },
+        (outcome) => settled(ref.threadId, outcome),
         pastOpenCard,
+        () => {
+          stopped = true;
+          watches.delete(stop);
+          if (threadWatches.get(ref.threadId) === stop) threadWatches.delete(ref.threadId);
+        },
       );
-      watches.add(stop);
+      if (!stopped) {
+        watches.add(stop);
+        threadWatches.set(ref.threadId, stop);
+      }
     };
     /** A turn the helper sends for the user, with Screen sight's picture when it may go. */
     const runTurn = async (stop: boolean | undefined, turn: ScreenSightTurn) =>
@@ -683,6 +820,7 @@ export const appCallHelperHost =
       close() {
         for (const stop of watches) stop();
         watches.clear();
+        threadWatches.clear();
       },
     };
   };
