@@ -454,6 +454,10 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
   };
 }
 
+export function loadStoredVoiceModeSettings(): VoiceModeSettings {
+  return loadSettings();
+}
+
 function loadSettings(): VoiceModeSettings {
   try {
     if (typeof window === "undefined" || !window.localStorage) return DEFAULT_VOICE_MODE_SETTINGS;

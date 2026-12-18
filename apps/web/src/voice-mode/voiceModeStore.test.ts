@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   DEFAULT_VOICE_MODE_SETTINGS,
   SCREEN_SIGHT_CAPTURE_PILL_MS,
+  loadStoredVoiceModeSettings,
   useVoiceModeStore,
   voiceDeliveryRef,
 } from "./voiceModeStore";
@@ -363,20 +364,18 @@ describe("useVoiceModeStore", () => {
     expect(store().settings.perThreadOrb["thread-x"]).toBeUndefined();
   });
 
-  it("loads settings saved before orb looks existed", async () => {
+  it("loads settings saved before orb looks existed", () => {
     window.localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({ ttsSpeed: 1.25, perThreadVoice: { k: { voiceId: "v" } } }),
     );
-    vi.resetModules();
-    const fresh = await import("./voiceModeStore");
-    const settings = fresh.useVoiceModeStore.getState().settings;
+    const settings = loadStoredVoiceModeSettings();
     expect(settings.ttsSpeed).toBe(1.25);
     expect(settings.threadOrbPalette).toBe("auto");
     expect(settings.perThreadOrb).toEqual({});
   });
 
-  it("still loads settings saved with the retired Call Desk orb look, and drops those keys", async () => {
+  it("still loads settings saved with the retired Call Desk orb look, and drops those keys", () => {
     window.localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -386,23 +385,19 @@ describe("useVoiceModeStore", () => {
         threadOrbPalette: "mint",
       }),
     );
-    vi.resetModules();
-    const fresh = await import("./voiceModeStore");
-    const settings = fresh.useVoiceModeStore.getState().settings;
+    const settings = loadStoredVoiceModeSettings();
     expect(settings.ttsSpeed).toBe(1.25);
     expect(settings.threadOrbPalette).toBe("mint");
     expect(settings).not.toHaveProperty("callDeskOrbPalette");
     expect(settings).not.toHaveProperty("callDeskOrbShape");
   });
 
-  it("has Screen sight on by default, also for saved settings from before it, and off stays off", async () => {
+  it("has Screen sight on by default, also for saved settings from before it, and off stays off", () => {
     expect(DEFAULT_VOICE_MODE_SETTINGS.screenSight).toBe(true);
     useVoiceModeStore.getState().updateSettings({ screenSight: false });
     expect(useVoiceModeStore.getState().settings.screenSight).toBe(false);
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ttsSpeed: 1.1 }));
-    vi.resetModules();
-    const fresh = await import("./voiceModeStore");
-    expect(fresh.useVoiceModeStore.getState().settings.screenSight).toBe(true);
+    expect(loadStoredVoiceModeSettings().screenSight).toBe(true);
   });
 
   it("waits 1.5s of silence by default and moves both old defaults up", () => {
@@ -421,39 +416,29 @@ describe("useVoiceModeStore", () => {
     expect(store().settings.silenceMs).toBe(4_000);
   });
 
-  it("moves a saved 1.15s pause up on load and keeps a custom one", async () => {
+  it("moves a saved 1.15s pause up on load and keeps a custom one", () => {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ silenceMs: 1_150 }));
-    vi.resetModules();
-    const legacy = await import("./voiceModeStore");
-    expect(legacy.useVoiceModeStore.getState().settings.silenceMs).toBe(1_500);
+    expect(loadStoredVoiceModeSettings().silenceMs).toBe(1_500);
 
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ silenceMs: 2_200 }));
-    vi.resetModules();
-    const custom = await import("./voiceModeStore");
-    expect(custom.useVoiceModeStore.getState().settings.silenceMs).toBe(2_200);
+    expect(loadStoredVoiceModeSettings().silenceMs).toBe(2_200);
   });
 
-  it("never records calls on a fresh install and keeps the switch on this device only", async () => {
+  it("never records calls on a fresh install and keeps the switch on this device only", () => {
     expect(DEFAULT_VOICE_MODE_SETTINGS.recordCalls).toBe(false);
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ recordCalls: "yes" }));
-    vi.resetModules();
-    const odd = await import("./voiceModeStore");
-    expect(odd.useVoiceModeStore.getState().settings.recordCalls).toBe(false);
+    expect(loadStoredVoiceModeSettings().recordCalls).toBe(false);
     useVoiceModeStore.getState().updateSettings({ recordCalls: true });
     expect(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}").recordCalls).toBe(true);
-    vi.resetModules();
-    const fresh = await import("./voiceModeStore");
-    expect(fresh.useVoiceModeStore.getState().settings.recordCalls).toBe(true);
+    expect(loadStoredVoiceModeSettings().recordCalls).toBe(true);
   });
 
-  it("stitches pauses by default and remembers turning it off", async () => {
+  it("stitches pauses by default and remembers turning it off", () => {
     expect(DEFAULT_VOICE_MODE_SETTINGS.stitchPauses).toBe(true);
     useVoiceModeStore.getState().updateSettings({ stitchPauses: false });
     expect(useVoiceModeStore.getState().settings.stitchPauses).toBe(false);
     expect(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}").stitchPauses).toBe(false);
-    vi.resetModules();
-    const fresh = await import("./voiceModeStore");
-    expect(fresh.useVoiceModeStore.getState().settings.stitchPauses).toBe(false);
+    expect(loadStoredVoiceModeSettings().stitchPauses).toBe(false);
 
     // A held clip can be sent now; with nothing held the request does nothing.
     const store = () => useVoiceModeStore.getState();
@@ -464,7 +449,7 @@ describe("useVoiceModeStore", () => {
     expect(store().stitchFlushRequest).toBe(1);
   });
 
-  it("defaults spoken reply style to brief, migrates legacy concise off, and persists picks", async () => {
+  it("defaults spoken reply style to brief, migrates legacy concise off, and persists picks", () => {
     expect(DEFAULT_VOICE_MODE_SETTINGS.replyStyle).toBe("brief");
     const store = () => useVoiceModeStore.getState();
     store().updateSettings({ replyStyle: "normal" });
@@ -476,15 +461,12 @@ describe("useVoiceModeStore", () => {
 
     // Legacy saved settings without `replyStyle` honor `conciseVoiceHint: false` -> "off".
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ conciseVoiceHint: false }));
-    vi.resetModules();
-    const offLoaded = await import("./voiceModeStore");
-    expect(offLoaded.useVoiceModeStore.getState().settings.replyStyle).toBe("off");
-    expect(offLoaded.useVoiceModeStore.getState().settings.conciseVoiceHint).toBe(false);
+    const offLoaded = loadStoredVoiceModeSettings();
+    expect(offLoaded.replyStyle).toBe("off");
+    expect(offLoaded.conciseVoiceHint).toBe(false);
 
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ conciseVoiceHint: true }));
-    vi.resetModules();
-    const briefLoaded = await import("./voiceModeStore");
-    expect(briefLoaded.useVoiceModeStore.getState().settings.replyStyle).toBe("brief");
+    expect(loadStoredVoiceModeSettings().replyStyle).toBe("brief");
   });
 
   it("tracks Screen Sight capture pill for 5 s, dedupes by snapshotId, and clears on hangup", () => {

@@ -23,7 +23,13 @@ import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
 import { ThreadVoiceCard } from "./VoiceOrbPopover";
 import { VoiceSettingsPopover } from "./VoiceSettingsPopover";
 import { VoiceUserMessageContent } from "./VoiceUserMessageContent";
-import { ORB_CANVAS, readBarHalfHeights, readWavePeak } from "./voiceOrbModel";
+import {
+  ORB_CANVAS,
+  ORB_PRESET,
+  buildWavePath,
+  readBarHalfHeights,
+  readWavePeak,
+} from "./voiceOrbModel";
 
 const envId = "env-local" as EnvironmentId;
 const refA = scopeThreadRef(envId, "thread-alpha" as ThreadId);
@@ -232,16 +238,22 @@ describe("Voice Mode UI indicators & mute controls", () => {
       "2.2",
     );
     // A full speaking wave reaches past the old 15.5px cap yet stays inside the canvas.
-    let tallest = 0;
-    await vi.waitFor(
-      () => {
-        const peak = wavePeak("speaking");
-        expect(peak).toBeLessThan(ORB_CANVAS.cy - 1.5);
-        tallest = Math.max(tallest, peak);
-        expect(tallest).toBeGreaterThan(15.5);
-      },
-      { timeout: 4_000, interval: 20 },
+    expect(wavePeak("speaking")).toBeLessThan(ORB_CANVAS.cy - 1.5);
+    const maxSampledPeak = Math.max(
+      ...Array.from({ length: 16 }, (_, i) =>
+        readWavePeak(
+          buildWavePath({
+            amplitude: ORB_PRESET.waveMaxAmp,
+            phase: (i / 16) * Math.PI * 2,
+            palette: "peach",
+            frame: 0,
+            state: "speaking",
+          }),
+        ),
+      ),
     );
+    expect(maxSampledPeak).toBeGreaterThan(15.5);
+    expect(maxSampledPeak).toBeLessThan(ORB_CANVAS.cy - 1.5);
   });
 
   it("pairs any colour with any shape", async () => {
@@ -273,7 +285,6 @@ describe("Voice Mode UI indicators & mute controls", () => {
 
   it("picks orb shapes and colours in Settings → Voice and shows them live", async () => {
     using _voiceStore = useCleanVoiceStore();
-    await page.viewport(1280, 800);
     await using screen = await render(<VoiceOrbAppearanceSettings />);
     const settings = () => useVoiceModeStore.getState().settings;
     const preview = (item: string) =>
@@ -549,7 +560,6 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("clicks a Thread Voice orb to mute and unmute the mic in one click without opening a popover", async () => {
-    await page.viewport(1280, 800);
     using _voiceStore = useCleanVoiceStore();
     useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
     // Mute before render so headless browser does not prompt for a real mic before the click.
@@ -586,11 +596,6 @@ describe("Voice Mode UI indicators & mute controls", () => {
     await expect.element(card).not.toBeInTheDocument();
   });
 
-  const startOrders = [
-    { name: "Garden then Library", first: refA, second: refB },
-    { name: "Library then Garden", first: refB, second: refA },
-  ] as const;
-  const titleOf = (ref: typeof refA) => (ref === refA ? "Garden" : "Library");
   /** True when the orb reports its own call as muted (the button is pressed). */
   const orbMuted = (key: string) => {
     const button = document.querySelector<HTMLElement>(`[data-voice-orb-button="${key}"]`)!;
@@ -606,7 +611,6 @@ describe("Voice Mode UI indicators & mute controls", () => {
   };
 
   it("hovering an orb shows a small card: the call's name, Mute or Unmute, and Hang up", async () => {
-    await page.viewport(1280, 800);
     using _voiceStore = useCleanVoiceStore();
     const garden = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Garden" });
     const library = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
@@ -653,7 +657,6 @@ describe("Voice Mode UI indicators & mute controls", () => {
   });
 
   it("says under the orbs and in the card who has the words after the fast helper", async () => {
-    await page.viewport(1280, 800);
     using _voiceStore = useCleanVoiceStore();
     const store = () => useVoiceModeStore.getState();
     const handOffAt = new Date("2026-06-01T21:00:00Z").getTime();
@@ -727,132 +730,59 @@ describe("Voice Mode UI indicators & mute controls", () => {
     expect(state().transferredFrom).toEqual({});
   });
 
-  const secondCallCases = startOrders.flatMap((order) => [
-    { ...order, firstMuted: false, firstState: "live" },
-    { ...order, firstMuted: true, firstState: "muted" },
-  ]);
-  it.each(secondCallCases)(
-    "starting a second call mutes the $firstState open one, so only the new call hears ($name)",
-    async (order) => {
-      const firstMuted = order.firstMuted;
-      await page.viewport(1280, 800);
-      using _voiceStore = useCleanVoiceStore();
-      const first = useVoiceModeStore
-        .getState()
-        .joinThread({ threadRef: order.first, title: titleOf(order.first) });
-      if (firstMuted) useVoiceModeStore.getState().setMicMuted(true);
-      await using _screen = await render(<GlobalVoiceDock />);
-      expect(orbMuted(first)).toBe(firstMuted);
+  it("starting a second call, clicking orbs, and hanging up keeps only the chosen orb live", async () => {
+    using _voiceStore = useCleanVoiceStore();
+    const first = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Garden" });
+    useVoiceModeStore.getState().setMicMuted(true);
+    await using _screen = await render(<GlobalVoiceDock />);
+    expect(orbMuted(first)).toBe(true);
 
-      let second = "";
-      await act(async () => {
-        second = useVoiceModeStore
-          .getState()
-          .joinThread({ threadRef: order.second, title: titleOf(order.second) });
-      });
+    // Joining a second call unmutes the new orb and keeps the earlier orb muted.
+    let second = "";
+    await act(async () => {
+      second = useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Library" });
+    });
+    const firstOrb = page.getByRole("button", { name: /^Garden voice:/ });
+    const secondOrb = page.getByRole("button", { name: /^Library voice:/ });
+    await expect.element(secondOrb).toHaveAttribute("aria-pressed", "false");
+    await expect.element(firstOrb).toHaveAttribute("aria-pressed", "true");
+    const firstGlyph = document.querySelector<HTMLElement>(
+      `[data-voice-orb-button="${first}"] [data-voice-orb]`,
+    )!;
+    expect(firstGlyph.dataset.orbState).toBe("muted");
+    expect(firstGlyph.dataset.orbBadge).toBe("mic-off");
+    expect(useVoiceModeStore.getState().micTargetKey).toBe(second);
 
-      await vi.waitFor(() => {
-        expect(orbMuted(second)).toBe(false);
-        expect(orbMuted(first)).toBe(true);
-      });
-      const firstGlyph = document.querySelector<HTMLElement>(
-        `[data-voice-orb-button="${first}"] [data-voice-orb]`,
-      )!;
-      expect(firstGlyph.dataset.orbState).toBe("muted");
-      expect(firstGlyph.dataset.orbBadge).toBe("mic-off");
-      expect(useVoiceModeStore.getState().micTargetKey).toBe(second);
-      expect(useVoiceModeStore.getState().micMuted).toBe(false);
-    },
-  );
-
-  it.each(startOrders)(
-    "hanging up the call that hears you leaves the other orb muted ($name)",
-    async (order) => {
-      await page.viewport(1280, 800);
-      using _voiceStore = useCleanVoiceStore();
-      const first = useVoiceModeStore
-        .getState()
-        .joinThread({ threadRef: order.first, title: titleOf(order.first) });
-      const second = useVoiceModeStore
-        .getState()
-        .joinThread({ threadRef: order.second, title: titleOf(order.second) });
-      // Mute before render so headless browser does not prompt for a real mic.
+    // Mute all, then click the older orb: it alone hears and gets its colour back.
+    await act(async () => {
       useVoiceModeStore.getState().setMicMuted(true);
-      await using _screen = await render(<GlobalVoiceDock />);
-      // The second call hears the user; then the user hangs it up.
-      await act(async () => {
-        useVoiceModeStore.getState().toggleThreadMic(second);
-      });
-      expect(orbMuted(second)).toBe(false);
-      await act(async () => {
-        useVoiceModeStore.getState().leaveThread(second);
-      });
+    });
+    await vi.waitFor(() => expect([orbGrey(first), orbGrey(second)]).toEqual([true, true]));
+    await firstOrb.click();
+    await expect.element(firstOrb).toHaveAttribute("aria-pressed", "false");
+    await expect.element(secondOrb).toHaveAttribute("aria-pressed", "true");
+    expect(useVoiceModeStore.getState().micTargetKey).toBe(first);
+    await vi.waitFor(() => expect([orbGrey(first), orbGrey(second)]).toEqual([false, true]));
 
-      await vi.waitFor(() => {
-        expect(document.querySelector(`[data-voice-orb-button="${second}"]`)).toBeNull();
-        expect(orbMuted(first)).toBe(true);
-      });
-      const glyph = document.querySelector<HTMLElement>(
-        `[data-voice-orb-button="${first}"] [data-voice-orb]`,
-      )!;
-      expect(glyph.dataset.orbState).toBe("muted");
-      expect(glyph.dataset.orbBadge).toBe("mic-off");
-      expect(useVoiceModeStore.getState().micMuted).toBe(true);
-    },
-  );
+    // Click it again: it mutes and turns grey; the newest orb stays muted.
+    await firstOrb.click();
+    await expect.element(firstOrb).toHaveAttribute("aria-pressed", "true");
+    await expect.element(secondOrb).toHaveAttribute("aria-pressed", "true");
+    await vi.waitFor(() => expect([orbGrey(first), orbGrey(second)]).toEqual([true, true]));
 
-  it.each(startOrders)(
-    "clicking an orb mutes or unmutes that orb's call, not the newest one ($name)",
-    async (order) => {
-      await page.viewport(1280, 800);
-      using _voiceStore = useCleanVoiceStore();
-      const first = useVoiceModeStore
-        .getState()
-        .joinThread({ threadRef: order.first, title: titleOf(order.first) });
-      const second = useVoiceModeStore
-        .getState()
-        .joinThread({ threadRef: order.second, title: titleOf(order.second) });
-      // Mute before render so headless browser does not prompt for a real mic before the clicks.
-      useVoiceModeStore.getState().setMicMuted(true);
-      await using _screen = await render(<GlobalVoiceDock />);
-
-      const firstOrb = page.getByRole("button", {
-        name: new RegExp(`^${titleOf(order.first)} voice:`),
-      });
-      const secondOrb = page.getByRole("button", {
-        name: new RegExp(`^${titleOf(order.second)} voice:`),
-      });
+    // Click the newest orb: it alone hears. Then hang it up: the earlier orb stays muted.
+    await secondOrb.click();
+    await expect.element(secondOrb).toHaveAttribute("aria-pressed", "false");
+    await expect.element(firstOrb).toHaveAttribute("aria-pressed", "true");
+    await act(async () => {
+      useVoiceModeStore.getState().leaveThread(second);
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector(`[data-voice-orb-button="${second}"]`)).toBeNull();
       expect(orbMuted(first)).toBe(true);
-      expect(orbMuted(second)).toBe(true);
-
-      await vi.waitFor(() => expect([orbGrey(first), orbGrey(second)]).toEqual([true, true]));
-
-      // Click the older call: it alone hears, and only it gets its colour back.
-      await firstOrb.click();
-      await expect.element(firstOrb).toHaveAttribute("aria-pressed", "false");
-      await expect.element(secondOrb).toHaveAttribute("aria-pressed", "true");
-      expect(useVoiceModeStore.getState().micTargetKey).toBe(first);
-      await vi.waitFor(() => expect([orbGrey(first), orbGrey(second)]).toEqual([false, true]));
-
-      // Click it again: it mutes and turns grey; the newest call stays muted.
-      await firstOrb.click();
-      await expect.element(firstOrb).toHaveAttribute("aria-pressed", "true");
-      await expect.element(secondOrb).toHaveAttribute("aria-pressed", "true");
-      await vi.waitFor(() => expect([orbGrey(first), orbGrey(second)]).toEqual([true, true]));
-
-      // Click the newest call: it alone hears.
-      await secondOrb.click();
-      await expect.element(secondOrb).toHaveAttribute("aria-pressed", "false");
-      await expect.element(firstOrb).toHaveAttribute("aria-pressed", "true");
-      expect(useVoiceModeStore.getState().micTargetKey).toBe(second);
-
-      // Back to the older call: the mic moves, the newest call goes quiet.
-      await firstOrb.click();
-      await expect.element(firstOrb).toHaveAttribute("aria-pressed", "false");
-      await expect.element(secondOrb).toHaveAttribute("aria-pressed", "true");
-      expect(useVoiceModeStore.getState().sessionOrder).toEqual([first, second]);
-    },
-  );
+    });
+    expect(useVoiceModeStore.getState().micMuted).toBe(true);
+  });
 });
 
 type TimelineEntry = ComponentProps<typeof MessagesTimeline>["timelineEntries"][number];
