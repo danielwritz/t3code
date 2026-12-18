@@ -24,14 +24,36 @@ export const SCREEN_SIGHT_V2_THREAD_ATTACH_TIMEOUT_MS = 1_500;
 export const SCREEN_SIGHT_V2_DEBUG_TIMEOUT_MS = 200;
 /** Shared total cap for v2 pause/resume/stop controls. */
 export const SCREEN_SIGHT_V2_CONTROL_TIMEOUT_MS = 200;
+/** Shared total cap for v2 ref manifest fetches (on-click timeline/Design Area preview). */
+const SCREEN_SIGHT_V2_REF_TIMEOUT_MS = 1_500;
+/** Shared total cap for v2 allowlisted ref asset blob fetches (keyframe JPEG or MP4 clip). */
+const SCREEN_SIGHT_V2_ASSET_TIMEOUT_MS = 4_000;
 /** Pictures older than this are stale: the user has moved on. */
 export const SCREEN_SIGHT_MAX_AGE_MS = 15_000;
 /** The overlay keeps its pictures under 7 MB; anything larger is dropped here too. */
 export const SCREEN_SIGHT_MAX_IMAGE_BYTES = 7 * 1024 * 1024;
+/** Upper bound for local MP4 clip blobs loaded into the timeline preview. */
+const SCREEN_SIGHT_V2_MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 /** Hard cap for total raw bytes across all v2 keyframesBase64 entries (strictly < 7,000,000 B). */
 export const SCREEN_SIGHT_V2_MAX_KEYFRAMES_BYTES = 7_000_000;
 const MAX_BASE64_CHARS = Math.ceil(SCREEN_SIGHT_MAX_IMAGE_BYTES / 3) * 4;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const SAFE_REF_ID_RE = /^ss_[A-Za-z0-9_-]{4,64}$/;
+const SAFE_KEYFRAME_ASSET_RE = /^kf_[A-Za-z0-9_-]{1,48}\.jpe?g$/i;
+
+/** Checks that a Screen Sight v2 refId is safe for loopback path interpolation (no traversal). */
+export function isSafeScreenSightRefId(refId: string): boolean {
+  return SAFE_REF_ID_RE.test(refId);
+}
+
+/** Allowlists only visual assets for the on-click chip preview (`kf_*.jpg`, `contact_2x2.jpg`, `burst.mp4`). */
+export function isAllowlistedScreenSightAsset(filename: string): boolean {
+  return (
+    filename === "contact_2x2.jpg" ||
+    filename === "burst.mp4" ||
+    SAFE_KEYFRAME_ASSET_RE.test(filename)
+  );
+}
 
 /** Who would get the picture/reference. T3 and the overlay both enforce the destination guard. */
 export interface ScreenSightDestination {
@@ -198,6 +220,50 @@ export interface ScreenSightV2ControlResponse {
   readonly ramCleared: boolean;
 }
 
+export type ScreenSightV2ClipMp4Status = "ready" | "encoding" | "none" | "failed" | "unknown";
+
+export interface ScreenSightV2ManifestKeyframe {
+  readonly role: string;
+  readonly tRelMs: number | null;
+  readonly filename: string;
+  readonly cursorXY: readonly [number, number] | null;
+}
+
+/** Sanitized ref manifest returned for on-click preview; strips raw local filesystem paths. */
+export interface ScreenSightV2RefManifest {
+  readonly refId: string;
+  readonly createdAtIso: string | null;
+  readonly expiresAtIso: string | null;
+  readonly windowTitle: string | null;
+  readonly monitorLabel: string | null;
+  readonly durationMs: number | null;
+  readonly cursorFocusLabel: string | null;
+  readonly cursorFocusType: string | null;
+  readonly keyframes: ReadonlyArray<ScreenSightV2ManifestKeyframe>;
+  readonly contactSheet: string | null;
+  readonly clipMp4: {
+    readonly file: "burst.mp4";
+    readonly status: ScreenSightV2ClipMp4Status;
+    readonly bytes: number | null;
+  } | null;
+}
+
+export type ScreenSightV2RefResult =
+  | { readonly status: "ok"; readonly manifest: ScreenSightV2RefManifest }
+  | { readonly status: "not_found" }
+  | { readonly status: "offline" };
+
+export type ScreenSightV2AssetResult =
+  | { readonly status: "ok"; readonly blob: Blob; readonly contentType: string }
+  | { readonly status: "not_found" }
+  | { readonly status: "offline" };
+
+/** Minimal authenticated reader surface used by timeline & Design Area preview components. */
+export interface ScreenSightRefReader {
+  readonly getRefManifest: (refId: string) => Promise<ScreenSightV2RefResult>;
+  readonly getRefAssetBlob: (refId: string, filename: string) => Promise<ScreenSightV2AssetResult>;
+}
+
 export interface ScreenSightMark {
   readonly kind: string;
   readonly x: number | null;
@@ -264,6 +330,10 @@ export interface ScreenSightBridge {
   readonly control: (
     action: ScreenSightV2ControlAction,
   ) => Promise<ScreenSightV2ControlResponse | null>;
+  /** v2 on-click ref manifest fetch (`GET /api/screen-sight/v2/ref/<refId>`). */
+  readonly getRefManifest: (refId: string) => Promise<ScreenSightV2RefResult>;
+  /** v2 on-click allowlisted asset blob fetch (`GET /api/screen-sight/v2/ref/<refId>/asset/<filename>`). */
+  readonly getRefAssetBlob: (refId: string, filename: string) => Promise<ScreenSightV2AssetResult>;
 }
 
 const text = (value: unknown, max: number): string =>
@@ -621,6 +691,107 @@ function readV2Control(body: unknown): ScreenSightV2ControlResponse | null {
   };
 }
 
+const CLIP_MP4_STATUSES = new Set<ScreenSightV2ClipMp4Status>([
+  "ready",
+  "encoding",
+  "none",
+  "failed",
+  "unknown",
+]);
+
+function readClipMp4Status(value: unknown): ScreenSightV2ClipMp4Status {
+  return typeof value === "string" && CLIP_MP4_STATUSES.has(value as ScreenSightV2ClipMp4Status)
+    ? (value as ScreenSightV2ClipMp4Status)
+    : "unknown";
+}
+
+function readV2RefManifest(body: unknown, fallbackRefId: string): ScreenSightV2RefManifest | null {
+  if (!body || typeof body !== "object") return null;
+  const outer = body as Record<string, unknown>;
+  const raw =
+    outer.ok === true && outer.manifest && typeof outer.manifest === "object"
+      ? (outer.manifest as Record<string, unknown>)
+      : outer;
+  const refId = text(raw.refId, 100) || fallbackRefId;
+  if (!isSafeScreenSightRefId(refId)) return null;
+
+  const target =
+    raw.target && typeof raw.target === "object" ? (raw.target as Record<string, unknown>) : {};
+  const capture =
+    raw.capture && typeof raw.capture === "object" ? (raw.capture as Record<string, unknown>) : {};
+  const cursor =
+    raw.cursor && typeof raw.cursor === "object" ? (raw.cursor as Record<string, unknown>) : {};
+  const cursorFocus =
+    raw.cursorFocus && typeof raw.cursorFocus === "object"
+      ? (raw.cursorFocus as Record<string, unknown>)
+      : {};
+  const uiaHint =
+    cursor.uiaHint && typeof cursor.uiaHint === "object"
+      ? (cursor.uiaHint as Record<string, unknown>)
+      : {};
+  const assets =
+    raw.assets && typeof raw.assets === "object" ? (raw.assets as Record<string, unknown>) : {};
+
+  const rawKeyframes = Array.isArray(assets.keyframes)
+    ? assets.keyframes
+    : Array.isArray(raw.keyframes)
+      ? raw.keyframes
+      : [];
+  const keyframes: ScreenSightV2ManifestKeyframe[] = [];
+  const seenFiles = new Set<string>();
+  for (const item of rawKeyframes) {
+    if (keyframes.length >= 4) break;
+    if (!item || typeof item !== "object") continue;
+    const kf = item as Record<string, unknown>;
+    const filename = text(kf.filename, 80);
+    if (!SAFE_KEYFRAME_ASSET_RE.test(filename) || seenFiles.has(filename)) continue;
+    seenFiles.add(filename);
+    keyframes.push({
+      role: text(kf.role, 32) || "frame",
+      tRelMs: num(kf.tRelMs),
+      filename,
+      cursorXY: readPair(kf.cursorXY),
+    });
+  }
+
+  const rawContact = text(assets.contactSheet, 80);
+  const contactSheet = rawContact === "contact_2x2.jpg" ? "contact_2x2.jpg" : null;
+
+  const rawClip =
+    assets.clipMp4 && typeof assets.clipMp4 === "object"
+      ? (assets.clipMp4 as Record<string, unknown>)
+      : null;
+  const clipStatus = rawClip
+    ? readClipMp4Status(rawClip.status)
+    : typeof raw.clipMp4Status === "string"
+      ? readClipMp4Status(raw.clipMp4Status)
+      : null;
+  const clipFile = rawClip ? text(rawClip.file, 80) : clipStatus ? "burst.mp4" : "";
+  const clipMp4 =
+    clipFile === "burst.mp4" && clipStatus !== null && clipStatus !== "none"
+      ? {
+          file: "burst.mp4" as const,
+          status: clipStatus,
+          bytes: rawClip ? num(rawClip.bytes) : null,
+        }
+      : null;
+
+  const rawDuration = num(capture.durationMs) ?? num(raw.durationMs);
+  return {
+    refId,
+    createdAtIso: text(raw.createdAtIso, 64) || null,
+    expiresAtIso: text(raw.expiresAtIso, 64) || null,
+    windowTitle: text(target.windowTitle ?? raw.windowTitle, 240) || null,
+    monitorLabel: text(target.monitorLabel ?? raw.monitorLabel, 80) || null,
+    durationMs: rawDuration !== null && rawDuration >= 0 ? Math.round(rawDuration) : null,
+    cursorFocusLabel: text(uiaHint.name ?? cursorFocus.uiaName, 120) || null,
+    cursorFocusType: text(uiaHint.controlType ?? cursorFocus.uiaType, 60) || null,
+    keyframes,
+    contactSheet,
+    clipMp4,
+  };
+}
+
 function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | null> {
   if (signal.aborted) return Promise.resolve(null);
   return new Promise<T | null>((resolve) => {
@@ -717,6 +888,59 @@ export function createScreenSightBridge(options?: {
   };
 
   /**
+   * Executes one Bearer-authenticated request inside a caller-owned AbortController deadline,
+   * performing handshake on cold start and at most one fresh handshake on HTTP 401.
+   */
+  const sendAuthorized = async (
+    path: string,
+    method: "GET" | "POST",
+    body: unknown,
+    controller: AbortController,
+    requireV2 = false,
+  ): Promise<Response | null> => {
+    const send = (bearer: string) =>
+      request(
+        path,
+        {
+          method,
+          headers: {
+            Authorization: `Bearer ${bearer}`,
+            ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        },
+        controller.signal,
+      );
+    const first = token ?? (await raceAbort(handshake(), controller.signal));
+    if (!first || controller.signal.aborted) {
+      if (controller.signal.aborted) reachable = false;
+      return null;
+    }
+    if (requireV2 && protocolVersion !== 2) {
+      return null;
+    }
+    let response = await send(first);
+    if (response?.status === 401 && !controller.signal.aborted) {
+      token = null;
+      const again = await raceAbort(handshake(), controller.signal);
+      if (!again || controller.signal.aborted) {
+        if (controller.signal.aborted) reachable = false;
+        return null;
+      }
+      if (requireV2 && protocolVersion !== 2) {
+        return null;
+      }
+      response = await send(again);
+      if (response?.status === 401) token = null;
+    }
+    if (!response || controller.signal.aborted) {
+      if (controller.signal.aborted) reachable = false;
+      return null;
+    }
+    return response;
+  };
+
+  /**
    * A call with the token: one shared deadline covers handshake, 401 retry and JSON read.
    * When `requireV2` is true, skips the request and returns null if the daemon only speaks v1.
    */
@@ -730,45 +954,8 @@ export function createScreenSightBridge(options?: {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const send = (bearer: string) =>
-        request(
-          path,
-          {
-            method,
-            headers: {
-              Authorization: `Bearer ${bearer}`,
-              ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-            },
-            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          },
-          controller.signal,
-        );
-      const first = token ?? (await raceAbort(handshake(), controller.signal));
-      if (!first || controller.signal.aborted) {
-        if (controller.signal.aborted) reachable = false;
-        return null;
-      }
-      if (options?.requireV2 && protocolVersion !== 2) {
-        return null;
-      }
-      let response = await send(first);
-      if (response?.status === 401 && !controller.signal.aborted) {
-        token = null;
-        const again = await raceAbort(handshake(), controller.signal);
-        if (!again || controller.signal.aborted) {
-          if (controller.signal.aborted) reachable = false;
-          return null;
-        }
-        if (options?.requireV2 && protocolVersion !== 2) {
-          return null;
-        }
-        response = await send(again);
-        if (response?.status === 401) token = null;
-      }
-      if (!response || controller.signal.aborted) {
-        if (controller.signal.aborted) reachable = false;
-        return null;
-      }
+      const response = await sendAuthorized(path, method, body, controller, options?.requireV2);
+      if (!response) return null;
       const statusAllowed = response.ok || (options?.allowStatuses?.has(response.status) ?? false);
       if (!statusAllowed) {
         return null;
@@ -803,6 +990,7 @@ export function createScreenSightBridge(options?: {
   });
 
   const ALLOW_403 = new Set([403]);
+  const ALLOW_404 = new Set([404]);
 
   return {
     async status() {
@@ -907,6 +1095,56 @@ export function createScreenSightBridge(options?: {
           true,
         ),
       );
+    },
+    async getRefManifest(refId) {
+      if (!isSafeScreenSightRefId(refId)) return { status: "not_found" };
+      const res = await authorizedRaw(
+        `/api/screen-sight/v2/ref/${encodeURIComponent(refId)}`,
+        "GET",
+        undefined,
+        SCREEN_SIGHT_V2_REF_TIMEOUT_MS,
+        { requireV2: true, allowStatuses: ALLOW_404 },
+      );
+      if (!res) return { status: "offline" };
+      if (res.status === 404) return { status: "not_found" };
+      const manifest = readV2RefManifest(res.body, refId);
+      return manifest ? { status: "ok", manifest } : { status: "offline" };
+    },
+    async getRefAssetBlob(refId, filename) {
+      if (!isSafeScreenSightRefId(refId) || !isAllowlistedScreenSightAsset(filename)) {
+        return { status: "not_found" };
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), SCREEN_SIGHT_V2_ASSET_TIMEOUT_MS);
+      try {
+        const response = await sendAuthorized(
+          `/api/screen-sight/v2/ref/${encodeURIComponent(refId)}/asset/${encodeURIComponent(filename)}`,
+          "GET",
+          undefined,
+          controller,
+          true,
+        );
+        if (!response) return { status: "offline" };
+        if (response.status === 404) return { status: "not_found" };
+        if (!response.ok) return { status: "offline" };
+        const blob = await raceAbort(response.blob(), controller.signal);
+        if (!blob || controller.signal.aborted) {
+          if (controller.signal.aborted) reachable = false;
+          return { status: "offline" };
+        }
+        const maxBytes =
+          filename === "burst.mp4" ? SCREEN_SIGHT_V2_MAX_VIDEO_BYTES : SCREEN_SIGHT_MAX_IMAGE_BYTES;
+        if (blob.size <= 0 || blob.size > maxBytes) {
+          return { status: "offline" };
+        }
+        const contentType =
+          response.headers.get("content-type")?.split(";", 1)[0]?.trim() ||
+          blob.type ||
+          (filename === "burst.mp4" ? "video/mp4" : "image/jpeg");
+        return { status: "ok", blob, contentType };
+      } finally {
+        clearTimeout(timer);
+      }
     },
   };
 }

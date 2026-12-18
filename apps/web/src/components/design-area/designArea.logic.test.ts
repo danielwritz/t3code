@@ -6,9 +6,11 @@ import {
   arrowStep,
   classifyCardLink,
   designModel,
+  designScreenSightOrigin,
   designViews,
   fileUrlHostPath,
   openCardFileLink,
+  sameTurnEntries,
   turnBefore,
   turnBeforeAt,
 } from "./designArea.logic";
@@ -627,5 +629,66 @@ describe("card links", () => {
     });
     expect(withoutEditor).toBe("unsupported");
     expect(requested).toEqual([]);
+  });
+});
+
+describe("Screen Sight origin in Design Area", () => {
+  const note =
+    'Clean up the timer card.\n\n[Screen Sight ref ss_20261218_163512_a3f1 | Window: "Garden Lamps — Porch Timer" (Left screen, 1280x720) | Trigger: tier0_local | Clip: 2.4s clip, 4 keyframes | Cursor focus: (412, 628) over "Save Schedule"]';
+
+  it("preserves Screen Sight origin across sibling browser actions and earlier questions in the same run", () => {
+    const rows = [
+      {
+        item: {
+          type: "user_message",
+          id: "u1",
+          runId: "run-2",
+          messageId: "msg-u1",
+          text: note,
+        },
+      },
+      {
+        item: {
+          type: "dynamic_tool",
+          id: "t1",
+          runId: "run-2",
+          status: "completed",
+          toolName: "mcp__t3-code__preview_open",
+          input: { tabId: "tab-1" },
+        },
+      },
+      {
+        item: {
+          type: "dynamic_tool",
+          id: "t2",
+          runId: "run-2",
+          status: "completed",
+          toolName: "mcp__t3-code__preview_act",
+          input: { tabId: "tab-1" },
+        },
+      },
+      { item: { type: "user_input_request", id: "q1", runId: "run-2", requestId: "q1" } },
+      { item: { type: "user_input_request", id: "q2", runId: "run-2", requestId: "q2" } },
+    ];
+
+    const entries = turnBefore(rows, "q2", () => null);
+    const origin = designScreenSightOrigin(entries);
+    expect(origin?.refId).toBe("ss_20261218_163512_a3f1");
+    expect(origin?.windowTitle).toBe("Garden Lamps — Porch Timer");
+    expect(origin?.cursorLabel).toBe("Save Schedule");
+    expect(entries.some((entry) => entry.kind === "browser")).toBe(true);
+    expect(sameTurnEntries(entries, [...entries])).toBe(true);
+  });
+
+  it("falls back to card body refs and returns null when no Screen Sight ref is present", () => {
+    expect(
+      designScreenSightOrigin([{ kind: "text", text: "Pick a lamp." }], "Two lamp looks."),
+    ).toBeNull();
+    const fromBody = designScreenSightOrigin(
+      [],
+      "Updated layout from Screen Sight ref ss_20261218_164500_b4c2.",
+    );
+    expect(fromBody?.refId).toBe("ss_20261218_164500_b4c2");
+    expect(fromBody?.windowTitle).toBeNull();
   });
 });

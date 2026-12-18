@@ -10,6 +10,7 @@ import { useVoiceModeStore } from "../voiceModeStore";
 import { voiceNarrationQueue } from "../voiceNarrationQueue";
 import {
   createScreenSightBridge,
+  type ScreenSightRefReader,
   type ScreenSightV2ControlAction,
   type ScreenSightV2ControlResponse,
   type ScreenSightV2DebugResponse,
@@ -139,6 +140,13 @@ export async function controlScreenSight(
 export function fetchScreenSightDebug(): Promise<ScreenSightV2DebugResponse | null> {
   return bridge.debug().catch(() => null);
 }
+
+/** Default authenticated ref/asset reader for timeline chips and Design Area origin previews. */
+export const appScreenSightRefReader: ScreenSightRefReader = {
+  getRefManifest: (refId) => bridge.getRefManifest(refId).catch(() => ({ status: "offline" })),
+  getRefAssetBlob: (refId, filename) =>
+    bridge.getRefAssetBlob(refId, filename).catch(() => ({ status: "offline" })),
+};
 
 export const appScreenSightDriver = {
   syncSession: syncScreenSightSession,

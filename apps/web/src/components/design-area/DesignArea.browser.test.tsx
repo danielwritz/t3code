@@ -10,6 +10,7 @@ import { render } from "../../../test/render";
 import { AnchoredToastProvider, ToastProvider } from "../ui/toast";
 import { QuestionDesign } from "./DesignArea";
 import type { DesignCardLink, TurnEntry } from "./designArea.logic";
+import type { ScreenSightRefReader } from "../../voice-mode/screenSight/screenSightBridge";
 
 const thread = { environmentId: EnvironmentId.make("garden"), threadId: ThreadId.make("lamps") };
 const QUESTION = "Which lamp suits the garden path?";
@@ -44,6 +45,8 @@ function Opener({
   oneWay,
   disabled = false,
   onOpenFileLink,
+  screenSightReader,
+  onJumpToOriginThread,
 }: ReturnType<typeof setup> & {
   asked?: Asked;
   entries?: TurnEntry[];
@@ -52,6 +55,8 @@ function Opener({
   oneWay?: boolean;
   disabled?: boolean;
   onOpenFileLink?: (path: string) => Promise<boolean>;
+  screenSightReader?: ScreenSightRefReader;
+  onJumpToOriginThread?: () => void;
 }) {
   const [from, setFrom] = useState<HTMLElement | null>(null);
   const [typed, setTyped] = useState("");
@@ -86,6 +91,8 @@ function Opener({
           links={links}
           oneWay={oneWay}
           onOpenFileLink={onOpenFileLink}
+          screenSightReader={screenSightReader}
+          onJumpToOriginThread={onJumpToOriginThread}
         />
       ) : null}
     </>
@@ -610,4 +617,79 @@ it("shows card links, keeps card body above earlier pictures, and explains one-w
   expect(area.element().querySelector("[data-design-card-links]")).toBeNull();
   expect(area.element().querySelector("[data-design-one-way]")).toBeNull();
   await expect.element(area.getByRole("button", { name: "Choose Brass" })).toBeEnabled();
+});
+
+it("shows a compact Screen Sight origin chip in Design Area with inline preview, thread jump, and focus safety", async () => {
+  const props = setup();
+  const jumped = vi.fn();
+  const getRefManifest = vi.fn<ScreenSightRefReader["getRefManifest"]>(async () => ({
+    status: "ok",
+    manifest: {
+      refId: "ss_20261218_163512_a3f1",
+      createdAtIso: "2026-12-18T21:35:12.400Z",
+      expiresAtIso: null,
+      windowTitle: "Garden Lamps — Porch Timer",
+      monitorLabel: "Left screen",
+      durationMs: 2400,
+      cursorFocusLabel: "Save Schedule",
+      cursorFocusType: "Button",
+      keyframes: [{ role: "peak", tRelMs: 400, filename: "kf_03_peak.jpg", cursorXY: [412, 628] }],
+      contactSheet: null,
+      clipMp4: null,
+    },
+  }));
+  const getRefAssetBlob = vi.fn<ScreenSightRefReader["getRefAssetBlob"]>(async () => ({
+    status: "ok",
+    blob: new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: "image/jpeg" }),
+    contentType: "image/jpeg",
+  }));
+
+  const entries: TurnEntry[] = [
+    {
+      kind: "screen-sight",
+      messageId: "msg-1",
+      ref: {
+        refId: "ss_20261218_163512_a3f1",
+        windowTitle: "Garden Lamps — Porch Timer",
+        monitorLabel: "Left screen",
+        durationLabel: "2.4s",
+        keyframeCount: 4,
+        hasClipHint: true,
+        cursorLabel: "Save Schedule",
+      },
+    },
+  ];
+
+  await using screen = await render(
+    <Opener
+      {...props}
+      entries={entries}
+      screenSightReader={{ getRefManifest, getRefAssetBlob }}
+      onJumpToOriginThread={jumped}
+    />,
+  );
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  const area = page.getByRole("dialog", { name: QUESTION });
+
+  // Compact one-line origin chip is visible; zero fetches before Preview spot is clicked.
+  const origin = area.element().querySelector<HTMLElement>("[data-design-screen-sight-origin]");
+  expect(origin).not.toBeNull();
+  await expect.element(area.getByText("From Screen Sight")).toBeVisible();
+  await expect.element(area.getByText(/Garden Lamps — Porch Timer/)).toBeVisible();
+  expect(getRefManifest).not.toHaveBeenCalled();
+
+  // Preview spot expands inline and loads authenticated manifest/keyframes.
+  await area.getByRole("button", { name: "Preview spot" }).click();
+  await expect.element(area.getByRole("group", { name: "Screen Sight keyframes" })).toBeVisible();
+  expect(getRefManifest).toHaveBeenCalledTimes(1);
+
+  // View in thread calls jump handler; focus stays inside Design Area so number key still picks.
+  await area.getByRole("button", { name: "View in thread" }).click();
+  expect(jumped).toHaveBeenCalledTimes(1);
+  await userEvent.keyboard("2");
+  expect(props.onPick).toHaveBeenCalledWith("Green");
+
+  // Negative case: with no Screen Sight ref, zero origin chip is rendered.
+  await screen.rerender(<Opener {...props} entries={[]} />);
+  expect(area.element().querySelector("[data-design-screen-sight-origin]")).toBeNull();
 });

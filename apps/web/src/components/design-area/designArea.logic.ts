@@ -9,6 +9,11 @@ import {
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
+import {
+  extractScreenSightRefs,
+  findScreenSightRefInTexts,
+  type ParsedScreenSightRef,
+} from "../chat/screenSightRef.logic";
 
 type PictureSource = Exclude<MarkdownImageSource, { readonly _tag: "Blocked" }>;
 
@@ -59,7 +64,13 @@ export type TurnEntry =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "page"; readonly page: HtmlRenderReference }
   /** The turn worked in this browser tab; null names the thread's active tab. */
-  | { readonly kind: "browser"; readonly tabId: string | null };
+  | { readonly kind: "browser"; readonly tabId: string | null }
+  /** The turn originated from a Screen Sight v2 capture in the owning thread. */
+  | {
+      readonly kind: "screen-sight";
+      readonly ref: ParsedScreenSightRef;
+      readonly messageId: string | null;
+    };
 
 interface TurnRow {
   readonly item: {
@@ -68,6 +79,8 @@ interface TurnRow {
     readonly runId: string | null;
     readonly status?: string | undefined;
     readonly requestId?: string | undefined;
+    readonly messageId?: string | undefined;
+    readonly text?: string | undefined;
     readonly toolName?: string | null | undefined;
     readonly input?: unknown;
     readonly output?: unknown;
@@ -106,7 +119,24 @@ export function turnBefore(
   for (const { item } of rows.slice(0, asked)) {
     if (item.runId !== runId) continue;
     if (item.type === "user_input_request") {
-      entries = entries.filter((entry) => entry.kind === "browser");
+      entries = entries.filter(
+        (entry) => entry.kind === "browser" || entry.kind === "screen-sight",
+      );
+      continue;
+    }
+    if (item.type === "user_message") {
+      if (item.text) {
+        const extracted = extractScreenSightRefs(item.text);
+        const latestRef = extracted.refs.at(-1);
+        if (latestRef) {
+          entries = entries.filter((entry) => entry.kind !== "screen-sight");
+          entries.push({
+            kind: "screen-sight",
+            ref: latestRef,
+            messageId: item.messageId ?? null,
+          });
+        }
+      }
       continue;
     }
     if (item.type === "assistant_message") {
@@ -116,7 +146,9 @@ export function turnBefore(
     }
     if (item.type !== "dynamic_tool") continue;
     const toolId = resolveT3McpToolId(item.toolName) ?? "";
-    if (PAGE_CHANGES.has(toolId)) entries = [];
+    if (PAGE_CHANGES.has(toolId)) {
+      entries = entries.filter((entry) => entry.kind === "screen-sight");
+    }
     if (BROWSER_TOOLS.has(toolId)) {
       entries = entries.filter((entry) => entry.kind !== "browser");
       entries.push({ kind: "browser", tabId: tabIdOf(item.input) });
@@ -140,8 +172,51 @@ export function sameTurnEntries(left: ReadonlyArray<TurnEntry>, right: ReadonlyA
       if (entry.kind === "page") {
         return other?.kind === "page" && other.page.attachmentId === entry.page.attachmentId;
       }
+      if (entry.kind === "screen-sight") {
+        return (
+          other?.kind === "screen-sight" &&
+          other.messageId === entry.messageId &&
+          other.ref.refId === entry.ref.refId &&
+          other.ref.windowTitle === entry.ref.windowTitle &&
+          other.ref.cursorLabel === entry.ref.cursorLabel &&
+          other.ref.durationLabel === entry.ref.durationLabel &&
+          other.ref.keyframeCount === entry.ref.keyframeCount
+        );
+      }
       return other?.kind === "browser" && other.tabId === entry.tabId;
     })
+  );
+}
+
+/**
+ * Resolves the Screen Sight origin for a Design Area question or decision card from the owning
+ * turn's user message, assistant text, or card body; returns null when none is referenced.
+ */
+export function designScreenSightOrigin(
+  entries: ReadonlyArray<TurnEntry>,
+  body?: string | null,
+): ParsedScreenSightRef | null {
+  const fromTurn = entries.findLast(
+    (entry): entry is Extract<TurnEntry, { kind: "screen-sight" }> => entry.kind === "screen-sight",
+  )?.ref;
+  const fromBody = body ? findScreenSightRefInTexts([body]) : null;
+  if (fromBody) {
+    if (fromTurn && fromTurn.refId === fromBody.refId) {
+      return {
+        refId: fromBody.refId,
+        windowTitle: fromBody.windowTitle ?? fromTurn.windowTitle,
+        monitorLabel: fromBody.monitorLabel ?? fromTurn.monitorLabel,
+        durationLabel: fromBody.durationLabel ?? fromTurn.durationLabel,
+        keyframeCount: fromBody.keyframeCount ?? fromTurn.keyframeCount,
+        hasClipHint: fromBody.hasClipHint || fromTurn.hasClipHint,
+        cursorLabel: fromBody.cursorLabel ?? fromTurn.cursorLabel,
+      };
+    }
+    return fromBody;
+  }
+  if (fromTurn) return fromTurn;
+  return findScreenSightRefInTexts(
+    entries.flatMap((entry) => (entry.kind === "text" ? [entry.text] : [])),
   );
 }
 

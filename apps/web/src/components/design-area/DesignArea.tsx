@@ -13,6 +13,7 @@ import {
   MailIcon,
   MinusIcon,
   PlusIcon,
+  ScanEyeIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
 } from "lucide-react";
@@ -40,6 +41,8 @@ import ChatMarkdown from "../ChatMarkdown";
 import { CardLinks } from "./CardLinks";
 import { LiveBrowserTab } from "./DesignAreaBrowser";
 import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
+import { ScreenSightRefPreviewPanel } from "../chat/ScreenSightRefChip";
+import type { ScreenSightRefReader } from "../../voice-mode/screenSight/screenSightBridge";
 import { LookBigView, LookPicture, useChatSpace } from "../pick-a-look/PickALook";
 import type { Look } from "../pick-a-look/pickALook.logic";
 import { Badge } from "../ui/badge";
@@ -51,6 +54,7 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   arrowStep,
   designModel,
+  designScreenSightOrigin,
   designViews,
   sameTurnEntries,
   turnBefore,
@@ -297,6 +301,10 @@ interface QuestionDesignProps {
   readonly onShowCard?: (() => void) | undefined;
   /** Test seam for `file:` link activation without `vi.mock`. */
   readonly onOpenFileLink?: ((path: string) => Promise<boolean>) | undefined;
+  /** Test seam for Screen Sight origin preview without `vi.mock`. */
+  readonly screenSightReader?: ScreenSightRefReader | undefined;
+  /** Optional handler to jump back to the owning thread turn from the Screen Sight origin chip. */
+  readonly onJumpToOriginThread?: (() => void) | undefined;
 }
 
 /** What every layout reads. */
@@ -354,14 +362,18 @@ export function QuestionDesign({
   oneWay = false,
   onShowCard,
   onOpenFileLink,
+  screenSightReader,
+  onJumpToOriginThread,
   ...props
 }: QuestionDesignInput) {
   const gt = useGT();
+  const navigate = useNavigate();
   const [layout, setLayout] = useLocalStorage<Layout, Layout>(LAYOUT_KEY, "side", LayoutSchema);
   const narrow = useMediaQuery("max-sm");
   const [picked, setPicked] = useState<{ id: string; view: DesignView } | null>(null);
   const [full, setFull] = useState<{ value: string; from: HTMLElement } | null>(null);
   const [big, setBig] = useState({ question: "", at: 0 });
+  const [originOpenFor, setOriginOpenFor] = useState<string | null>(null);
   const question = props.questions[props.index];
   if (!question) return null;
 
@@ -463,9 +475,80 @@ export function QuestionDesign({
   };
 
   const hasLinks = (links?.length ?? 0) > 0;
+  const screenSightOrigin = designScreenSightOrigin(entries, body);
+  const originPreviewOpen = screenSightOrigin !== null && originOpenFor === screenSightOrigin.refId;
+  const jumpToOriginThread = () => {
+    if (onJumpToOriginThread) {
+      onJumpToOriginThread();
+      return;
+    }
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(thread),
+    });
+  };
   const subheader =
-    hasLinks || oneWay ? (
+    screenSightOrigin !== null || hasLinks || oneWay ? (
       <>
+        {screenSightOrigin !== null ? (
+          <div
+            data-design-screen-sight-origin={screenSightOrigin.refId}
+            className="mt-1.5 flex flex-col overflow-hidden rounded-lg border border-border/75 bg-muted/35 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5">
+              <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-muted-foreground">
+                <ScanEyeIcon aria-hidden className="size-3.5 shrink-0 text-primary" />
+                <span className="truncate">
+                  <span className="font-medium text-foreground">{gt`From Screen Sight`}</span>
+                  {screenSightOrigin.windowTitle ? (
+                    <>
+                      <span aria-hidden>{" · "}</span>
+                      <span className="text-foreground/90">“{screenSightOrigin.windowTitle}”</span>
+                    </>
+                  ) : null}
+                  {screenSightOrigin.cursorLabel ? (
+                    <>
+                      <span aria-hidden>{" · "}</span>
+                      <span>{screenSightOrigin.cursorLabel}</span>
+                    </>
+                  ) : null}
+                </span>
+              </span>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-expanded={originPreviewOpen}
+                  data-design-screen-sight-preview=""
+                  onClick={() =>
+                    setOriginOpenFor((open) =>
+                      open === screenSightOrigin.refId ? null : screenSightOrigin.refId,
+                    )
+                  }
+                >
+                  {originPreviewOpen ? gt`Hide spot` : gt`Preview spot`}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost-muted"
+                  data-design-screen-sight-thread=""
+                  onClick={jumpToOriginThread}
+                >
+                  {gt`View in thread`}
+                </Button>
+              </div>
+            </div>
+            {originPreviewOpen ? (
+              <ScreenSightRefPreviewPanel
+                parsed={screenSightOrigin}
+                reader={screenSightReader}
+                className="bg-background/90"
+              />
+            ) : null}
+          </div>
+        ) : null}
         {hasLinks ? (
           <CardLinks
             links={links!}
