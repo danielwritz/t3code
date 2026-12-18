@@ -55,7 +55,8 @@ interface DesignQuestion {
 export type TurnEntry =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "page"; readonly page: HtmlRenderReference }
-  | { readonly kind: "browser" };
+  /** The turn worked in this browser tab; null names the thread's active tab. */
+  | { readonly kind: "browser"; readonly tabId: string | null };
 
 interface TurnRow {
   readonly item: {
@@ -65,18 +66,28 @@ interface TurnRow {
     readonly status?: string | undefined;
     readonly requestId?: string | undefined;
     readonly toolName?: string | null | undefined;
+    readonly input?: unknown;
     readonly output?: unknown;
   };
 }
 
-const BROWSER_TOOLS = new Set(["preview_open", "preview_navigate"]);
 /** Tools that change what the browser shows, so pictures shown before them are out of date. */
-const PAGE_CHANGES = new Set([...BROWSER_TOOLS, "preview_act", "preview_dialog"]);
+const PAGE_CHANGES = new Set(["preview_open", "preview_navigate", "preview_act", "preview_dialog"]);
+const BROWSER_TOOLS = new Set([...PAGE_CHANGES, "preview_snapshot", "preview_evaluate"]);
+
+const tabIdOf = (input: unknown) =>
+  typeof input === "object" &&
+  input !== null &&
+  "tabId" in input &&
+  typeof input.tabId === "string" &&
+  input.tabId.trim() !== ""
+    ? input.tabId
+    : null;
 
 /**
  * The question's step up to the question, oldest first: its turn since the last earlier question
  * there and the last change to the browser. What came before those belongs to a finished step,
- * except the open browser tab, which stays across steps.
+ * except the browser tab the turn last worked in, which stays open across steps.
  */
 export function turnBefore(
   rows: ReadonlyArray<TurnRow>,
@@ -102,17 +113,17 @@ export function turnBefore(
     }
     if (item.type !== "dynamic_tool") continue;
     const toolId = resolveT3McpToolId(item.toolName) ?? "";
-    // The open browser tab stays; what was shown before the change is out of date.
-    if (PAGE_CHANGES.has(toolId)) entries = entries.filter((entry) => entry.kind === "browser");
+    if (PAGE_CHANGES.has(toolId)) entries = [];
+    if (BROWSER_TOOLS.has(toolId)) {
+      entries = entries.filter((entry) => entry.kind !== "browser");
+      entries.push({ kind: "browser", tabId: tabIdOf(item.input) });
+    }
     if (item.status !== "completed") continue;
     const tool = { toolName: item.toolName, output: item.output };
     const sent = sentMessageFromToolItem(tool);
     const page = sent === undefined ? htmlRenderFromToolItem(tool) : undefined;
     if (sent !== undefined) entries.push({ kind: "text", text: sent });
     else if (page !== undefined) entries.push({ kind: "page", page });
-    else if (BROWSER_TOOLS.has(toolId) && !entries.some((entry) => entry.kind === "browser")) {
-      entries.push({ kind: "browser" });
-    }
   }
   return entries;
 }
@@ -126,7 +137,7 @@ export function sameTurnEntries(left: ReadonlyArray<TurnEntry>, right: ReadonlyA
       if (entry.kind === "page") {
         return other?.kind === "page" && other.page.attachmentId === entry.page.attachmentId;
       }
-      return other?.kind === "browser";
+      return other?.kind === "browser" && other.tabId === entry.tabId;
     })
   );
 }
@@ -429,17 +440,20 @@ export function designModel(
 }
 
 type DesignLayout = "side" | "big" | "board";
-/** What fills the design area: a layout of the options, or the page the turn showed. */
-export type DesignView = DesignLayout | "page";
+/** What fills the design area: a layout of the options, the page, or the asking thread's browser. */
+export type DesignView = DesignLayout | "page" | "browser";
 
 /**
- * The views the switch offers, and the one shown. A question with a page opens on it, unless a
- * view was chosen by hand for this question. The page's own pictures cannot be read, so Board,
- * which is made of pictures, is left out when the page is all there is to look at.
+ * The views the switch offers, and the one shown. A question with a page opens on it; a question
+ * from browser work with nothing else to show opens on that browser tab, unless a view was chosen
+ * by hand for this question. The page's own pictures cannot be read, so Board, which is made of
+ * pictures, is left out when the page is all there is to look at.
  */
 export function designViews(input: {
   readonly page: boolean;
+  readonly browser?: boolean;
   readonly pictures: boolean;
+  readonly received?: boolean;
   readonly narrow: boolean;
   readonly saved: DesignLayout;
   readonly picked: DesignView | null;
@@ -450,14 +464,19 @@ export function designViews(input: {
       ? ["side", "big"]
       : ["side", "big", "board"];
   const offered: DesignView[] = input.page ? ["page", ...layouts] : layouts;
+  const browser = input.browser ?? false;
+  const received = input.received ?? false;
+  const canShow = (view: DesignView) => (view === "browser" ? browser : offered.includes(view));
   const shown: DesignView =
-    input.picked !== null && offered.includes(input.picked)
+    input.picked !== null && canShow(input.picked)
       ? input.picked
       : input.page
         ? "page"
-        : layouts.includes(input.saved)
-          ? input.saved
-          : "side";
+        : browser && !input.pictures && !received
+          ? "browser"
+          : layouts.includes(input.saved)
+            ? input.saved
+            : "side";
   return { offered, shown };
 }
 

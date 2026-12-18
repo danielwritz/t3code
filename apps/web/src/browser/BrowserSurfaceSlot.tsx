@@ -22,6 +22,8 @@ interface BrowserSurfaceSlotProps {
   readonly layoutVersion?: string | number;
   readonly className?: string;
   readonly fitSourceContent?: boolean;
+  /** Show the tab here for a while, such as on a decision page, and hand it back when done. */
+  readonly borrow?: boolean;
   /** Page overlays (find bar, agent cursor) that must paint above the webview. */
   readonly children?: ReactNode;
 }
@@ -66,6 +68,7 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
     layoutVersion,
     className,
     fitSourceContent = false,
+    borrow = false,
     children,
   } = props;
   const presentationRef = useRef({ visible, cornerRadius, zIndex });
@@ -77,7 +80,7 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
 
   // The lease lives as long as this element for one tab, so the ref callback owns it.
   const attachSurface = (element: HTMLDivElement) => {
-    let lease = acquireBrowserSurface(tabId, fitSourceContent);
+    let lease = acquireBrowserSurface(tabId, fitSourceContent, borrow);
     // The webview lives in a fixed layer outside the slot, so a sheet's stacking context would cover
     // it. Lift it above the sheet, and its overlays with it, since they cannot leave the sheet's context.
     const sheet = element.closest('[data-slot="sheet-viewport"]');
@@ -100,9 +103,10 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
         presentation.cornerRadius,
         zIndex,
       );
-      if (presentation.visible && !presented) {
+      const lent = useBrowserSurfaceStore.getState().byTabId[tabId]?.borrowed ?? false;
+      if (presentation.visible && !presented && !lent) {
         lease.release();
-        lease = acquireBrowserSurface(tabId, fitSourceContent);
+        lease = acquireBrowserSurface(tabId, fitSourceContent, borrow);
         lease.present(
           {
             x: Math.round(rect.x),
@@ -118,6 +122,10 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
     };
     updateRef.current = update;
     update();
+    // A slot that borrowed the tab let go of it, so a slot still showing it takes it back.
+    const stopFollowing = useBrowserSurfaceStore.subscribe((state, previous) => {
+      if (previous.byTabId[tabId]?.owner && !state.byTabId[tabId]?.owner) update();
+    });
     const observed: Element[] = [element];
     // Inline shells animate without resizing the slot, so observe the shell too.
     const panel = element.closest('[data-preview-panel-mode="inline"]');
@@ -130,6 +138,7 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
     // A sheet slides in with a transform, which moves the slot without resizing anything.
     sheet?.addEventListener("transitionend", update);
     return () => {
+      stopFollowing();
       stopObserving();
       sheet?.removeEventListener("transitionend", update);
       window.removeEventListener("resize", update);

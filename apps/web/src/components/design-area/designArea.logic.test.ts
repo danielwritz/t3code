@@ -25,6 +25,7 @@ describe("turnBefore", () => {
     status?: string;
     requestId?: string;
     toolName?: string;
+    input?: unknown;
     output?: unknown;
   }) => ({ item });
   const sent = (id: string, runId: string, text: string) =>
@@ -91,7 +92,7 @@ describe("turnBefore", () => {
         textOf,
       ),
     ).toEqual([
-      { kind: "browser" },
+      { kind: "browser", tabId: null },
       { kind: "page", page: { attachmentId: "lamps-page", title: "Lamps", height: 400 } },
     ]);
   });
@@ -104,17 +105,20 @@ describe("turnBefore", () => {
         runId: "run-2",
         status: "completed",
         toolName: "mcp__t3-code__preview_act",
+        input: { tabId: "tab_1", action: "click" },
         output: {},
       });
+    const tab = { kind: "browser", tabId: "tab_1" };
     const earlier = row({ type: "user_input_request", id: "q0", runId: "run-2", requestId: "q0" });
     const arrow = sent("arrow", "run-2", "![Press Next](https://example.com/next.png)");
     expect(turnBefore([arrow, earlier, reply("late", "run-2"), asked], "ask", textOf)).toEqual([
       { kind: "text", text: "After the question" },
     ]);
     expect(turnBefore([arrow, act("click"), reply("late", "run-2"), asked], "ask", textOf)).toEqual(
-      [{ kind: "text", text: "After the question" }],
+      [tab, { kind: "text", text: "After the question" }],
     );
     expect(turnBefore([act("click"), arrow, asked], "ask", textOf)).toEqual([
+      tab,
       { kind: "text", text: "![Press Next](https://example.com/next.png)" },
     ]);
     // A page from an earlier step must not open with this question.
@@ -127,7 +131,9 @@ describe("turnBefore", () => {
       output: { htmlRender: { attachmentId: "old-lamps", title: "Old lamps", height: 400 } },
     });
     expect(turnBefore([oldPage, earlier, asked], "ask", textOf)).toEqual([]);
-    expect(turnBefore([oldPage, act("click"), asked], "ask", textOf)).toEqual([]);
+    expect(turnBefore([oldPage, act("click"), asked], "ask", textOf)).toEqual([tab]);
+    // The tab stays open after an earlier question; its old pictures do not.
+    expect(turnBefore([act("click"), arrow, earlier, asked], "ask", textOf)).toEqual([tab]);
   });
 
   it("keeps the open browser tab, once, after a click, a new page or an earlier question", () => {
@@ -147,7 +153,7 @@ describe("turnBefore", () => {
         "ask",
         textOf,
       ),
-    ).toEqual([{ kind: "browser" }]);
+    ).toEqual([{ kind: "browser", tabId: null }]);
     const earlier = row({ type: "user_input_request", id: "q0", runId: "run-2", requestId: "q0" });
     expect(
       turnBefore(
@@ -155,7 +161,7 @@ describe("turnBefore", () => {
         "ask",
         textOf,
       ),
-    ).toEqual([{ kind: "browser" }]);
+    ).toEqual([{ kind: "browser", tabId: null }]);
   });
 
   it("has nothing when the question is not in the thread", () => {
@@ -195,6 +201,23 @@ describe("designViews", () => {
   it("shows a question without a page in the layout used last, as before", () => {
     expect(views({})).toEqual({ offered: ["side", "big", "board"], shown: "board" });
     expect(views({ narrow: true })).toEqual({ offered: ["side"], shown: "side" });
+  });
+
+  it("opens a browser-only question on the browser, and keeps page, pictures or mail first", () => {
+    expect(views({ browser: true })).toEqual({
+      offered: ["side", "big", "board"],
+      shown: "browser",
+    });
+    expect(views({ browser: true, narrow: true })).toEqual({
+      offered: ["side"],
+      shown: "browser",
+    });
+    expect(views({ browser: true, page: true }).shown).toBe("page");
+    expect(views({ browser: true, pictures: true }).shown).toBe("board");
+    expect(views({ browser: true, received: true }).shown).toBe("board");
+    expect(views({ browser: true, pictures: true, picked: "browser" }).shown).toBe("browser");
+    expect(views({ browser: false, picked: "browser" }).shown).toBe("board");
+    expect(views({ browser: true, picked: "side" }).shown).toBe("side");
   });
 });
 

@@ -32,11 +32,11 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { isEditableFocused } from "~/lib/editableFocus";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
-import { useRightPanelStore } from "~/rightPanelStore";
 import { useThreadStatus } from "~/state/entities";
 import { environmentThreadDetails } from "~/state/threads";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import ChatMarkdown from "../ChatMarkdown";
+import { LiveBrowserTab } from "./DesignAreaBrowser";
 import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
 import { LookBigView, LookPicture, useChatSpace } from "../pick-a-look/PickALook";
 import type { Look } from "../pick-a-look/pickALook.logic";
@@ -165,6 +165,8 @@ function AreaFrame({
       onKeyDown={(event) => {
         // The full-size view is a child in React but lives outside this element.
         if (event.defaultPrevented || !area.current?.contains(event.target as Node)) return;
+        // Keys typed in the live browser belong to the website.
+        if ((event.target as Element).closest?.("[data-live-browser]")) return;
         if (event.key === "Escape") {
           event.preventDefault();
           close();
@@ -305,7 +307,6 @@ export function QuestionDesign({
   const gt = useGT();
   const [layout, setLayout] = useLocalStorage<Layout, Layout>(LAYOUT_KEY, "side", LayoutSchema);
   const narrow = useMediaQuery("max-sm");
-  const navigate = useNavigate();
   const [picked, setPicked] = useState<{ id: string; view: DesignView } | null>(null);
   const [full, setFull] = useState<{ value: string; from: HTMLElement } | null>(null);
   const [big, setBig] = useState({ question: "", at: 0 });
@@ -320,7 +321,9 @@ export function QuestionDesign({
   const page = entries.findLast(
     (entry): entry is Extract<TurnEntry, { kind: "page" }> => entry.kind === "page",
   );
-  const browser = entries.some((entry) => entry.kind === "browser");
+  const browser = entries.findLast(
+    (entry): entry is Extract<TurnEntry, { kind: "browser" }> => entry.kind === "browser",
+  );
   const looks: Look[] = [
     ...model.options.flatMap((option): Look[] =>
       option.picture
@@ -371,11 +374,14 @@ export function QuestionDesign({
   const kind: Kind = model.received !== null ? "message" : looks.length > 0 ? "look" : "question";
   const { offered, shown } = designViews({
     page: page !== undefined,
+    browser: browser !== undefined,
     pictures: looks.length > 0,
+    received: model.received !== null,
     narrow,
     saved: layout,
     picked: picked?.id === question.id ? picked.view : null,
   });
+  const fallbackLayout: Layout = offered.includes(layout) ? layout : "side";
   const count = props.questions.length;
   const showNext = question.multiSelect || (!props.isLast && props.canAdvance);
   const showFooter = props.index > 0 || showNext || props.error !== null || props.onDismiss;
@@ -429,7 +435,7 @@ export function QuestionDesign({
           {offered.length > 1 ? (
             <ToggleGroup
               aria-label={gt`Layout`}
-              value={[shown]}
+              value={shown === "browser" ? [] : [shown]}
               // A mouse click gives focus to the page, so Left and Right still swap the pictures.
               onMouseDown={(event) => {
                 event.preventDefault();
@@ -439,7 +445,7 @@ export function QuestionDesign({
                 const value = offered.find((view) => view === next[0]);
                 if (value === undefined) return;
                 setPicked({ id: question.id, view: value });
-                if (value !== "page") setLayout(value);
+                if (value !== "page" && value !== "browser") setLayout(value);
               }}
             >
               {offered.includes("page") ? (
@@ -466,21 +472,36 @@ export function QuestionDesign({
             <Button
               variant="outline"
               size="sm-touch"
-              onClick={() => {
-                useRightPanelStore.getState().open(thread, "preview");
-                void navigate({
-                  to: "/$environmentId/$threadId",
-                  params: buildThreadRouteParams(thread),
-                });
-              }}
+              aria-pressed={shown === "browser"}
+              onClick={() =>
+                setPicked({
+                  id: question.id,
+                  view: shown === "browser" ? fallbackLayout : "browser",
+                })
+              }
             >
-              <T>Open page</T>
+              {shown === "browser" ? <T>Back to the options</T> : <T>Show the browser</T>}
             </Button>
           ) : null}
         </>
       }
     >
-      {shown === "page" && page ? (
+      {shown === "browser" && browser ? (
+        <div
+          className={cn("flex min-h-0 flex-1 flex-col gap-3 px-4 pb-3", narrow && "overflow-auto")}
+        >
+          <div
+            data-live-browser
+            className={cn(
+              "relative min-h-64 flex-1 overflow-hidden rounded-xl border border-border bg-background",
+              narrow && "shrink-0",
+            )}
+          >
+            <LiveBrowserTab thread={thread} tabId={browser.tabId} />
+          </div>
+          <OptionBar design={design} />
+        </div>
+      ) : shown === "page" && page ? (
         // On a phone the page and the choices scroll together; wider, the choices stay in view.
         <div
           className={cn("flex min-h-0 flex-1 flex-col gap-3 px-4 pb-3", narrow && "overflow-auto")}
