@@ -1423,3 +1423,30 @@ describe("hard and soft steer tags", () => {
     ]);
   });
 });
+
+describe("show, review and pick briefs", () => {
+  it("tells new and existing worker threads to raise a Task holding the visual", async () => {
+    const call = setup([
+      '{work new "porch lamp mockup"} On it.',
+      '{work in "Kite club" "pick sail colour"} On it.',
+    ]);
+    await call.say("Mock up a brass porch lamp and show it to me as an option");
+    await call.say("Ask the kite club to show me two sail colours to pick from");
+    await vi.runAllTicks();
+    const briefs = [call.started[0]?.text ?? "", call.sent[0]?.text ?? ""];
+    for (const brief of briefs) {
+      expect(brief).toMatch(/^\[Voice call request R\d+:/);
+      expect(brief).toContain("show the user something");
+      expect(brief).toContain("review, pick or decide");
+      expect(brief).toContain("raise a Task in the app");
+      expect(brief).toContain("send the visual right before asking");
+      expect(brief).toContain("call your question tool");
+      expect(brief).toContain("Design Area");
+      expect(brief).toContain("A picture, link or Spoken line sitting in chat is not enough.");
+      expect(brief).toContain("durable decision card");
+      expect(brief).toContain("only when this thread must keep working");
+      expect(brief).toContain("Spoken: <one sentence under 25 words");
+      expect(brief).not.toMatch(/[A-Z]:[/\\]|\/home\//);
+    }
+  });
+});

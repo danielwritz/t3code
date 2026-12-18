@@ -331,3 +331,112 @@ it("keeps a hand-picked layout for that question only, and reaches the page by k
   await expect.element(pageToggle).toHaveAttribute("aria-pressed", "true");
   expect(props.onPick).not.toHaveBeenCalled();
 });
+
+const mockupSvg = (color: string) =>
+  `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#f5f1e8"/><circle cx="320" cy="150" r="68" fill="${color}"/><rect x="304" y="218" width="32" height="90" fill="#444"/></svg>`,
+  )}`;
+
+it("shows a single visual big above the choices in Side by side, and keeps keys and Open page working", async () => {
+  const props = setup();
+  const asked = {
+    id: "mockup",
+    header: "Mockup",
+    question: "How does this porch lamp mockup look?",
+    multiSelect: false,
+    options: [
+      { label: "Use this look", description: "Keep the brass porch lamp." },
+      { label: "Try another", description: "Make a fresh mockup." },
+    ],
+  };
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+  await using screen = await render(
+    <Opener
+      {...props}
+      asked={asked}
+      entries={[
+        { kind: "browser" },
+        { kind: "text", text: `![Porch lamp mockup](${mockupSvg("#c9a227")})` },
+      ]}
+    />,
+  );
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  const area = page.getByRole("dialog", { name: asked.question });
+  const hero = area.element().querySelector<HTMLElement>("[data-design-shown-hero]");
+  expect(hero).not.toBeNull();
+  await expect.element(area.getByRole("img", { name: "Porch lamp mockup" })).toBeVisible();
+  await expect.element(area.getByText("Also shown", { exact: true })).not.toBeInTheDocument();
+  await expect.element(area.getByRole("button", { name: "Open page" })).toBeVisible();
+
+  const heroRect = hero!.getBoundingClientRect();
+  const chooseRect = area
+    .getByRole("button", { name: "Choose Use this look" })
+    .element()
+    .getBoundingClientRect();
+  expect(heroRect.width).toBeGreaterThan(600);
+  expect(heroRect.bottom).toBeLessThanOrEqual(chooseRect.top);
+
+  // Clicking plain caption text inside the hero keeps number shortcuts inside Design Area.
+  await area.getByText("Porch lamp mockup", { exact: true }).click();
+  await userEvent.keyboard("2");
+  expect(props.onPick).toHaveBeenCalledTimes(1);
+  expect(props.onPick).toHaveBeenCalledWith("Try another");
+});
+
+it("lays out two loose visuals beside each other on desktop, stacked on mobile, and keeps Also shown when options have pictures", async () => {
+  const props = setup();
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+  const twoLoose = [
+    `![Morning porch](${mockupSvg("#c9a227")})`,
+    `![Evening porch](${mockupSvg("#3f7d4e")})`,
+  ].join("\n\n");
+  await using screen = await render(
+    <Opener {...props} entries={[{ kind: "text", text: twoLoose }]} />,
+  );
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  const area = page.getByRole("dialog", { name: QUESTION });
+  const morning = area.getByRole("img", { name: "Morning porch" }).element();
+  const evening = area.getByRole("img", { name: "Evening porch" }).element();
+  expect(area.element().querySelector("[data-design-shown-hero]")).not.toBeNull();
+  await expect.element(area.getByText("Also shown", { exact: true })).not.toBeInTheDocument();
+  expect(evening.getBoundingClientRect().left).toBeGreaterThan(
+    morning.getBoundingClientRect().right - 1,
+  );
+
+  await page.viewport(390, 844);
+  await vi.waitFor(() => {
+    expect(evening.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      morning.getBoundingClientRect().bottom - 1,
+    );
+  });
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+
+  // Negative case: paired option pictures keep loose extras in "Also shown", never in ShownHero.
+  const pairedPlusExtra = [
+    `![Brass](${mockupSvg("#c9a227")})`,
+    `![Green](${mockupSvg("#3f7d4e")})`,
+    `![Path today](${mockupSvg("#4b6cb7")})`,
+  ].join("\n\n");
+  await page.viewport(1280, 800);
+  await screen.rerender(<Opener {...props} entries={[{ kind: "text", text: pairedPlusExtra }]} />);
+  await expect.element(area.getByText("Also shown", { exact: true })).toBeVisible();
+  expect(area.element().querySelector("[data-design-shown-hero]")).toBeNull();
+  await expect.element(area.getByRole("img", { name: "Path today" })).toBeVisible();
+
+  // Second negative case: paired option pictures alone render neither ShownHero nor Also shown.
+  const pairedOnly = [
+    `![Brass](${mockupSvg("#c9a227")})`,
+    `![Green](${mockupSvg("#3f7d4e")})`,
+  ].join("\n\n");
+  await screen.rerender(<Opener {...props} entries={[{ kind: "text", text: pairedOnly }]} />);
+  expect(area.element().querySelector("[data-design-shown-hero]")).toBeNull();
+  await expect.element(area.getByText("Also shown", { exact: true })).not.toBeInTheDocument();
+});
