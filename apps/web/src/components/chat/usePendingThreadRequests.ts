@@ -505,6 +505,7 @@ export function usePendingThreadRequests(input: {
         );
         return;
       }
+      if (questionDrafts.some(({ target }) => notifyIfDraftWorkPending(target, m))) return;
       if (isRestoredQuestion(pendingInput)) {
         const target = { environmentId, threadId: activeThreadId, attachmentsByQuestionId };
         return answerRestoredQuestion(pendingInput, providerAnswers, target, setThreadError);
