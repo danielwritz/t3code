@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { readTags } from "../assistant/callHelper/callHelperTags";
+import { readTags, type HelperTag } from "../assistant/callHelper/callHelperTags";
+import { typedMessageInfo, type TypedMessageSource } from "../voiceCallTypedNote";
 import { useVoiceModeStore } from "../voiceModeStore";
 import { createCapture, type TracePoint, type VoiceStage } from "./capture";
 import { subscribePlaybackReference } from "./playbackReference";
@@ -181,10 +182,12 @@ function startSession(writer: Writer) {
     capture,
     refresh,
     eligible,
+    startedAt: Date.now(),
     onThisPc: writer.onThisPc,
     /** Helper sessions whose rules are already in this recording. */
     rules: new Set<string>(),
     threads: new Map<string, ThreadSeen>(),
+    seenTyped: new Map<string, Set<string>>(),
     close() {
       controller.abort();
       clearInterval(flush);
@@ -332,6 +335,9 @@ if (typeof window !== "undefined") {
   });
 }
 useVoiceModeStore.subscribe((next, prev) => {
+  for (const [key, prior] of Object.entries(prev.sessions)) {
+    if (next.sessions[key]?.joinedAt !== prior.joinedAt) clearVoiceSentMessages(key);
+  }
   if (
     next.settings.recordCalls !== prev.settings.recordCalls ||
     next.sessionOrder !== prev.sessionOrder
@@ -494,6 +500,127 @@ export const traceHandoff = quietly(
 /** The window did what the words asked itself (moved the call, opened a thread): no one else got them. */
 export const traceWindowAction = quietly((action: string) => helperEvent("window-action", action));
 
+/** The tags Call Helper actually ran (confirmed actions, never refused or discarded ones). */
+export const traceHelperActions = quietly((callId: string, tags: ReadonlyArray<HelperTag>) => {
+  const owner = session;
+  if (!owner?.eligible()) return;
+  owner.capture.trace(callId, "helper-action", undefined, JSON.stringify({ tags }));
+});
+
+/**
+ * Call-scoped tracker of message IDs sent by voice dispatch or Call Helper so they are never
+ * mistaken for user-typed messages. Cleared when a call ends or rejoins, and capped per call.
+ */
+export function createCallSentTracker(limit = 256) {
+  const idsByCall = new Map<string, Set<string>>();
+  const setsByCall = new Map<string, Set<ReadonlySet<string>>>();
+  return {
+    note(callKey: string, messageId: string) {
+      let ids = idsByCall.get(callKey);
+      if (!ids) {
+        ids = new Set();
+        idsByCall.set(callKey, ids);
+      }
+      ids.add(messageId);
+      if (ids.size > limit) {
+        const oldest = ids.values().next().value;
+        if (oldest !== undefined) ids.delete(oldest);
+      }
+    },
+    trackSet(callKey: string, set: ReadonlySet<string>) {
+      let sets = setsByCall.get(callKey);
+      if (!sets) {
+        sets = new Set();
+        setsByCall.set(callKey, sets);
+      }
+      sets.add(set);
+      return () => {
+        sets?.delete(set);
+        if (sets?.size === 0) setsByCall.delete(callKey);
+      };
+    },
+    has(callKey: string, messageId: string) {
+      if (idsByCall.get(callKey)?.has(messageId)) return true;
+      const sets = setsByCall.get(callKey);
+      if (!sets) return false;
+      for (const set of sets) if (set.has(messageId)) return true;
+      return false;
+    },
+    clear(callKey: string) {
+      idsByCall.delete(callKey);
+      setsByCall.delete(callKey);
+    },
+  };
+}
+
+const callSentTracker = createCallSentTracker();
+
+/** Marks one message ID sent by the voice runtime on `callKey` so it is never recorded as typed. */
+export const noteVoiceSentMessage = (callKey: string, messageId: string) =>
+  callSentTracker.note(callKey, messageId);
+
+/** Shares a call's helper-sent ID set while that call is open; call the disposer on close. */
+export const trackVoiceSentMessages = (callKey: string, set: ReadonlySet<string>) =>
+  callSentTracker.trackSet(callKey, set);
+
+/** Drops all tracked voice/helper sent IDs for a call when it ends or rejoins. */
+export const clearVoiceSentMessages = (callKey: string) => callSentTracker.clear(callKey);
+
+/**
+ * Picks newly-arrived user-typed messages since `sinceMs`, returning only time and length
+ * (text stays in the thread) and remembering seen IDs so each message makes one mark.
+ */
+export function collectTypedMarks(
+  messages: ReadonlyArray<TypedMessageSource>,
+  sinceMs: number,
+  seen: Set<string>,
+  isOwn: (id: string) => boolean,
+): Array<{ readonly at: number; readonly length: number }> {
+  const out: Array<{ readonly at: number; readonly length: number }> = [];
+  for (const message of messages) {
+    if (seen.has(message.id)) continue;
+    seen.add(message.id);
+    const info = typedMessageInfo(message, sinceMs, isOwn);
+    if (info) out.push({ at: info.atMs, length: info.length });
+  }
+  return out;
+}
+
+/** Records a `typed` mark (time and length only) for each new user-typed message in the call. */
+export const noteTypedMessages = quietly(
+  (key: string, messages: ReadonlyArray<TypedMessageSource>, joinedAt: number) => {
+    const owner = session;
+    if (!owner?.eligible()) return;
+    let seen = owner.seenTyped.get(key);
+    if (!seen) {
+      seen = new Set();
+      owner.seenTyped.set(key, seen);
+    }
+    const sinceMs = Math.max(joinedAt, owner.startedAt);
+    const marks = collectTypedMarks(messages, sinceMs, seen, (id) => callSentTracker.has(key, id));
+    for (const mark of marks) {
+      owner.capture.trace(key, "typed", undefined, JSON.stringify(mark));
+    }
+  },
+);
+
+/** Builds the detail payload for a stopped voice line, only when a real count (> 0) was measured. */
+export function voiceStopDetail(
+  stage: VoiceStage,
+  textLength: number,
+  playedChars?: number,
+): string | undefined {
+  if (
+    stage !== "stopped" ||
+    typeof playedChars !== "number" ||
+    !Number.isFinite(playedChars) ||
+    playedChars <= 0
+  ) {
+    return undefined;
+  }
+  return JSON.stringify({ playedChars: Math.min(textLength, Math.floor(playedChars)) });
+}
+
 /** A spoken line: queued with its text, then played, stopped or failed. */
 export const traceVoice = quietly(
   (
@@ -507,6 +634,7 @@ export const traceVoice = quietly(
       readonly effectiveText: string;
       readonly abort: AbortController;
     },
+    playedChars?: number,
   ) => {
     if (!session?.eligible()) return;
     const final: VoiceStage =
@@ -524,7 +652,7 @@ export const traceVoice = quietly(
             kind: entry.item.kind ?? "reply",
             text: entry.effectiveText,
           })
-        : undefined;
+        : voiceStopDetail(final, entry.effectiveText.length, playedChars);
     session.capture.voice(entry.item.threadKey, final, entry, entry.item.speaker ?? "thread", text);
   },
 );

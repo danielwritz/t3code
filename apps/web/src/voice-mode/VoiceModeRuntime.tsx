@@ -20,7 +20,13 @@ import { buildThreadRouteParams } from "../threadRoutes";
 import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { useVoiceTranscriptionDestination } from "../speech/useEnvironmentSpeechInput";
 import { loopbackOrigin } from "./recording/playbackReference";
-import { noteThreadActivity, observeTranscript, traceCall } from "./recording/evaluation";
+import {
+  clearVoiceSentMessages,
+  noteThreadActivity,
+  noteTypedMessages,
+  observeTranscript,
+  traceCall,
+} from "./recording/evaluation";
 import { probeLocalKokoroTts } from "./localKokoroTts";
 import { resolveThreadAudioCapability } from "./voiceDirectAudio";
 import {
@@ -382,6 +388,7 @@ function VoiceThreadWatcher({
       (run) => RUNNING_STATUSES.has(run.status) && !lookRuns.has(run.id),
     );
     noteThreadActivity(threadKey, projection.turnItems, isRunActive);
+    noteTypedMessages(threadKey, projection.messages, currentSession.joinedAt);
     const pendingRequests = projection.runtimeRequests.filter((req) => req.status === "pending");
 
     const isOlderThanJoin = (item: (typeof projection.turnItems)[number]): boolean => {
@@ -595,6 +602,7 @@ function VoiceThreadWatcher({
   useEffect(
     () => () => {
       clearStreamingRepliesForThread(threadKey);
+      clearVoiceSentMessages(threadKey);
       watcherDriversRef.current.narrationQueue.stopThread(threadKey);
     },
     [threadKey],

@@ -6,6 +6,7 @@ import {
   transcribeCloudPcm,
   transcribeEnvironmentPcm,
 } from "@t3tools/client-runtime/voice-input";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   DEFAULT_RUNTIME_MODE,
@@ -42,7 +43,7 @@ import {
 } from "./voiceLiveTranscriber";
 import { currentScreenThreadNote, withScreenThreadNote } from "../screenThread/screenThreadState";
 import { withScreenSightStartTurn } from "./screenSight/screenSightApp";
-import { traceHandoff, traceWindowAction } from "./recording/evaluation";
+import { noteVoiceSentMessage, traceHandoff, traceWindowAction } from "./recording/evaluation";
 import { directAudioPromptForStyle, voiceTextHintForStyle } from "./voiceMessageFormat";
 import type { CapturedVoiceUtterance } from "./voiceMicCapture";
 import type { VoiceInputMode, VoiceReplyStyle, VoiceWordsHandled } from "./voiceModeStore";
@@ -363,6 +364,7 @@ export async function dispatchVoiceUtterance(
   if (useDirectAudio) {
     context.onStatus?.(`Uploading audio to ${capability.providerLabel}…`);
     const messageId = drivers.newMessageId();
+    noteVoiceSentMessage(scopedThreadKey(context.threadRef), messageId);
     const wavBlob = encodePcmFloat32ToWavBlob(utterance.pcm16k, utterance.sampleRate);
     let attachment: Awaited<ReturnType<typeof uploadVoiceWavAttachment>>;
     try {
@@ -488,13 +490,15 @@ export async function dispatchVoiceUtterance(
   const history = callContext ?? null;
   traceHandoff({ threadId, route: transcribed.route, request, history, content: outgoingText });
 
+  const messageId = drivers.newMessageId();
+  noteVoiceSentMessage(scopedThreadKey(context.threadRef), messageId);
   await sendToThreadOrDraft({
     threadRef: context.threadRef,
     titleSeed: deriveThreadTitleSeed({ text: transcribed.text, attachments: [] }),
     turn: (draft) => ({
       threadId: context.threadRef.threadId,
       message: {
-        messageId: drivers.newMessageId(),
+        messageId,
         role: "user",
         text: outgoingText,
         attachments: [],

@@ -10,7 +10,7 @@ import {
   type LookSettled,
 } from "./callHelper";
 import { SECOND_LOOK_HEADER } from "./callHelperSecondLook";
-import { readTags } from "./callHelperTags";
+import { readTags, type HelperTag } from "./callHelperTags";
 import { STT_WORDS_NOTE, type TalkLine } from "./callHelperWords";
 
 /** A call on "Garden plan" whose helper replies come from `script`, by turn. */
@@ -29,6 +29,7 @@ function setup(
     readonly latestReply?: string;
     readonly typed?: CallHelperActions["typed"];
     readonly screen?: CallHelperActions["screen"];
+    readonly onActions?: (tags: ReadonlyArray<HelperTag>) => void;
   } = {},
 ) {
   const followed: string[] = [];
@@ -72,6 +73,7 @@ function setup(
     now: () => vi.getMockedSystemTime()?.getTime() ?? 0,
     clock: () => "9:15 AM",
     onError: (message) => errors.push(message),
+    ...(extra.onActions ? { onActions: extra.onActions } : {}),
     ...(extra.secondLook === undefined ? {} : { secondLook: () => extra.secondLook === true }),
   });
   const say = (words: string) => helper.respond(words, new AbortController().signal);
@@ -1448,5 +1450,65 @@ describe("show, review and pick briefs", () => {
       expect(brief).toContain("Spoken: <one sentence under 25 words");
       expect(brief).not.toMatch(/[A-Z]:[/\\]|\/home\//);
     }
+  });
+});
+
+describe("confirmed helper actions callback", () => {
+  it("reports only tags that actually ran, omitting refused opens, re-ask discards, and failed stops", async () => {
+    const logged: Array<ReadonlyArray<HelperTag>> = [];
+    const call = setup(
+      [
+        // Turn 1: first reply promises work with no work tag; re-ask starts work instead.
+        "{ask} Starting the porch lamp list now.",
+        '{work new "porch lamp list"} On it.',
+        // Turn 2: unasked open is refused; nothing runs.
+        '{open "Kite club"} Opening Kite club.',
+        // Turn 3: user asks to open Kite club -> open actually runs.
+        '{open "Kite club"} Opening Kite club.',
+        // Turn 4: stop R1 runs, stop R9 (unknown) does not.
+        "{stop R1} {stop R9} Dropped.",
+      ],
+      [],
+      [
+        { threadId: "garden", title: "Garden plan" },
+        { threadId: "kites", title: "Kite club", state: "idle" },
+      ],
+      { onActions: (tags) => logged.push(tags) },
+    );
+
+    await call.say("Make a porch lamp list");
+    await call.say("How is the weather?");
+    await call.say("Open Kite club");
+    await call.say("Stop the porch lamp list");
+
+    expect(logged).toEqual([
+      [{ kind: "work-new", ref: "porch lamp list" }],
+      [],
+      [{ kind: "open", ref: "Kite club" }],
+      [{ kind: "stop", ref: "R1" }],
+    ]);
+  });
+
+  it("reports tags that ran on a news turn", async () => {
+    const logged: Array<ReadonlyArray<HelperTag>> = [];
+    const call = setup(
+      [
+        '{work new "fern check"} On it.',
+        '{told R1} {work new "shed sweep"} Fern is done. Starting shed sweep.',
+      ],
+      [],
+      [{ threadId: "garden", title: "Garden plan" }],
+      { onActions: (tags) => logged.push(tags) },
+    );
+
+    await call.say("Check the ferns");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", { kind: "done", text: "Spoken: Fern is fine." });
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(logged).toEqual([
+      [{ kind: "work-new", ref: "fern check" }],
+      [{ kind: "work-new", ref: "shed sweep" }],
+    ]);
   });
 });

@@ -12,7 +12,12 @@ import { bindVoiceThreadStatus } from "../../rpc/voiceThreadStatus";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { readEnvironmentThreadGroupsEnabled, readThreadShell } from "../../state/entities";
 import { readPreparedConnection } from "../../state/session";
-import { recordConverse, traceCall, traceTiming } from "../recording/evaluation";
+import {
+  recordConverse,
+  traceCall,
+  traceHelperActions,
+  traceTiming,
+} from "../recording/evaluation";
 import { useVoiceModeStore } from "../voiceModeStore";
 import type { VoiceNarrationQueue } from "../voiceNarrationQueue";
 import { appCallHelperHost } from "./callHelper/callHelperHost";
@@ -71,5 +76,6 @@ export function createAppFastConversation(
     onFirstPhrase: (callId) => traceCall(callId, "first-output"),
     onError: (callId, message) => traceCall(callId, "helper-error", undefined, message),
     onTiming: traceTiming,
+    onHelperActions: traceHelperActions,
   });
 }

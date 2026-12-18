@@ -534,7 +534,7 @@ describe("call report, as the user lived it", () => {
     expect(experienced(report)).not.toContain("silence 1.3 s");
   });
 
-  it("shows the Call Helper's tags as its actions, and none for small talk", () => {
+  it("shows the Call Helper's tags as what it asked for, and none for small talk", () => {
     const report = reportOf([
       ...spoke(1, 1_000, "start a plan for the garden fence"),
       helperReply(3_600, 1, { tags: [{ kind: "work-new", ref: "garden fence" }] }),
@@ -548,10 +548,10 @@ describe("call report, as the user lived it", () => {
       [40_000, "stop"],
     ]);
     expect(report).toContain(
-      '| 1 | 1 | start a plan for the garden fence | helper: started work "garden fence" |',
+      '| 1 | 1 | start a plan for the garden fence | helper asked: started work "garden fence" |',
     );
     expect(report).toContain("| 2 | 1 | nice weather today | - |");
-    expect(report).toContain("| 3 | 1 | wait a moment | helper: held the reply |");
+    expect(report).toContain("| 3 | 1 | wait a moment | helper asked: held the reply |");
     expect(report).toContain("| 4 | 1 | how is the paint shop | helper: none |");
     expect(report).toContain("The window read the tags from the model's text: none;");
     const lived = experienced(report);
@@ -591,5 +591,107 @@ describe("call report, as the user lived it", () => {
       "- 0:10.3 · **no sound came back** for these words",
       '- 0:12.0 · **not heard** (thread, unprompted, never played): "Rain is due at noon"',
     ]);
+  });
+
+  it("prints a stop mark before the play mark as stopped before it played, never negative", () => {
+    const report = reportOf([
+      ...spoke(1, 1_000, "check the porch lamps"),
+      line(3_600, 1, "helper", "The porch lamps are ready.", 1),
+      [4_000, "voice-stopped", { turn: 1, work: 1 }],
+      [4_200, "voice-play", { turn: 1, work: 1 }],
+      [5_000, "stop"],
+    ]);
+    const lived = experienced(report);
+    expect(lived).toContain(
+      '- 0:03.6 · **not heard** (helper, stopped before it played): "The porch lamps are ready."',
+    );
+    expect(lived).not.toContain("after -");
+    expect(lived).not.toContain("cut off");
+  });
+
+  it("uses confirmed helper actions for app acted and drops discarded first-reply tags", () => {
+    const report = reportOf([
+      // Turn 1: first reply asked to open Paint shop, re-ask ran porch lamps instead.
+      ...spoke(1, 1_000, "plan the porch lamps"),
+      helperReply(3_600, 1, { tags: [{ kind: "open", ref: "Paint shop" }] }),
+      helperReply(4_200, 1, { tags: [{ kind: "work-new", ref: "porch lamps" }] }),
+      [
+        4_250,
+        "helper-action",
+        { turn: 1, text: json({ tags: [{ kind: "work-new", ref: "porch lamps" }] }) },
+      ],
+      // Turn 2: helper asked for an unasked open, app refused it and ran nothing.
+      ...spoke(2, 10_000, "how is the shed"),
+      helperReply(12_600, 2, { tags: [{ kind: "open", ref: "Shed" }] }),
+      [12_650, "helper-action", { turn: 2, text: json({ tags: [] }) }],
+      // Unprompted news turn started work outside any user turn.
+      [
+        15_000,
+        "helper-action",
+        { text: json({ tags: [{ kind: "work-new", ref: "rain gauge" }] }) },
+      ],
+      [16_000, "stop"],
+    ]);
+    const lived = experienced(report);
+    expect(lived).toContain('0:04.3 · **app acted:** started work "porch lamps"');
+    expect(lived).toContain('0:15.0 · **app acted:** started work "rain gauge"');
+    expect(lived).not.toContain("Paint shop");
+    expect(lived).not.toContain("opened Shed");
+    expect(lived).not.toContain("helper asked");
+    expect(report).toContain(
+      '| 1 | 1 | plan the porch lamps | app acted: started work "porch lamps" |',
+    );
+    expect(report).toContain("| 2 | 1 | how is the shed | - |");
+  });
+
+  it("replays typed marks in time order with length only", () => {
+    const report = reportOf([
+      ...spoke(1, 1_000, "water the fern"),
+      [4_500, "typed", { text: json({ at: 1_765_000_004_500, length: 24 }) }],
+      [6_000, "stop"],
+    ]);
+    const lived = experienced(report);
+    expect(lived).toContain("- 0:04.5 · **typed** (24 chars, text in thread)");
+    expect(report).not.toContain("Typed messages are not recorded.");
+  });
+
+  it("splits a cut-off line exactly when playedChars is real, falls back to estimate or not known", () => {
+    const report = reportOf([
+      // Played in full: 30 chars in 1.2 s sets pace for the fallback case.
+      line(500, 1, "thread", "The bakery opens at nine today"),
+      [600, "voice-play", { work: 1 }],
+      [1_800, "voice-done", { work: 1 }],
+      // Cut off with a real count (even when cutoff mark precedes voice-stopped).
+      ...spoke(1, 2_000, "check the porch lamps"),
+      line(4_600, 2, "helper", "The porch lamps are ready to paint.", 1),
+      [5_000, "voice-play", { turn: 1, work: 2 }],
+      [5_400, "cutoff", { turn: 1, work: 2 }],
+      [5_410, "voice-stopped", { turn: 1, work: 2, text: json({ playedChars: 15 }) }],
+      // Cut off with 0 (never treated as nothing heard): falls back to time estimate.
+      ...spoke(2, 10_000, "check the fern"),
+      line(12_600, 3, "helper", "Fern care is started and running", 2),
+      [13_000, "voice-play", { turn: 2, work: 3 }],
+      [13_400, "voice-stopped", { turn: 2, work: 3, text: json({ playedChars: 0 }) }],
+      [14_000, "stop"],
+    ]);
+    const lived = experienced(report);
+    expect(lived).toContain(
+      '- 0:05.0 · **cut off** (helper) after 0.4 s: heard "The porch lamps" · **unheard:** "are ready to paint."',
+    );
+    expect(lived).toContain(
+      '- 0:13.0 · **cut off** (helper) after 0.4 s: heard about "Fern care" · **unheard (estimate):** "is started and running"',
+    );
+
+    // No real count and no full line to set pace: says how much heard is not known.
+    const noPace = reportOf([
+      ...spoke(1, 1_000, "check the shed"),
+      line(3_600, 1, "helper", "The shed roof is dry.", 1),
+      [4_000, "voice-play", { turn: 1, work: 1 }],
+      [4_300, "voice-stopped", { turn: 1, work: 1 }],
+      [5_000, "stop"],
+    ]);
+    expect(experienced(noPace)).toContain(
+      '- 0:04.0 · **cut off** (helper) after 0.3 s; how much heard is not known: "The shed roof is dry."',
+    );
   });
 });

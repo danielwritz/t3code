@@ -143,6 +143,8 @@ export interface CallHelperDeps {
   readonly onError?: (message: string) => void;
   /** The "Second look" setting, read at each turn. */
   readonly secondLook?: () => boolean;
+  /** Called with the tags the helper actually ran in a turn (never refused or discarded ones). */
+  readonly onActions?: (tags: ReadonlyArray<HelperTag>) => void;
 }
 
 /**
@@ -532,6 +534,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     split: boolean,
     started: Request[],
     did: Did[] = [],
+    opened?: HelperTag[],
   ): void => {
     if (tag.kind === "work-new" || tag.kind === "work-in") {
       const under = tag.kind === "work-new" && tag.under ? find(tag.under) : undefined;
@@ -598,6 +601,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       const r = requests.find((q) => q.thread.toLowerCase() === name.toLowerCase());
       focus = r ? { id: r.id, name: r.short } : { id: null, name: thread.title };
       actions.open(thread.threadId);
+      opened?.push(tag);
       return;
     }
     if (!("ref" in tag)) return;
@@ -796,7 +800,12 @@ export function createCallHelper(deps: CallHelperDeps) {
     });
   };
 
-  const userTurn = async (words: string, signal: AbortSignal): Promise<CallHelperReply> => {
+  const userTurn = async (
+    words: string,
+    signal: AbortSignal,
+    ran: HelperTag[],
+    onConversed: () => void,
+  ): Promise<CallHelperReply> => {
     lookAsk = null;
     const atMs = deps.now();
     const talk = deps.talk();
@@ -835,6 +844,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       report(error);
       return handOff(words);
     }
+    onConversed();
     const checkWords = lastQuiet ? `${lastQuiet} ${words}` : words;
     let read = readReply(raw, checkWords, { afterAsk: Boolean(ownAsk), names: openable() });
     let tags = read.tags;
@@ -953,12 +963,18 @@ export function createCallHelper(deps: CallHelperDeps) {
     const did: Did[] = [];
     const stops: Promise<string>[] = [];
     const stopped: Array<Request | undefined> = [];
+    const stopTags: HelperTag[] = [];
     unclear = [];
     for (const tag of tags) {
       if (tag.kind === "stop") {
+        stopTags.push(tag);
         stopped.push(find(tag.ref));
         stops.push(stopRequest(tag.ref));
-      } else doWork(tag, words, split, started, did);
+      } else {
+        const before = did.length;
+        doWork(tag, words, split, started, did, ran);
+        if (did.length > before) ran.push(tag);
+      }
     }
     const unclearName = unclear[0];
     if (unclearName !== undefined) {
@@ -978,8 +994,11 @@ export function createCallHelper(deps: CallHelperDeps) {
       pump();
       const said = await Promise.all(stops);
       for (const [i, r] of stopped.entries())
-        if (r && (said[i] === "I told it to stop." || said[i] === STOP_QUEUED))
+        if (r && (said[i] === "I told it to stop." || said[i] === STOP_QUEUED)) {
           did.push({ r, how: "stop" });
+          const stopTag = stopTags[i];
+          if (stopTag) ran.push(stopTag);
+        }
       const lines = new Set(said);
       if (started.some((r) => r.state === "working")) lines.add("On it.");
       speech = [...lines].filter(Boolean).join(" ");
@@ -1162,7 +1181,14 @@ export function createCallHelper(deps: CallHelperDeps) {
     }
     const left = items.filter((n) => n.state !== "answered");
     const started: Request[] = [];
-    for (const tag of work) doWork(tag, "", work.length > 1, started);
+    const newsDid: Did[] = [];
+    const newsRan: HelperTag[] = [];
+    for (const tag of work) {
+      const before = newsDid.length;
+      doWork(tag, "", work.length > 1, started, newsDid, newsRan);
+      if (newsDid.length > before) newsRan.push(tag);
+    }
+    if (newsRan.length) deps.onActions?.(newsRan);
     if (work.length)
       for (const n of items) {
         const r = find(n.req);
@@ -1226,9 +1252,21 @@ export function createCallHelper(deps: CallHelperDeps) {
     deps.announce(speech);
   };
 
+  const runUserTurn = async (words: string, signal: AbortSignal): Promise<CallHelperReply> => {
+    const ran: HelperTag[] = [];
+    let conversed = false;
+    try {
+      return await userTurn(words, signal, ran, () => {
+        conversed = true;
+      });
+    } finally {
+      if (conversed) deps.onActions?.(ran);
+    }
+  };
+
   return {
     /** One user turn, after the earlier ones. */
-    respond: (words: string, signal: AbortSignal) => serial(() => userTurn(words, signal)),
+    respond: (words: string, signal: AbortSignal) => serial(() => runUserTurn(words, signal)),
 
     /** A thread's turn ended. Only the newest send to it counts. */
     threadSettled(threadId: string, settled: ThreadSettled): void {
