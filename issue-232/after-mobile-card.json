@@ -1,0 +1,40 @@
+{
+  "image": "mobile-card.png",
+  "side": "after",
+  "viewport": "390x844",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "back": {
+      "x": 12,
+      "y": 12,
+      "w": 173.95,
+      "h": 28
+    },
+    "cardChoice": {
+      "x": 25,
+      "y": 211,
+      "w": 95.02,
+      "h": 28
+    },
+    "card": {
+      "x": 12,
+      "y": 48,
+      "w": 366,
+      "h": 298
+    }
+  },
+  "visibleText": "Back to Design Area\nGarden gate lead\nOrder the new cedar garden gate?\nOpen thread\nOne-way action · click to confirm in T3\nTotal is $240 with delivery on Friday. Cannot cancel after checkout.\nGate listing\nPlace order\nHold\nAsk back"
+}

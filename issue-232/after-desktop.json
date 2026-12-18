@@ -1,0 +1,40 @@
+{
+  "image": "desktop.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "note": {
+      "x": 16,
+      "y": 124,
+      "w": 487.17,
+      "h": 16
+    },
+    "showCard": {
+      "x": 511.17,
+      "y": 120,
+      "w": 78.48,
+      "h": 24
+    },
+    "choice": {
+      "x": 29,
+      "y": 285.75,
+      "w": 71.69,
+      "h": 28
+    }
+  },
+  "visibleText": "Side by side\nOne big\nBoard\nQuestion\nGarden gate lead\n·\nDecision\nOrder the new cedar garden gate?\nGate listing\nOne-way action: buttons stay locked here. Open the card to pick and confirm.\nShow card\nTotal is $240 with delivery on Friday. Cannot cancel after checkout.\nLoading what came before…\nPlace order\nChoose\nHold\nChoose"
+}

@@ -1,0 +1,34 @@
+{
+  "image": "mobile-card.png",
+  "side": "before",
+  "viewport": "390x844",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "note": {
+      "x": 16,
+      "y": 108,
+      "w": 358,
+      "h": 32
+    },
+    "choice": {
+      "x": 29,
+      "y": 304.5,
+      "w": 79.08,
+      "h": 44
+    }
+  },
+  "visibleText": "Question\nGarden gate lead\n·\nDecision\nOrder the new cedar garden gate?\nGate listing\nOne-way action: buttons stay locked here. Pick your choice on the card in Tasks, then click Confirm.\nTotal is $240 with delivery on Friday. Cannot cancel after checkout.\nLoading what came before…\nPlace order\nChoose\nHold\nChoose"
+}
