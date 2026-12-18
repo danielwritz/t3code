@@ -319,10 +319,11 @@ export function WorkflowDecisionCardSurface({
           disabled={locked}
           onChoose={(value) => {
             const match = card.choices.find((choice) => choice.value === value);
-            if (match) void submit(match);
+            if (match) handleChoiceClick(match);
           }}
           onSendNotes={(notesText) => {
-            const revise = reviseChoiceForNotes(card.choices);
+            // One-way cards never auto-submit from picture notes; fill the note box only.
+            const revise = card.clickOnly ? null : reviseChoiceForNotes(card.choices);
             if (revise) {
               void submit(revise, notesText);
             } else {

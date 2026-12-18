@@ -1,7 +1,7 @@
 import { EnvironmentId, type WorkflowQuestion, type WorkflowRun } from "@t3tools/contracts";
 import type * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -176,6 +176,81 @@ describe("WorkflowDecisionCards", () => {
     await dialog.getByRole("button", { name: "Choose Forest green" }).click();
 
     expect(submitted).toEqual([{ runId: "pic-1", name: "decision", choice: "Forest green" }]);
+  });
+
+  it("requires explicit Confirm on a one-way picture card and never auto-submits notes", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const groups = workflowDecisionCards(env, {
+      runs: [makeRun("ow-pic-1", "Checkout release")],
+      questions: [
+        makeQuestion("ow-pic-1", {
+          title: "Publish Checkout Rules update?",
+          kind: "one-way",
+          choices: ["Publish live", "Change copy"],
+          data: {
+            kind: "one-way",
+            clickOnly: true,
+            ownerThreadId: "thread-release",
+            ownerThreadTitle: "Release lane",
+            choiceMeta: [
+              { value: "Publish live", preview: lampSvg("#3f7d4e"), recommended: true },
+              { value: "Change copy", preview: lampSvg("#c9a227"), recommended: false },
+            ],
+          },
+        }),
+      ],
+    });
+
+    await using screen = await render(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async (input) => {
+          submitted.push(input);
+          return null;
+        }}
+      />,
+    );
+    await expect.element(screen.getByText("One-way action · click to confirm in T3")).toBeVisible();
+    await expect.element(screen.getByText("Suggested")).not.toBeInTheDocument();
+
+    // Notes on a one-way picture card only fill the note box — never auto-submit "Change copy".
+    await screen.getByRole("button", { name: "See Publish live big" }).click();
+    const firstDialog = page.getByRole("dialog", { name: "Publish Checkout Rules update?" });
+    await userEvent.keyboard("n");
+    await userEvent.type(
+      firstDialog.getByRole("textbox", { name: "Note 1 on Publish live" }),
+      "Checked spacing{Enter}",
+    );
+    await firstDialog.getByRole("button", { name: "Send 1 note for another round" }).click();
+    await expect.element(firstDialog).not.toBeInTheDocument();
+    expect(submitted).toEqual([]);
+    await expect
+      .element(screen.getByLabelText("Note for Publish Checkout Rules update?"))
+      .toHaveValue(
+        "Notes only. This is not a choice. Make another round and ask again.\n" +
+          "Publish live, 50% across, 50% down: Checked spacing",
+      );
+
+    // Choose in big view arms the Confirm bar instead of submitting immediately.
+    await screen.getByRole("button", { name: "See Publish live big" }).click();
+    const secondDialog = page.getByRole("dialog", { name: "Publish Checkout Rules update?" });
+    await secondDialog.getByRole("button", { name: "Choose Publish live" }).click();
+    await expect.element(secondDialog).not.toBeInTheDocument();
+    expect(submitted).toEqual([]);
+    await expect.element(screen.getByText("Confirm Publish live?")).toBeVisible();
+
+    // Only clicking Confirm submits the one-way choice.
+    await screen.getByRole("button", { name: "Confirm" }).click();
+    expect(submitted).toEqual([
+      {
+        runId: "ow-pic-1",
+        name: "decision",
+        choice: "Publish live",
+        reason:
+          "Notes only. This is not a choice. Make another round and ask again.\n" +
+          "Publish live, 50% across, 50% down: Checked spacing",
+      },
+    ]);
   });
 
   it("keeps quiet-hours / voice-call batched cards collapsed under Saved for later until expanded", async () => {
