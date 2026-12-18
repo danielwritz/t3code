@@ -1,6 +1,9 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { isListedThreadLineage, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  resolveThreadConnectionStatus,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/models";
+import { isListedThreadLineage, type ScopedThreadRef, type ThreadGroup } from "@t3tools/contracts";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { promptTitle } from "@t3tools/client-runtime/state/subagentRuntime";
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
@@ -25,12 +28,26 @@ import { taskOwnerOf } from "./duetFreshTask.logic";
 
 type Shell = OrchestrationV2ThreadShell;
 type State = "working" | "needs_input" | "ready" | "resolved";
+/**
+ * Where a thread stands on the work map. `waiting`: its turn ended, or stopped on a child thread,
+ * while work it started still runs. `unknown`: it was at work on a machine this window lost.
+ */
+export type DuetMark = "needs" | "failed" | "working" | "waiting" | "unknown" | "done";
+/** What a thread is doing now, read from the thread itself and never guessed. */
+type DuetLine =
+  | { kind: "said"; text: string }
+  /** Neither helpers nor a job: it waits on a thread T3 does not name. */
+  | { kind: "waits"; helpers: number; job: string | null }
+  | { kind: "asks"; text: string | null }
+  | { kind: "plan" };
 export interface DuetTask {
   key: string;
   threadId: ThreadId | null;
   remote: OrchestrationV2Subagent["remoteChild"];
   title: string;
   state: State;
+  mark: DuetMark;
+  line: DuetLine | null;
   canSettle: boolean;
   canReopen: boolean;
   stop: ThreadSubagentOverviewRow["stopTarget"];
@@ -60,12 +77,11 @@ export interface DuetTask {
   preview: ReturnType<typeof extractDuetPreviewCard>;
 }
 
-/** Work under way for one owner: a task the user started, or the helpers an owner's agents run. */
-export interface DuetJob {
-  key: string;
-  title: string;
-  self: DuetTask | null;
+/** One tile of the work map: an open thread, and the helpers at work under it. */
+export interface DuetTile {
+  task: DuetTask;
   helpers: DuetTask[];
+  group: ThreadGroup | null;
 }
 
 function clip(text: string, length: number) {
@@ -175,6 +191,48 @@ function stillBusy(shell: Shell | null) {
   );
 }
 
+function markOf(state: State, failed: boolean, status: string, shell: Shell | null): DuetMark {
+  if (state === "needs_input") return failed ? "failed" : "needs";
+  if (state !== "working") return "done";
+  const running = working.has(status) || shell?.activeRunId != null;
+  return running && shell?.blockedOnThreadWait !== true ? "working" : "waiting";
+}
+
+function lineOf(
+  mark: DuetMark,
+  shell: Shell | null,
+  output: string | null,
+  resolve: typeof m,
+): DuetLine | null {
+  const background = shell?.pendingBackgroundTasks ?? [];
+  if (mark === "failed") return null;
+  if (mark === "needs") {
+    if (shell?.hasActionableProposedPlan && !shell.pendingRuntimeRequest) return { kind: "plan" };
+    const action = background.find((task) => task.needsUserAction)?.description?.trim();
+    return { kind: "asks", text: action ? clip(action, 120) : null };
+  }
+  if (mark === "waiting") {
+    const items =
+      presentPendingBackgroundWork(
+        background.filter((task) => !task.needsUserAction),
+        resolve,
+      )?.items ?? [];
+    const job = items.find((item) => item.kind !== "subagent")?.label;
+    return {
+      kind: "waits",
+      helpers: Math.max(
+        shell?.runningSubagentCount ?? 0,
+        items.filter((item) => item.kind === "subagent").length,
+      ),
+      job: job ? clip(job, 80) : null,
+    };
+  }
+  const said = output
+    ? ((mark === "done" ? userSentence(output) : null) ?? plainLines(output)[0])
+    : undefined;
+  return said ? { kind: "said", text: clip(said, 160) } : null;
+}
+
 /** Work an agent started for its parent: a subagent, a delegated task, or an agent-made child thread. */
 function isHelperShell(shell: Shell) {
   return (
@@ -250,11 +308,17 @@ function taskFromShell(
   const finishedAt =
     row?.completedAt ?? shell?.latestRunCompletedAt ?? shell?.updatedAt ?? row?.updatedAt;
   const directStop = !row && shell && shell.status !== "queued" && !shell.latestRunStopRequested;
+  const output = agent?.result ?? (last?.role === "assistant" ? last.text : null);
+  // Stop or a restart interrupts a run: its own tile says Stopped, never Done like a finished one.
+  const stopped = state === "resolved" && (status === "interrupted" || status === "cancelled");
+  const mark = stopped && !helper ? "failed" : markOf(state, failed, status, shell);
   const task: DuetTask = {
     key,
     threadId,
     title,
     state,
+    mark,
+    line: lineOf(mark, shell, output, resolve),
     failed,
     remote: agent?.remoteChild,
     canSettle: state !== "resolved" && canSettleTaskShell(shell, status),
@@ -275,9 +339,10 @@ function taskFromShell(
   return {
     task,
     helper,
+    stopped,
     finishedHelper: helperDone(classified, helper),
     time: finishedAt ? DateTime.toEpochMillis(finishedAt) : 0,
-    output: agent?.result ?? (last?.role === "assistant" ? last.text : null),
+    output,
   };
 }
 
@@ -387,6 +452,16 @@ export function deriveEverythingTasks(
     shells.map((s) => [scopedThreadKey(scopeThreadRef(s.environmentId, s.id)), s]),
   );
   const tasks: ReturnType<typeof taskFromShell>[] = [];
+  const everythingKey = everything && scopedThreadKey(everything);
+  const tiles = new Map<string, DuetTile>();
+  // A thread at work on a machine this window lost: its last known state is not its state now.
+  const place = (child: EnvironmentThreadShell, task: DuetTask) => {
+    if (resolveThreadConnectionStatus(child) === "offline") {
+      task.mark = "unknown";
+      task.line = null;
+    }
+    return task;
+  };
   for (const child of shells) {
     const { lineage, delegatedFrom, environmentId, id, source } = child;
     if (child.deletedAt || child.archivedAt || lineage.workflowStep || unsent(source)) continue;
@@ -396,8 +471,28 @@ export function deriveEverythingTasks(
       !added &&
       !lineage.sideChat &&
       lineage.relationshipToParent !== "subagent"
-    )
+    ) {
+      // A top-level thread is no one's helper: it is a tile of its own, never a row of the lists.
+      const ref = scopeThreadRef(environmentId, id);
+      const key = scopedThreadKey(ref);
+      if (key === everythingKey || !activeOwner(child)) continue;
+      const { task, stopped } = taskFromShell(source, undefined, key, id, resolve);
+      // A thread an agent launched counts as a helper, yet it is a job of its own: Stopped too.
+      if (stopped) task.mark = "failed";
+      const at =
+        task.mark === "working" ? source.activityRunStartedAt : source.latestRunCompletedAt;
+      task.context = {
+        ref,
+        owner: ref,
+        remote: false,
+        ownerTitle: null,
+        at: at ? DateTime.formatIso(at) : child.updatedAt,
+        trail: [],
+        job: key,
+      };
+      tiles.set(key, { task: place(child, task), helpers: [], group: child.group ?? null });
       continue;
+    }
     const parent = added ?? lineage.parentThreadId;
     if (!delegatedFrom && !parent) continue;
     let owner = delegatedFrom
@@ -427,6 +522,7 @@ export function deriveEverythingTasks(
     const at = task.state === "working" ? source.activityRunStartedAt : source.latestRunCompletedAt;
     const ofEverything =
       everything !== null && scopedThreadKey(everything) === scopedThreadKey(owner);
+    const job = !helper ? key : ofEverything ? (trail[0] ?? key) : scopedThreadKey(owner);
     task.context = {
       ref,
       owner,
@@ -434,7 +530,7 @@ export function deriveEverythingTasks(
       ownerTitle: ofEverything ? resolve(msg("Everything")) : (root?.title ?? null),
       at: at ? DateTime.formatIso(at) : child.updatedAt,
       trail,
-      job: !helper ? key : ofEverything ? (trail[0] ?? key) : scopedThreadKey(owner),
+      job,
     };
     if (!helper) {
       if (task.state === "ready") task.update = "done";
@@ -447,15 +543,36 @@ export function deriveEverythingTasks(
     }
     if (task.update) task.runId = source.latestRunId;
     tasks.push(entry);
+    // Its own job, still open: a tile. It sits in its own group, else in its owner's.
+    if (job === key && !child.settledAt && child.settledOverride !== "settled") {
+      const group = child.group ?? byKey.get(scopedThreadKey(owner))?.group ?? null;
+      tiles.set(key, { task: place(child, task), helpers: [], group });
+    } else {
+      place(child, task);
+    }
   }
   const lists = groupTasks(tasks, query);
-  // Which job each thread works for, so a message it sends finds that job's row.
-  const jobs = new Map(
-    tasks.flatMap(({ task }): Array<[string, string]> =>
-      task.context ? [[task.key, task.context.job]] : [],
-    ),
-  );
-  return { ...lists, ...groupInbox(tasks, resolve), jobs };
+  const updates: DuetTask[] = [];
+  for (const { task } of tasks) {
+    if (task.update) updates.push(task);
+    const job = task.context?.job;
+    if (!job || job === task.key || task.mark === "done") continue;
+    // A helper at work sits in its job's tile, and stands alone once that job has left the map.
+    const tile = tiles.get(job);
+    if (tile) tile.helpers.push(task);
+    else if (!tiles.has(task.key)) tiles.set(task.key, { task, helpers: [], group: null });
+  }
+  // A helper sorts right after the helper that started it; code units keep the separator lowest.
+  for (const tile of tiles.values()) {
+    tile.helpers.sort((a, b) => (trailOf(a) < trailOf(b) ? -1 : trailOf(a) > trailOf(b) ? 1 : 0));
+  }
+  // Which tile each thread works in, so a message it sends finds that tile.
+  const jobs = new Map<string, string>();
+  for (const [key, tile] of tiles) {
+    jobs.set(key, key);
+    for (const helper of tile.helpers) jobs.set(helper.key, key);
+  }
+  return { ...lists, updates, tiles: [...tiles.values()], jobs };
 }
 
 const EPOCH = new Date(0).toISOString();
@@ -465,28 +582,3 @@ function unseen(thread: EnvironmentThreadShell) {
 }
 
 const trailOf = (task: DuetTask) => [...(task.context?.trail ?? []), task.key].join("\u0000");
-
-/** What the user is told, and the work under way folded to one row per job. */
-function groupInbox(tasks: ReturnType<typeof taskFromShell>[], resolve: typeof m) {
-  const updates: DuetTask[] = [];
-  const jobs = new Map<string, DuetJob>();
-  const titles = new Map(tasks.map(({ task }) => [task.key, task.title]));
-  for (const { task } of tasks) {
-    const context = task.context;
-    if (!context) continue;
-    if (task.update) updates.push(task);
-    if (task.state !== "working" && (task.state !== "needs_input" || task.failed)) continue;
-    const key = context.job;
-    const title = titles.get(key) ?? context.ownerTitle ?? resolve(msg("Task"));
-    const job: DuetJob = jobs.get(key) ?? { key, title, self: null, helpers: [] };
-    jobs.set(key, job);
-    if (key === task.key) job.self = task;
-    else job.helpers.push(task);
-  }
-  const working = [...jobs.values()];
-  // A helper sorts right after the helper that started it; code units keep the separator lowest.
-  for (const job of working) {
-    job.helpers.sort((a, b) => (trailOf(a) < trailOf(b) ? -1 : trailOf(a) > trailOf(b) ? 1 : 0));
-  }
-  return { updates, working };
-}

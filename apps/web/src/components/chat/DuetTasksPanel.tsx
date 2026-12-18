@@ -17,9 +17,9 @@ import { toastManager } from "../ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { DuetInbox } from "./DuetInbox";
 import { DuetScheduledTasks } from "./DuetScheduledTasks";
-import { DuetTaskList } from "./DuetTaskList";
 import { DuetTasksContext, openDuetTask } from "./DuetTasksContext";
 import type { DuetTask } from "./duetTasksPanel.logic";
+import { DuetTaskList } from "./DuetWorkMap";
 
 export function QuickAdd() {
   const gt = useGT();
