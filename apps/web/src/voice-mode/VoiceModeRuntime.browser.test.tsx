@@ -1412,4 +1412,41 @@ describe("Local Kokoro probe", () => {
       ),
     ).toHaveLength(1);
   });
+
+  it("passes threadRunning from the thread shell runtime into dispatch", async () => {
+    using harness = createTestHarness();
+    let running = false;
+    const seenRunning: boolean[] = [];
+    harness.dispatchSpy.mockImplementation(
+      async (_utterance: unknown, context: { readonly threadRunning: boolean }) => {
+        seenRunning.push(context.threadRunning);
+        return { route: "local-stt", transcript: "ok", routeLabel: "Local STT" };
+      },
+    );
+    const shell = () =>
+      ({
+        title: "Thread A",
+        modelSelection: null,
+        runtimeMode: null,
+        runtime: running ? { status: "running" } : null,
+      }) as never;
+    const drivers: Partial<VoiceRuntimeDrivers> = {
+      ...harness.drivers,
+      readShell: shell,
+      getShell: shell,
+    };
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using _screen = await render(<VoiceModeRuntime drivers={drivers} />);
+
+    await act(async () => {
+      harness.getMicConfig()!.onUtterance(makeUtterance(1));
+    });
+    await vi.waitFor(() => expect(seenRunning).toEqual([false]));
+
+    running = true;
+    await act(async () => {
+      harness.getMicConfig()!.onUtterance(makeUtterance(2));
+    });
+    await vi.waitFor(() => expect(seenRunning).toEqual([false, true]));
+  });
 });
