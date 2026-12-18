@@ -38,6 +38,7 @@ const LEASE_TTL_MS = 120_000;
 const UNCHANGED_SKIP_WINDOW_NANOS = 15_000_000_000n;
 const RECENT_INTERACTION_WINDOW_MS = LEASE_TTL_MS;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
+const BASELINE_SCOPE_KEYS = new Set(BASELINE_SCOPES.map((scope) => JSON.stringify(scope)));
 
 interface ReportStateKey {
   readonly entry: unknown;
@@ -138,7 +139,7 @@ function createActivityReport(
   matchedKeys.sort();
   for (const key of matchedKeys) {
     const entry = retainedScopes.get(key);
-    if (entry !== undefined) {
+    if (entry !== undefined && !BASELINE_SCOPE_KEYS.has(JSON.stringify(entry.scope))) {
       scopes.push(entry.scope);
     }
   }
@@ -214,6 +215,18 @@ export function observeBackgroundActivitySubscription(
     const release = retainBackgroundScope(observation.environmentId as EnvironmentId, scope);
     return Effect.sync(release);
   });
+}
+
+/** Keeps a remote environment reporting while something on screen shows its provider status. */
+export function retainEnvironmentProviderStatus(environmentId: EnvironmentId): () => void {
+  return retainBackgroundScope(environmentId, { type: "provider-status" });
+}
+
+function hasRetainedScope(environmentId: EnvironmentId): boolean {
+  for (const entry of retainedScopes.values()) {
+    if (entry.environmentId === environmentId) return true;
+  }
+  return false;
 }
 
 export function retainedBackgroundScopes(
@@ -480,6 +493,14 @@ export const layer = Layer.effectDiscard(
           const currentEntries = yield* SubscriptionRef.get(registry.entries);
           const currentEntry = currentEntries.get(environmentId);
           if (currentEntry !== entry || !currentEntry?.enabled) {
+            return;
+          }
+          // Each report counts as use on a remote host and keeps it awake, so only report there
+          // while something on screen retains one of its scopes.
+          if (
+            currentEntry.target._tag !== "PrimaryConnectionTarget" &&
+            !hasRetainedScope(environmentId)
+          ) {
             return;
           }
           const attemptIsRetry = lookupRecord.isRetry;
