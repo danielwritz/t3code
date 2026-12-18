@@ -1,0 +1,40 @@
+{
+  "image": "mobile.png",
+  "side": "before",
+  "viewport": "390x844",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "needs_heading": {
+      "x": 20,
+      "y": 66,
+      "w": 86.95,
+      "h": 16
+    },
+    "stuck_card": {
+      "x": 16,
+      "y": 96,
+      "w": 358,
+      "h": 262
+    },
+    "sent_status": {
+      "x": 115.7,
+      "y": 327,
+      "w": 113.34,
+      "h": 16
+    }
+  },
+  "visibleText": "Tasks\nGarden workspace\nNeeds you\n·\n1\nGarden shed\nPick a paint color for the garden shed\nOpen thread\nTwo weatherproof paint options are ready for the garden shed.\nSage green\nRecommended\nBarn red\nSage green: Soft matte finish for sun-facing wood\nBarn red: Classic satin coat, two layers needed\nAsk back\nSent to Garden shed\nWorking\n·\n1\nGarden shed\nWorking on your follow-up question"
+}
