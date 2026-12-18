@@ -1,0 +1,28 @@
+{
+  "image": "design-desktop.png",
+  "side": "before",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "heading": {
+      "x": 16,
+      "y": 70,
+      "w": 398.59,
+      "h": 19
+    }
+  },
+  "visibleText": "Side by side\nOne big\nBoard\nPick a look\nGarden Lamps\n·\nPorch timer\nWhich porch timer card layout feels calmer?\nCleaner card spacing and a calmer Save Schedule button.\nCalm Footer\nSuggested\nMore breathing room and right-aligned Save Schedule button.\nChoose\n1\nFull-Width Action\nWide Save Schedule button anchored along the bottom edge.\nChoose\n2\nChange something\nSend"
+}

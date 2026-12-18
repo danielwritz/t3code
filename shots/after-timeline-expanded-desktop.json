@@ -1,0 +1,40 @@
+{
+  "image": "timeline-expanded-desktop.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "message": {
+      "x": 409.61,
+      "y": 73,
+      "w": 614.39,
+      "h": 513.02
+    },
+    "filmstrip": {
+      "x": 432.61,
+      "y": 430.75,
+      "w": 568.39,
+      "h": 98.27
+    },
+    "playClip": {
+      "x": 432.61,
+      "y": 539.02,
+      "w": 108.88,
+      "h": 24
+    }
+  },
+  "visibleText": "Garden Lamps — Porch Timer\nYou\nMake the porch timer card calmer and move the save button.\nScreen Sight · Garden Lamps — Porch Timer · 2.4s · 4 frames · Focused: \"Save Schedule\"\nHide\nPeak\nFocused: \"Save Schedule\"\nPre-roll\nTrigger\nPeak\nEnd\nPlay 2.4s clip\nLeft screen\n10:35 PM"
+}

@@ -1,0 +1,28 @@
+{
+  "image": "timeline-desktop.png",
+  "side": "before",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "message": {
+      "x": 409.61,
+      "y": 73,
+      "w": 614.39,
+      "h": 148.14
+    }
+  },
+  "visibleText": "Garden Lamps — Porch Timer\nYou\nMake the porch timer card calmer and move the save button.\n[Screen Sight ref ss_20261218_163512_a3f1 | Window: \"Garden Lamps — Porch Timer\" (Left screen, 1280x720) | Trigger: tier0_local | Clip: 2.4s clip, 4 keyframes (pre-roll 1.5s) | Cursor focus: (412, 628) over \"Save Schedule\" | Manifest: /local/screen-sight-log/manifest.json | Clip MP4: /local/screen-sight-log/burst.mp4]\n10:35 PM"
+}
