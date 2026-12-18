@@ -5,6 +5,7 @@ import {
   type WorkflowRun,
 } from "@t3tools/contracts";
 import type * as Schema from "effect/Schema";
+import { useState } from "react";
 import { describe, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -15,8 +16,14 @@ import {
   WorkflowDecisionCardList,
   type WorkflowAnswerPayload,
   type WorkflowAskBackHandler,
+  type WorkflowCancelCardHandler,
+  type WorkflowCancelPayload,
 } from "./WorkflowDecisionCards";
-import { workflowDecisionCards } from "./workflowDecisionCards.logic";
+import {
+  ASK_BACK_CANCEL_REASON,
+  workflowDecisionCards,
+  type WorkflowDecisionCard,
+} from "./workflowDecisionCards.logic";
 
 const env = EnvironmentId.make("local");
 const lampSvg = (color: string) =>
@@ -24,9 +31,9 @@ const lampSvg = (color: string) =>
     `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#f4f0e8"/><circle cx="160" cy="85" r="42" fill="${color}"/><rect x="150" y="128" width="20" height="52" fill="#444"/></svg>`,
   )}`;
 
-const makeRun = (runId: string, title: string): WorkflowRun => ({
+const makeRun = (runId: string, title: string, workflow = "decision-card"): WorkflowRun => ({
   runId,
-  workflow: "decision-card",
+  workflow,
   version: 1,
   title,
   status: "waiting",
@@ -287,9 +294,13 @@ describe("WorkflowDecisionCards", () => {
   });
 });
 
-const paintCard = (input: { readonly clickOnly: boolean; readonly owner: boolean }) =>
+const paintCard = (input: {
+  readonly clickOnly: boolean;
+  readonly owner: boolean;
+  readonly workflow?: string;
+}) =>
   workflowDecisionCards(env, {
-    runs: [makeRun("paint-1", "Garden shed")],
+    runs: [makeRun("paint-1", "Garden shed", input.workflow)],
     questions: [
       makeQuestion("paint-1", {
         title: "Pick a paint color",
@@ -313,27 +324,82 @@ const askBackRecorder = (failure: string | null = null) => {
   return { asked, onAskBack };
 };
 
-const cheaperQuestion =
+const cancelRecorder = (failure: string | null = null) => {
+  const cancelled: WorkflowCancelPayload[] = [];
+  const onCancelCard: WorkflowCancelCardHandler = async (input) => {
+    cancelled.push(input);
+    return failure;
+  };
+  return { cancelled, onCancelCard };
+};
+
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+};
+
+const cheaperOpenQuestion =
   'Question about the open card "Pick a paint color" (not an answer to it):\n\n' +
   "Is there a cheaper paint?";
 
+const cheaperClearedQuestion =
+  'Question about the card "Pick a paint color" (not an answer; card cleared from Needs you, open a fresh card if a decision is still needed):\n\n' +
+  "Is there a cheaper paint?";
+
+function ReactiveNeedsHost({
+  initialCards,
+  onAnswer,
+  onAskBack,
+  onCancelCard,
+}: {
+  readonly initialCards: ReadonlyArray<WorkflowDecisionCard>;
+  readonly onAnswer: (input: WorkflowAnswerPayload) => Promise<string | null>;
+  readonly onAskBack: WorkflowAskBackHandler;
+  readonly onCancelCard: WorkflowCancelCardHandler;
+}) {
+  const [cards, setCards] = useState(initialCards);
+  return (
+    <div>
+      <p data-needs-count>Needs you · {cards.length}</p>
+      <WorkflowDecisionCardList
+        cards={cards}
+        onAnswer={onAnswer}
+        onAskBack={onAskBack}
+        onCancelCard={async (input) => {
+          const failure = await onCancelCard(input);
+          if (failure === null) {
+            setCards((current) => current.filter((card) => card.runId !== input.runId));
+          }
+          return failure;
+        }}
+      />
+    </div>
+  );
+}
+
 describe("WorkflowDecisionCards Ask back", () => {
-  it("sends the note to the owner thread without answering the card", async () => {
+  it("sends the note, cancels a decision-card without answering, and drops Needs you count", async () => {
     const submitted: WorkflowAnswerPayload[] = [];
     const { asked, onAskBack } = askBackRecorder();
+    const { cancelled, onCancelCard } = cancelRecorder();
     const groups = paintCard({ clickOnly: false, owner: true });
     await using screen = await render(
-      <WorkflowDecisionCardList
-        cards={groups.active}
+      <ReactiveNeedsHost
+        initialCards={groups.active}
         onAnswer={async (input) => {
           submitted.push(input);
           return null;
         }}
         onAskBack={onAskBack}
+        onCancelCard={onCancelCard}
       />,
     );
     const askBack = screen.getByRole("button", { name: "Ask back" });
     const note = screen.getByLabelText("Note for Pick a paint color");
+    await expect.element(screen.getByText("Needs you · 1")).toBeVisible();
     await expect.element(askBack).toBeDisabled();
     await note.fill("   ");
     await expect.element(askBack).toBeDisabled();
@@ -342,18 +408,18 @@ describe("WorkflowDecisionCards Ask back", () => {
     await askBack.click();
 
     expect(asked).toEqual([
-      { owner: { environmentId: env, threadId: "thread-shed" }, text: cheaperQuestion },
+      { owner: { environmentId: env, threadId: "thread-shed" }, text: cheaperClearedQuestion },
     ]);
+    expect(cancelled).toEqual([{ runId: "paint-1", reason: ASK_BACK_CANCEL_REASON }]);
     expect(submitted).toEqual([]);
-    await expect.element(screen.getByText("Sent to Shed lead")).toBeVisible();
-    await expect.element(note).toHaveValue("");
-    await expect.element(screen.getByRole("button", { name: "Sage green" })).toBeEnabled();
-    await expect.element(screen.getByRole("button", { name: "Barn red" })).toBeEnabled();
+    await expect.element(screen.getByText("Needs you · 0")).toBeVisible();
+    await expect.element(screen.getByText("Pick a paint color")).not.toBeInTheDocument();
   });
 
   it("sends on Enter, but not on Shift+Enter or with an empty note", async () => {
     const submitted: WorkflowAnswerPayload[] = [];
     const { asked, onAskBack } = askBackRecorder();
+    const { cancelled, onCancelCard } = cancelRecorder();
     const groups = paintCard({ clickOnly: false, owner: true });
     await using screen = await render(
       <WorkflowDecisionCardList
@@ -363,11 +429,13 @@ describe("WorkflowDecisionCards Ask back", () => {
           return null;
         }}
         onAskBack={onAskBack}
+        onCancelCard={onCancelCard}
       />,
     );
     const note = screen.getByLabelText("Note for Pick a paint color");
     await userEvent.type(note, "{Enter}");
     expect(asked).toEqual([]);
+    expect(cancelled).toEqual([]);
 
     await userEvent.type(note, "Is there{Shift>}{Enter}{/Shift}a cheaper paint?");
     expect(asked).toEqual([]);
@@ -376,14 +444,16 @@ describe("WorkflowDecisionCards Ask back", () => {
     await note.fill("Is there a cheaper paint?");
     await userEvent.type(note, "{Enter}");
     expect(asked).toEqual([
-      { owner: { environmentId: env, threadId: "thread-shed" }, text: cheaperQuestion },
+      { owner: { environmentId: env, threadId: "thread-shed" }, text: cheaperClearedQuestion },
     ]);
+    expect(cancelled).toEqual([{ runId: "paint-1", reason: ASK_BACK_CANCEL_REASON }]);
     expect(submitted).toEqual([]);
   });
 
-  it("never arms or confirms a choice on a one-way card", async () => {
+  it("sends and cancels a one-way clickOnly card without answering, even when armed or canAnswer is false", async () => {
     const submitted: WorkflowAnswerPayload[] = [];
     const { asked, onAskBack } = askBackRecorder();
+    const { cancelled, onCancelCard } = cancelRecorder();
     const groups = paintCard({ clickOnly: true, owner: true });
     await using screen = await render(
       <WorkflowDecisionCardList
@@ -393,44 +463,190 @@ describe("WorkflowDecisionCards Ask back", () => {
           return null;
         }}
         onAskBack={onAskBack}
+        onCancelCard={onCancelCard}
       />,
     );
     const note = screen.getByLabelText("Note for Pick a paint color");
+    await screen.getByRole("button", { name: "Barn red" }).click();
+    await expect.element(screen.getByText("Confirm Barn red?")).toBeVisible();
+
     await note.fill("Is there a cheaper paint?");
     await screen.getByRole("button", { name: "Ask back" }).click();
     expect(asked).toHaveLength(1);
+    expect(cancelled).toEqual([{ runId: "paint-1", reason: ASK_BACK_CANCEL_REASON }]);
     expect(submitted).toEqual([]);
-    await expect.element(screen.getByText("Confirm Sage green?")).not.toBeInTheDocument();
     await expect.element(screen.getByText("Confirm Barn red?")).not.toBeInTheDocument();
 
-    // An armed choice stays armed and unconfirmed through a question.
-    await screen.getByRole("button", { name: "Barn red" }).click();
+    // Ask back remains usable when answer permission is unavailable.
+    await screen.rerender(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        canAnswer={false}
+        onAnswer={async (input) => {
+          submitted.push(input);
+          return null;
+        }}
+        onAskBack={onAskBack}
+        onCancelCard={onCancelCard}
+      />,
+    );
+    await expect.element(screen.getByRole("button", { name: "Sage green" })).toBeDisabled();
+    await expect.element(note).toBeEnabled();
     await note.fill("Does red fade in the sun?");
-    await userEvent.type(note, "{Enter}");
+    await screen.getByRole("button", { name: "Ask back" }).click();
     expect(asked).toHaveLength(2);
+    expect(cancelled).toHaveLength(2);
     expect(submitted).toEqual([]);
-    await expect.element(screen.getByText("Confirm Barn red?")).toBeVisible();
   });
 
-  it("keeps the note and shows the error when the send fails", async () => {
-    const { asked, onAskBack } = askBackRecorder("The shed thread is offline.");
+  it("skips cancel when send fails, and keeps card with error when cancel fails or lacks permission", async () => {
+    const sendFail = askBackRecorder("The shed thread is offline.");
+    const cancelSpy = cancelRecorder();
     const groups = paintCard({ clickOnly: false, owner: true });
     await using screen = await render(
       <WorkflowDecisionCardList
         cards={groups.active}
         onAnswer={async () => null}
-        onAskBack={onAskBack}
+        onAskBack={sendFail.onAskBack}
+        onCancelCard={cancelSpy.onCancelCard}
       />,
     );
     const note = screen.getByLabelText("Note for Pick a paint color");
     await note.fill("Is there a cheaper paint?");
     await screen.getByRole("button", { name: "Ask back" }).click();
-    expect(asked).toHaveLength(1);
+    expect(sendFail.asked).toHaveLength(1);
+    expect(cancelSpy.cancelled).toEqual([]);
     await expect
       .element(screen.getByRole("alert"))
       .toHaveTextContent("The shed thread is offline.");
     await expect.element(note).toHaveValue("Is there a cheaper paint?");
     await expect.element(screen.getByText(/Sent to/)).not.toBeInTheDocument();
+
+    // Send succeeds, cancel fails: keep card visible and surface partial-failure alert.
+    const sendOk = askBackRecorder();
+    const cancelFail = cancelRecorder("Workflow service busy");
+    await screen.rerender(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async () => null}
+        onAskBack={sendOk.onAskBack}
+        onCancelCard={cancelFail.onCancelCard}
+      />,
+    );
+    await screen.getByRole("button", { name: "Ask back" }).click();
+    expect(sendOk.asked).toHaveLength(1);
+    expect(cancelFail.cancelled).toEqual([{ runId: "paint-1", reason: ASK_BACK_CANCEL_REASON }]);
+    await expect.element(note).toHaveValue("");
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent("Sent to Shed lead, but could not clear the card: Workflow service busy");
+    await expect.element(screen.getByRole("status")).not.toBeInTheDocument();
+
+    // Missing cancel permission: send open-card text, never call cancel, show clear alert.
+    const sendNoPerm = askBackRecorder();
+    const cancelNoPerm = cancelRecorder();
+    await screen.rerender(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        canCancel={false}
+        onAnswer={async () => null}
+        onAskBack={sendNoPerm.onAskBack}
+        onCancelCard={cancelNoPerm.onCancelCard}
+      />,
+    );
+    await note.fill("Is there a cheaper paint?");
+    await screen.getByRole("button", { name: "Ask back" }).click();
+    expect(sendNoPerm.asked).toEqual([
+      { owner: { environmentId: env, threadId: "thread-shed" }, text: cheaperOpenQuestion },
+    ]);
+    expect(cancelNoPerm.cancelled).toEqual([]);
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent(
+        "Sent to Shed lead, but could not clear the card because cancel permission is unavailable.",
+      );
+  });
+
+  it("does not cancel non-decision-card workflows on Ask back", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const { asked, onAskBack } = askBackRecorder();
+    const { cancelled, onCancelCard } = cancelRecorder();
+    const groups = paintCard({ clickOnly: false, owner: true, workflow: "release-pipeline" });
+    await using screen = await render(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async (input) => {
+          submitted.push(input);
+          return null;
+        }}
+        onAskBack={onAskBack}
+        onCancelCard={onCancelCard}
+      />,
+    );
+    const note = screen.getByLabelText("Note for Pick a paint color");
+    await note.fill("Is there a cheaper paint?");
+    await screen.getByRole("button", { name: "Ask back" }).click();
+
+    expect(asked).toEqual([
+      { owner: { environmentId: env, threadId: "thread-shed" }, text: cheaperOpenQuestion },
+    ]);
+    expect(cancelled).toEqual([]);
+    expect(submitted).toEqual([]);
+    await expect.element(screen.getByText("Sent to Shed lead")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Sage green" })).toBeEnabled();
+  });
+
+  it("prevents double-submit and locks choices while Ask back or answer is in flight", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const asked: Array<{ owner: ScopedThreadRef; text: string }> = [];
+    const cancelled: WorkflowCancelPayload[] = [];
+    const askGate = deferred<string | null>();
+    const answerGate = deferred<string | null>();
+    const groups = paintCard({ clickOnly: false, owner: true });
+
+    await using screen = await render(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async (input) => {
+          submitted.push(input);
+          return answerGate.promise;
+        }}
+        onAskBack={async (owner, text) => {
+          asked.push({ owner, text });
+          return askGate.promise;
+        }}
+        onCancelCard={async (input) => {
+          cancelled.push(input);
+          return null;
+        }}
+      />,
+    );
+    const note = screen.getByLabelText("Note for Pick a paint color");
+    const askBackButton = screen.getByRole("button", { name: /Ask back/ });
+    const sageButton = screen.getByRole("button", { name: /Sage green/ });
+
+    await note.fill("Is there a cheaper paint?");
+    await askBackButton.click();
+    await expect.element(askBackButton).toBeDisabled();
+    await expect.element(sageButton).toBeDisabled();
+    await userEvent.type(note, "{Enter}");
+    expect(asked).toHaveLength(1);
+    expect(submitted).toEqual([]);
+
+    askGate.resolve(null);
+    await expect.element(sageButton).toBeEnabled();
+    expect(cancelled).toEqual([{ runId: "paint-1", reason: ASK_BACK_CANCEL_REASON }]);
+
+    // Now start an answer and verify Ask back stays locked until answer settles.
+    await note.fill("Follow-up note");
+    await sageButton.click();
+    await expect.element(askBackButton).toBeDisabled();
+    await expect.element(note).toBeDisabled();
+    expect(submitted).toHaveLength(1);
+    expect(asked).toHaveLength(1);
+
+    answerGate.resolve(null);
+    await expect.element(sageButton).toBeEnabled();
   });
 
   it("offers no Ask back without an owner thread and Enter sends nothing", async () => {

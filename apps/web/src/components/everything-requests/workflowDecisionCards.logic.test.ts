@@ -3,7 +3,10 @@ import type * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  ASK_BACK_CANCEL_REASON,
   cardHeading,
+  clearsOnAskBack,
+  formatAskBackMessage,
   reviseChoiceForNotes,
   workflowDecisionCards,
 } from "./workflowDecisionCards.logic";
@@ -272,5 +275,24 @@ describe("workflowDecisionCards links", () => {
       { label: "Listing", url: "https://example.com/listing" },
       { label: "Review sheet", url: "file:///D:/garden/review.html" },
     ]);
+  });
+});
+
+describe("Ask back helpers", () => {
+  it("only auto-cancels standalone decision-card workflows", () => {
+    expect(ASK_BACK_CANCEL_REASON).toBe("Asked back in thread");
+    expect(clearsOnAskBack({ workflow: "decision-card" })).toBe(true);
+    expect(clearsOnAskBack({ workflow: "nightly-deploy" })).toBe(false);
+    expect(clearsOnAskBack({ workflow: "release-pipeline" })).toBe(false);
+    expect(clearsOnAskBack({ workflow: "" })).toBe(false);
+  });
+
+  it("tells the thread when the card was cleared and keeps open-card wording otherwise", () => {
+    expect(formatAskBackMessage("Pick a paint color", "Any satin finish?", true)).toBe(
+      'Question about the card "Pick a paint color" (not an answer; card cleared from Needs you, open a fresh card if a decision is still needed):\n\nAny satin finish?',
+    );
+    expect(formatAskBackMessage("Pick a paint color", "Any satin finish?", false)).toBe(
+      'Question about the open card "Pick a paint color" (not an answer to it):\n\nAny satin finish?',
+    );
   });
 });
