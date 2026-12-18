@@ -47,6 +47,7 @@ import { usePortalContainer } from "../ui/portal-container";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
+  arrowStep,
   designModel,
   sameTurnEntries,
   turnBefore,
@@ -303,6 +304,7 @@ export function QuestionDesign({
   const navigate = useNavigate();
   const [pageOpen, setPageOpen] = useState(false);
   const [full, setFull] = useState<{ value: string; from: HTMLElement } | null>(null);
+  const [big, setBig] = useState({ question: "", at: 0 });
   const question = props.questions[props.index];
   if (!question) return null;
 
@@ -357,6 +359,9 @@ export function QuestionDesign({
     onType: props.onType,
     onSend: props.onNext,
   };
+  const bigItems = oneBigItems(design);
+  const bigAt = big.question === question.id ? Math.min(big.at, bigItems.length - 1) : 0;
+  const showBig = (at: number) => setBig({ question: question.id, at });
   const kind: Kind = model.received !== null ? "message" : looks.length > 0 ? "look" : "question";
   const shown: Layout = narrow ? "side" : layout;
   const count = props.questions.length;
@@ -364,8 +369,22 @@ export function QuestionDesign({
   const showFooter = props.index > 0 || showNext || props.error !== null || props.onDismiss;
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.ctrlKey || event.metaKey || event.altKey || !/^[1-9]$/.test(event.key)) return;
     if (isEditableFocused(event.target)) return;
+    // Only One big has a current item; a message that came in opens its pictures instead.
+    const next =
+      shown === "big" && !pageOpen && model.received === null
+        ? arrowStep(event, bigAt, bigItems.length)
+        : null;
+    if (next !== null) {
+      event.preventDefault();
+      showBig(next);
+      const row = event.currentTarget.querySelector<HTMLElement>("[data-big-row]");
+      const thumb = row?.querySelector<HTMLElement>(`[data-big-item="${next}"]`);
+      thumb?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (row?.contains(event.target as Node)) thumb?.focus();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || !/^[1-9]$/.test(event.key)) return;
     const option = model.options[Number(event.key) - 1];
     if (!option) return;
     event.preventDefault();
@@ -401,6 +420,11 @@ export function QuestionDesign({
             <ToggleGroup
               aria-label={gt`Layout`}
               value={[layout]}
+              // A mouse click gives focus to the page, so Left and Right still swap the pictures.
+              onMouseDown={(event) => {
+                event.preventDefault();
+                event.currentTarget.closest<HTMLElement>("[data-design-area]")?.focus();
+              }}
               onValueChange={(next) => {
                 const value = next[0];
                 if (value === "side" || value === "big" || value === "board") setLayout(value);
@@ -452,7 +476,7 @@ export function QuestionDesign({
       ) : shown === "side" ? (
         <SideBySide design={design} />
       ) : shown === "big" ? (
-        <OneBig key={question.id} design={design} />
+        <OneBig design={design} items={bigItems} at={bigAt} onShow={showBig} />
       ) : (
         <Board key={question.id} design={design} />
       )}
@@ -831,9 +855,8 @@ function OptionBar({ design }: { design: Design }) {
   );
 }
 
-function OneBig({ design }: { design: Design }) {
-  const gt = useGT();
-  const items = [
+function oneBigItems(design: Design) {
+  return [
     ...design.model.options.flatMap((option) => {
       const look = design.looks.find((each) => each.value === option.value && !each.loose);
       return look || option.text
@@ -844,8 +867,21 @@ function OneBig({ design }: { design: Design }) {
       .filter((look) => look.loose)
       .map((look) => ({ key: look.value, name: look.name, look, text: null })),
   ];
-  const [current, setCurrent] = useState(0);
-  const item = items[Math.min(current, items.length - 1)];
+}
+
+function OneBig({
+  design,
+  items,
+  at,
+  onShow,
+}: {
+  design: Design;
+  items: ReturnType<typeof oneBigItems>;
+  at: number;
+  onShow: (at: number) => void;
+}) {
+  const gt = useGT();
+  const item = items[at];
   const received = design.model.received !== null;
   // Without pictures, an option's own text stands beside what came before, such as a mail.
   const beside = !received && design.looks.length === 0 && design.model.message !== null;
@@ -883,12 +919,14 @@ function OneBig({ design }: { design: Design }) {
         <div
           role="group"
           aria-label={gt`Pictures and drafts`}
+          data-big-row
           className="flex shrink-0 gap-2 overflow-x-auto"
         >
-          {items.map((each, at) => (
+          {items.map((each, index) => (
             <button
               key={each.key}
               type="button"
+              data-big-item={index}
               aria-pressed={!received && each === item}
               aria-label={each.name}
               className={cn(
@@ -899,7 +937,7 @@ function OneBig({ design }: { design: Design }) {
               )}
               onClick={(event) => {
                 if (received && each.look) design.onPicture(each.look.value, event.currentTarget);
-                else setCurrent(at);
+                else onShow(index);
               }}
             >
               {each.look ? (
