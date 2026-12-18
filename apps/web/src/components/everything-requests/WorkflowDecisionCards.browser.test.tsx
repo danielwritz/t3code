@@ -1,4 +1,9 @@
-import { EnvironmentId, type WorkflowQuestion, type WorkflowRun } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type ScopedThreadRef,
+  type WorkflowQuestion,
+  type WorkflowRun,
+} from "@t3tools/contracts";
 import type * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -9,6 +14,7 @@ import {
   WorkflowBatchedDecisions,
   WorkflowDecisionCardList,
   type WorkflowAnswerPayload,
+  type WorkflowAskBackHandler,
 } from "./WorkflowDecisionCards";
 import { workflowDecisionCards } from "./workflowDecisionCards.logic";
 
@@ -278,5 +284,176 @@ describe("WorkflowDecisionCards", () => {
 
     await toggle.click();
     await expect.element(screen.getByText(/Batch test card/)).toBeVisible();
+  });
+});
+
+const paintCard = (input: { readonly clickOnly: boolean; readonly owner: boolean }) =>
+  workflowDecisionCards(env, {
+    runs: [makeRun("paint-1", "Garden shed")],
+    questions: [
+      makeQuestion("paint-1", {
+        title: "Pick a paint color",
+        kind: input.clickOnly ? "one-way" : "pick",
+        choices: ["Sage green", "Barn red"],
+        data: {
+          kind: input.clickOnly ? "one-way" : "pick",
+          clickOnly: input.clickOnly,
+          ...(input.owner ? { ownerThreadId: "thread-shed", ownerThreadTitle: "Shed lead" } : {}),
+        },
+      }),
+    ],
+  });
+
+const askBackRecorder = (failure: string | null = null) => {
+  const asked: Array<{ owner: ScopedThreadRef; text: string }> = [];
+  const onAskBack: WorkflowAskBackHandler = async (owner, text) => {
+    asked.push({ owner, text });
+    return failure;
+  };
+  return { asked, onAskBack };
+};
+
+const cheaperQuestion =
+  'Question about the open card "Pick a paint color" (not an answer to it):\n\n' +
+  "Is there a cheaper paint?";
+
+describe("WorkflowDecisionCards Ask back", () => {
+  it("sends the note to the owner thread without answering the card", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const { asked, onAskBack } = askBackRecorder();
+    const groups = paintCard({ clickOnly: false, owner: true });
+    await using screen = await render(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async (input) => {
+          submitted.push(input);
+          return null;
+        }}
+        onAskBack={onAskBack}
+      />,
+    );
+    const askBack = screen.getByRole("button", { name: "Ask back" });
+    const note = screen.getByLabelText("Note for Pick a paint color");
+    await expect.element(askBack).toBeDisabled();
+    await note.fill("   ");
+    await expect.element(askBack).toBeDisabled();
+
+    await note.fill("Is there a cheaper paint?");
+    await askBack.click();
+
+    expect(asked).toEqual([
+      { owner: { environmentId: env, threadId: "thread-shed" }, text: cheaperQuestion },
+    ]);
+    expect(submitted).toEqual([]);
+    await expect.element(screen.getByText("Sent to Shed lead")).toBeVisible();
+    await expect.element(note).toHaveValue("");
+    await expect.element(screen.getByRole("button", { name: "Sage green" })).toBeEnabled();
+    await expect.element(screen.getByRole("button", { name: "Barn red" })).toBeEnabled();
+  });
+
+  it("sends on Enter, but not on Shift+Enter or with an empty note", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const { asked, onAskBack } = askBackRecorder();
+    const groups = paintCard({ clickOnly: false, owner: true });
+    await using screen = await render(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async (input) => {
+          submitted.push(input);
+          return null;
+        }}
+        onAskBack={onAskBack}
+      />,
+    );
+    const note = screen.getByLabelText("Note for Pick a paint color");
+    await userEvent.type(note, "{Enter}");
+    expect(asked).toEqual([]);
+
+    await userEvent.type(note, "Is there{Shift>}{Enter}{/Shift}a cheaper paint?");
+    expect(asked).toEqual([]);
+    await expect.element(note).toHaveValue("Is there\na cheaper paint?");
+
+    await note.fill("Is there a cheaper paint?");
+    await userEvent.type(note, "{Enter}");
+    expect(asked).toEqual([
+      { owner: { environmentId: env, threadId: "thread-shed" }, text: cheaperQuestion },
+    ]);
+    expect(submitted).toEqual([]);
+  });
+
+  it("never arms or confirms a choice on a one-way card", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const { asked, onAskBack } = askBackRecorder();
+    const groups = paintCard({ clickOnly: true, owner: true });
+    await using screen = await render(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async (input) => {
+          submitted.push(input);
+          return null;
+        }}
+        onAskBack={onAskBack}
+      />,
+    );
+    const note = screen.getByLabelText("Note for Pick a paint color");
+    await note.fill("Is there a cheaper paint?");
+    await screen.getByRole("button", { name: "Ask back" }).click();
+    expect(asked).toHaveLength(1);
+    expect(submitted).toEqual([]);
+    await expect.element(screen.getByText("Confirm Sage green?")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Confirm Barn red?")).not.toBeInTheDocument();
+
+    // An armed choice stays armed and unconfirmed through a question.
+    await screen.getByRole("button", { name: "Barn red" }).click();
+    await note.fill("Does red fade in the sun?");
+    await userEvent.type(note, "{Enter}");
+    expect(asked).toHaveLength(2);
+    expect(submitted).toEqual([]);
+    await expect.element(screen.getByText("Confirm Barn red?")).toBeVisible();
+  });
+
+  it("keeps the note and shows the error when the send fails", async () => {
+    const { asked, onAskBack } = askBackRecorder("The shed thread is offline.");
+    const groups = paintCard({ clickOnly: false, owner: true });
+    await using screen = await render(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async () => null}
+        onAskBack={onAskBack}
+      />,
+    );
+    const note = screen.getByLabelText("Note for Pick a paint color");
+    await note.fill("Is there a cheaper paint?");
+    await screen.getByRole("button", { name: "Ask back" }).click();
+    expect(asked).toHaveLength(1);
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent("The shed thread is offline.");
+    await expect.element(note).toHaveValue("Is there a cheaper paint?");
+    await expect.element(screen.getByText(/Sent to/)).not.toBeInTheDocument();
+  });
+
+  it("offers no Ask back without an owner thread and Enter sends nothing", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const { asked, onAskBack } = askBackRecorder();
+    const groups = paintCard({ clickOnly: false, owner: false });
+    await using screen = await render(
+      <WorkflowDecisionCardList
+        cards={groups.active}
+        onAnswer={async (input) => {
+          submitted.push(input);
+          return null;
+        }}
+        onAskBack={onAskBack}
+      />,
+    );
+    const note = screen.getByLabelText("Note for Pick a paint color");
+    await expect
+      .element(note)
+      .toHaveAttribute("placeholder", "Optional note · goes with your choice");
+    await expect.element(screen.getByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
+    await userEvent.type(note, "Is there a cheaper paint?{Enter}");
+    expect(asked).toEqual([]);
+    expect(submitted).toEqual([]);
   });
 });
