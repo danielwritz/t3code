@@ -26,6 +26,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
+import { RecordingCardLine } from "./VoiceRecordingMark";
 import { VoiceSettingsPopover } from "./VoiceSettingsPopover";
 import { VoiceSpeakerDot } from "./VoiceSpeakerDot";
 
@@ -186,6 +187,7 @@ export function ThreadVoiceCard(props: {
           </Badge>
         ) : null}
       </OrbCardHeader>
+      <RecordingCardLine threadKey={props.threadKey} />
 
       <div className="px-4 pb-2 text-xs leading-snug">
         {speakingHere && speakingCaption ? (
