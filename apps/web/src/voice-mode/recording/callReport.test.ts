@@ -9,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { findParts, writeReports } from "./callReportCommand";
 import { createCallStore, type CallFolder } from "./callStore";
 import { createCapture, type TracePoint } from "./capture";
+import { buildCallReport } from "./report";
 import { createTimeline } from "./timeline";
 
 const state = {
@@ -430,7 +431,8 @@ describe("call report", () => {
       expect(problems).toContain(
         "1 spoken line(s) have no recorded sound: spoken by the system voice, which cannot be recorded.",
       );
-      expect(report).toContain("| not recorded: system voice |");
+      // The system voice records no sound, so turn 3's first sound is its line's play start.
+      expect(report).toContain("| 5450 ms (play start) |");
       expect(report).toContain(
         "| 1 | 1 | plant the tulips by the garden wall | handed to thread, helper: handoff | 1500 ms | 6620 ms |",
       );
@@ -445,6 +447,9 @@ describe("call report", () => {
         "| 5 | 1 | open the garden plan | window opened a thread | 1500 ms | 1820 ms |",
       );
       expect(report).toContain("(window, reply): Opening Garden plan.");
+      // Only what the window itself did counts as the app acting.
+      expect(report).toContain("0:38.8 · **app acted:** opened a thread");
+      expect(report).toContain("0:05.4 · **app acted:** sent the words to a thread");
       expect(report).toContain("| 6 | 1 | (no words) | - | - | - | - | no end of speech |");
       expect(report.match(/Exact message:/g)).toHaveLength(2);
       const lampTurn = report.slice(report.indexOf("### Turn 2"), report.indexOf("### Turn 3"));
@@ -455,5 +460,136 @@ describe("call report", () => {
     } finally {
       NodeFS.rmSync(work, { recursive: true, force: true });
     }
+  });
+});
+
+type Ids = { readonly turn?: number; readonly work?: number; readonly text?: string };
+
+/** A report from bare marks, in time order: [ms, event, ids and text]. */
+function reportOf(marks: ReadonlyArray<readonly [number, string, Ids?]>) {
+  const rows = marks.map(([atMs, event, ids], seq) => ({
+    kind: "event" as const,
+    call: 1,
+    seq,
+    atMs,
+    event,
+    ...ids,
+  }));
+  const header = {
+    id: "r1",
+    startedAt: 1_765_000_000_000,
+    durationMs: 0,
+    bytes: 0,
+    complete: true,
+  };
+  return buildCallReport([{ header, rows }]).markdown;
+}
+
+/** One spoken turn: voiced to `at + 1000`, closed after a 1.5 s quiet gap. */
+const spoke = (turn: number, at: number, words: string, barge = false) =>
+  [
+    [at, "speech", { turn, ...(barge ? { text: "barge-in" } : {}) }],
+    [at + 1_000, "final", { turn, text: words }],
+    [at + 2_500, "speech-end", { turn, text: json({ quietMs: 1_500 }) }],
+  ] as const;
+const line = (at: number, work: number, speaker: string, text: string, turn?: number) =>
+  [at, "voice-queued", { work, ...(turn ? { turn } : {}), text: json({ speaker, text }) }] as const;
+const helperReply = (at: number, turn: number, extra: object) =>
+  [at, "helper-reply", { turn, text: json({ action: "none", speech: "", ...extra }) }] as const;
+const experienced = (report: string) =>
+  report.slice(report.indexOf("## What the user experienced"), report.indexOf("## Problems"));
+
+describe("call report, as the user lived it", () => {
+  it("times a system-voice turn from its play start and keeps the other first-sound cases", () => {
+    const report = reportOf([
+      // Turn 1: system voice, no sound mark; the line starts playing 6.2 s after the last word.
+      ...spoke(1, 1_000, "water the fern"),
+      line(3_600, 1, "helper", "The fern is watered.", 1),
+      [8_200, "voice-play", { turn: 1, work: 1 }],
+      [8_200, "gap-system", { turn: 1, work: 1 }],
+      [9_000, "voice-done", { turn: 1, work: 1 }],
+      // Turn 2: a digital voice: its sound mark wins over the play start.
+      ...spoke(2, 10_000, "dim the porch lamps"),
+      line(11_600, 2, "helper", "The porch lamps are dim.", 2),
+      [12_000, "voice-play", { turn: 2, work: 2 }],
+      [12_300, "digital-output", { turn: 2, work: 2 }],
+      [13_000, "voice-done", { turn: 2, work: 2 }],
+      // Turn 3: no play and no sound: only the gap says why.
+      ...spoke(3, 20_000, "close the shed"),
+      [23_000, "gap-system", { turn: 3 }],
+      // Turn 4: nothing at all.
+      ...spoke(4, 30_000, "what is the weather"),
+      [33_000, "stop"],
+    ]);
+    expect(report).toContain("| 1 | 1 | water the fern | - | 1500 ms | 6200 ms (play start) |");
+    expect(report).toContain("| 2 | 1 | dim the porch lamps | - | 1500 ms | 1300 ms |");
+    expect(report).toContain(
+      "| 3 | 1 | close the shed | - | 1500 ms | not recorded: system voice |",
+    );
+    expect(report).toContain("| 4 | 1 | what is the weather | - | 1500 ms | - |");
+    expect(experienced(report)).toContain(
+      "0:02.0 · **silence 6.2 s** before the first line played",
+    );
+    // A 1.3 s wait is not dead air.
+    expect(experienced(report)).not.toContain("silence 1.3 s");
+  });
+
+  it("shows the Call Helper's tags as its actions, and none for small talk", () => {
+    const report = reportOf([
+      ...spoke(1, 1_000, "start a plan for the garden fence"),
+      helperReply(3_600, 1, { tags: [{ kind: "work-new", ref: "garden fence" }] }),
+      ...spoke(2, 10_000, "nice weather today"),
+      helperReply(12_600, 2, { speech: "It is sunny.", tags: [] }),
+      ...spoke(3, 20_000, "wait a moment"),
+      helperReply(22_600, 3, { tags: [{ kind: "hold" }] }),
+      // Recorded before tags were kept: the server's action, as before.
+      ...spoke(4, 30_000, "how is the paint shop"),
+      helperReply(32_600, 4, {}),
+      [40_000, "stop"],
+    ]);
+    expect(report).toContain(
+      '| 1 | 1 | start a plan for the garden fence | helper: started work "garden fence" |',
+    );
+    expect(report).toContain("| 2 | 1 | nice weather today | - |");
+    expect(report).toContain("| 3 | 1 | wait a moment | helper: held the reply |");
+    expect(report).toContain("| 4 | 1 | how is the paint shop | helper: none |");
+    expect(report).toContain("The window read the tags from the model's text: none;");
+    const lived = experienced(report);
+    // A tag is what the helper asked for; the app may still refuse it.
+    expect(lived).toContain('0:03.6 · **helper asked:** started work "garden fence"');
+    expect(lived).not.toContain("app acted");
+    // Small talk and a hold are not asks for work.
+    expect(lived.match(/helper asked/g)).toHaveLength(1);
+  });
+
+  it("replays lines outside a turn in time order, with a cut-off line's unheard part", () => {
+    const report = reportOf([
+      // Unprompted news, played in full: 30 characters in 1.2 s sets the call's pace.
+      line(500, 1, "thread", "The bakery opens at nine today"),
+      [600, "voice-play", { work: 1 }],
+      [1_800, "voice-done", { work: 1 }],
+      ...spoke(1, 1_000, "water the fern please"),
+      helperReply(3_600, 1, { tags: [{ kind: "work-new", ref: "fern care" }] }),
+      line(3_700, 2, "helper", "Fern care is started and running", 1),
+      [9_000, "voice-play", { turn: 1, work: 2 }],
+      ...spoke(2, 9_300, "stop that", true),
+      [9_400, "voice-stopped", { turn: 1, work: 2 }],
+      line(12_000, 3, "thread", "Rain is due at noon"),
+      [13_000, "stop"],
+    ]);
+    expect(
+      experienced(report)
+        .split("\n")
+        .filter((row) => row.startsWith("- ")),
+    ).toEqual([
+      '- 0:00.6 · **heard** (thread, unprompted): "The bakery opens at nine today"',
+      '- 0:01.0 · **spoke** (turn 1): "water the fern please"',
+      "- 0:02.0 · **silence 7.0 s** before the first line played",
+      '- 0:03.6 · **helper asked:** started work "fern care"',
+      '- 0:09.0 · **cut off** (helper) after 0.4 s: heard about "Fern care" · **unheard (estimate):** "is started and running"',
+      '- 0:09.3 · **spoke** over the assistant (turn 2): "stop that"',
+      "- 0:10.3 · **no sound came back** for these words",
+      '- 0:12.0 · **not heard** (thread, unprompted, never played): "Rain is due at noon"',
+    ]);
   });
 });
