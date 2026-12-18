@@ -484,6 +484,7 @@ import {
 import { useDraftHeroLayoutTransition } from "./chat/useDraftHeroLayoutTransition";
 import { useLocalDispatchState } from "./chat/useLocalDispatchState";
 import { draftFanoutSelectionsAtom, draftSendState } from "./chat/chatViewSend";
+import { useRetainEnvironmentProviderStatus } from "../lib/useRetainEnvironmentProviderStatus";
 import {
   isCompactCommandMessage,
   type LocalThreadErrorEntry,
@@ -618,6 +619,7 @@ export default function ChatView(props: ChatViewProps) {
     embedded: parentPanel,
   } = props;
   const embedded = parentPanel !== undefined;
+  useRetainEnvironmentProviderStatus(environmentId);
   const view = useOwnerWindow();
   // A thread pop-out draws the whole workspace in its own window. It is pinned to its thread:
   // only the main window's chat follows the app's route and takes app-wide actions.

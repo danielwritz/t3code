@@ -57,6 +57,7 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { ensureLocalApi } from "../../localApi";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { cn } from "../../lib/utils";
+import { useRetainEnvironmentProviderStatus } from "../../lib/useRetainEnvironmentProviderStatus";
 import { resolveAppModelSelectionState } from "../../modelSelection";
 import {
   useEnvironments,
@@ -363,6 +364,7 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
     target.scoped || targetEnvironmentMissing
       ? target.environmentId
       : resolveSelectedProviderEnvironmentId(options, selectedEnvironmentId, primaryEnvironmentId);
+  useRetainEnvironmentProviderStatus(effectiveEnvironmentId);
   const selectedEnvironment =
     options.find((environment) => environment.environmentId === effectiveEnvironmentId) ?? null;
   const selectedEnvironmentCanRenderSettings =

@@ -32,8 +32,20 @@ vi.mock("@t3tools/client-runtime/rpc", async (importOriginal) => {
 import {
   layer,
   observeBackgroundActivitySubscription,
+  retainEnvironmentProviderStatus,
   retainedBackgroundScopes,
 } from "./backgroundActivityReporter.ts";
+
+const primaryEntry = (enabled = true) => ({
+  enabled,
+  target: { _tag: "PrimaryConnectionTarget" as const },
+});
+const remoteEntry = (
+  tag: "BearerConnectionTarget" | "RelayConnectionTarget" | "SshConnectionTarget",
+) => ({
+  enabled: true,
+  target: { _tag: tag },
+});
 
 describe("wasRecentlyInteracted", () => {
   it.effect("retains an observed subscription until its returned finalizer runs", () =>
@@ -98,7 +110,7 @@ describe("layer", () => {
   it.effect("keeps reporting after a report is interrupted", () =>
     Effect.gen(function* () {
       const entries = yield* SubscriptionRef.make(
-        new Map([[EnvironmentId.make("environment-reporter-test"), { enabled: true }]]),
+        new Map([[EnvironmentId.make("environment-reporter-test"), primaryEntry()]]),
       );
       let calls = 0;
       const registry = EnvironmentRegistry.EnvironmentRegistry.of({
@@ -128,8 +140,8 @@ describe("layer", () => {
     Effect.gen(function* () {
       const entries = yield* SubscriptionRef.make(
         new Map([
-          [EnvironmentId.make("environment-reporter-test"), { enabled: true }],
-          [EnvironmentId.make("environment-disabled-test"), { enabled: false }],
+          [EnvironmentId.make("environment-reporter-test"), primaryEntry()],
+          [EnvironmentId.make("environment-disabled-test"), primaryEntry(false)],
         ]),
       );
       const reported: Array<EnvironmentId> = [];
@@ -168,7 +180,7 @@ describe("layer", () => {
     () =>
       Effect.gen(function* () {
         const entries = yield* SubscriptionRef.make(
-          new Map([[EnvironmentId.make("environment-steady-test"), { enabled: true }]]),
+          new Map([[EnvironmentId.make("environment-steady-test"), primaryEntry()]]),
         );
         const registry = EnvironmentRegistry.EnvironmentRegistry.of({
           entries,
@@ -200,7 +212,7 @@ describe("layer", () => {
     () =>
       Effect.gen(function* () {
         const entries = yield* SubscriptionRef.make(
-          new Map([[EnvironmentId.make("environment-hidden-test"), { enabled: true }]]),
+          new Map([[EnvironmentId.make("environment-hidden-test"), primaryEntry()]]),
         );
         const registry = EnvironmentRegistry.EnvironmentRegistry.of({
           entries,
@@ -270,8 +282,8 @@ describe("layer", () => {
         const envB = EnvironmentId.make("environment-scope-b");
         const entries = yield* SubscriptionRef.make(
           new Map([
-            [envA, { enabled: true }],
-            [envB, { enabled: true }],
+            [envA, primaryEntry()],
+            [envB, primaryEntry()],
           ]),
         );
         const registry = EnvironmentRegistry.EnvironmentRegistry.of({
@@ -305,7 +317,7 @@ describe("layer", () => {
     () =>
       Effect.gen(function* () {
         const environmentId = EnvironmentId.make("environment-reconnect-web");
-        const entries = yield* SubscriptionRef.make(new Map([[environmentId, { enabled: true }]]));
+        const entries = yield* SubscriptionRef.make(new Map([[environmentId, primaryEntry()]]));
         const connectionState = yield* SubscriptionRef.make<SupervisorConnectionState>({
           ...AVAILABLE_CONNECTION_STATE,
           desired: true,
@@ -355,7 +367,7 @@ describe("layer", () => {
     () =>
       Effect.gen(function* () {
         const environmentId = EnvironmentId.make("environment-timeout-restore");
-        const entries = yield* SubscriptionRef.make(new Map([[environmentId, { enabled: true }]]));
+        const entries = yield* SubscriptionRef.make(new Map([[environmentId, primaryEntry()]]));
         let hiddenMode: "normal" | "timeout" | "late-ack" | "late-apply-timeout" = "timeout";
         const serverApplied: Array<{
           readonly atMs: number;
@@ -483,7 +495,7 @@ describe("layer", () => {
     () =>
       Effect.gen(function* () {
         const environmentId = EnvironmentId.make("environment-slow-link");
-        const entries = yield* SubscriptionRef.make(new Map([[environmentId, { enabled: true }]]));
+        const entries = yield* SubscriptionRef.make(new Map([[environmentId, primaryEntry()]]));
         const sent: Array<readonly [number, boolean]> = [];
         const registry = EnvironmentRegistry.EnvironmentRegistry.of({
           entries,
@@ -531,8 +543,8 @@ describe("layer", () => {
         const envB = EnvironmentId.make("environment-healthy-state-b");
         const entries = yield* SubscriptionRef.make(
           new Map([
-            [envA, { enabled: true }],
-            [envB, { enabled: true }],
+            [envA, primaryEntry()],
+            [envB, primaryEntry()],
           ]),
         );
         let envAStateCalls = 0;
@@ -620,9 +632,7 @@ describe("layer", () => {
           Effect.gen(function* () {
             reports.length = 0;
             const environmentId = EnvironmentId.make("environment-retry-immediate");
-            const entries = yield* SubscriptionRef.make(
-              new Map([[environmentId, { enabled: true }]]),
-            );
+            const entries = yield* SubscriptionRef.make(new Map([[environmentId, primaryEntry()]]));
             const startMs = yield* Clock.currentTimeMillis;
             const attempts: Array<number> = [];
             let failMode: "none" | "once" | "always" = "none";
@@ -690,9 +700,7 @@ describe("layer", () => {
           Effect.gen(function* () {
             reports.length = 0;
             const environmentId = EnvironmentId.make("environment-retry-timeout");
-            const entries = yield* SubscriptionRef.make(
-              new Map([[environmentId, { enabled: true }]]),
-            );
+            const entries = yield* SubscriptionRef.make(new Map([[environmentId, primaryEntry()]]));
             const startMs = yield* Clock.currentTimeMillis;
             const attempts: Array<number> = [];
             let stallLookup = false;
@@ -750,4 +758,141 @@ describe("layer", () => {
         );
       }),
   );
+
+  describe("remote environments", () => {
+    const buildReporter = (entries: ReadonlyMap<EnvironmentId, unknown>) =>
+      Effect.gen(function* () {
+        const reported: Array<EnvironmentId> = [];
+        const ref = yield* SubscriptionRef.make(entries);
+        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+          entries: ref,
+          run: (environmentId: EnvironmentId) => {
+            reported.push(environmentId);
+            return Effect.void;
+          },
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+        yield* Layer.build(
+          layer.pipe(
+            Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+          ),
+        );
+        return reported;
+      });
+
+    it.effect("does not report to a remote environment with no retained scopes", () =>
+      Effect.gen(function* () {
+        const remote = EnvironmentId.make("environment-remote-idle");
+        const reported = yield* buildReporter(
+          new Map([[remote, remoteEntry("BearerConnectionTarget")]]),
+        );
+        yield* TestClock.adjust("300 seconds");
+        windowTarget.dispatchEvent(new Event("focus"));
+        documentTarget.dispatchEvent(new Event("visibilitychange"));
+        yield* TestClock.adjust("1 second");
+        expect(reported).toEqual([]);
+      }),
+    );
+
+    it.effect("treats relay and SSH environments as remote too", () =>
+      Effect.gen(function* () {
+        const relay = EnvironmentId.make("environment-remote-relay");
+        const ssh = EnvironmentId.make("environment-remote-ssh");
+        const reported = yield* buildReporter(
+          new Map([
+            [relay, remoteEntry("RelayConnectionTarget")],
+            [ssh, remoteEntry("SshConnectionTarget")],
+          ]),
+        );
+        yield* TestClock.adjust("160 seconds");
+        expect(reported).toEqual([]);
+      }),
+    );
+
+    it.effect("still reports to the primary environment with no retained scopes", () =>
+      Effect.gen(function* () {
+        const primary = EnvironmentId.make("environment-primary-idle");
+        const remote = EnvironmentId.make("environment-remote-beside-primary");
+        const reported = yield* buildReporter(
+          new Map<EnvironmentId, unknown>([
+            [primary, primaryEntry()],
+            [remote, remoteEntry("BearerConnectionTarget")],
+          ]),
+        );
+        yield* TestClock.adjust("1 second");
+        expect(reported).toEqual([primary]);
+        expect(reports[0]?.scopes).toEqual([{ type: "provider-status" }]);
+        yield* TestClock.adjust("150 seconds");
+        expect(reported).toEqual([primary, primary, primary]);
+      }),
+    );
+
+    it.effect("reports at once when a scope is retained and stops after it is released", () =>
+      Effect.gen(function* () {
+        const remote = EnvironmentId.make("environment-remote-retained");
+        const reported = yield* buildReporter(
+          new Map([[remote, remoteEntry("BearerConnectionTarget")]]),
+        );
+        yield* TestClock.adjust("30 seconds");
+        expect(reported).toEqual([]);
+
+        const release = yield* observeBackgroundActivitySubscription({
+          environmentId: remote,
+          method: WS_METHODS.subscribeVcsStatus,
+          input: { cwd: "/garden" },
+        });
+        // Well before the next 75s tick.
+        yield* TestClock.adjust("1 second");
+        expect(reported).toEqual([remote]);
+        expect(reports.at(-1)?.scopes).toEqual([
+          { type: "provider-status" },
+          { type: "vcs-status", cwd: "/garden" },
+        ]);
+
+        // Keeps renewing while retained.
+        yield* TestClock.adjust("75 seconds");
+        expect(reported).toEqual([remote, remote]);
+
+        yield* release;
+        yield* TestClock.adjust("300 seconds");
+        expect(reported).toEqual([remote, remote]);
+      }),
+    );
+
+    it.effect("reports while the environment's provider status is on screen", () =>
+      Effect.gen(function* () {
+        const remote = EnvironmentId.make("environment-remote-provider-status");
+        const reported = yield* buildReporter(
+          new Map([[remote, remoteEntry("BearerConnectionTarget")]]),
+        );
+        yield* TestClock.adjust("10 seconds");
+        const release = retainEnvironmentProviderStatus(remote);
+        yield* TestClock.adjust("1 second");
+        expect(reported).toEqual([remote]);
+        expect(reports.at(-1)?.scopes).toEqual([{ type: "provider-status" }]);
+        release();
+        yield* TestClock.adjust("300 seconds");
+        expect(reported).toEqual([remote]);
+      }),
+    );
+
+    it.effect("ignores passive subscriptions and scopes held for other environments", () =>
+      Effect.gen(function* () {
+        const remote = EnvironmentId.make("environment-remote-passive");
+        const other = EnvironmentId.make("environment-remote-other");
+        const reported = yield* buildReporter(
+          new Map([[remote, remoteEntry("BearerConnectionTarget")]]),
+        );
+        const releasePassive = yield* observeBackgroundActivitySubscription({
+          environmentId: remote,
+          method: WS_METHODS.subscribeVcsStatus,
+          input: { cwd: "/library", includeRemote: false },
+        });
+        const releaseOther = retainEnvironmentProviderStatus(other);
+        yield* TestClock.adjust("160 seconds");
+        expect(reported).toEqual([]);
+        yield* releasePassive;
+        releaseOther();
+      }),
+    );
+  });
 });
