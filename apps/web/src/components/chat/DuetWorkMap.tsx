@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import { part, plural, useGT } from "gt-react";
 import {
   CircleAlertIcon,
+  CircleStopIcon,
   CircleCheckIcon,
   CloudOffIcon,
   HourglassIcon,
@@ -87,7 +88,8 @@ export function MapChips({
   );
 }
 
-function MapMark({ mark, still }: { mark: DuetMark; still?: boolean }) {
+/** `error`: a Stopped mark of a run that failed draws red; a plain stop stays muted. */
+function MapMark({ mark, still, error }: { mark: DuetMark; still?: boolean; error?: boolean }) {
   const size = "size-4 shrink-0";
   if (mark === "working") {
     return (
@@ -115,7 +117,11 @@ function MapMark({ mark, still }: { mark: DuetMark; still?: boolean }) {
     );
   }
   if (mark === "failed") {
-    return <CircleAlertIcon aria-hidden className={cn(size, "text-destructive")} />;
+    return error ? (
+      <CircleAlertIcon aria-hidden className={cn(size, "text-destructive")} />
+    ) : (
+      <CircleStopIcon aria-hidden className={cn(size, "text-muted-foreground")} />
+    );
   }
   if (mark === "needs") {
     return (
@@ -217,7 +223,7 @@ function MapTile({
         className="flex w-full flex-1 cursor-pointer items-start gap-2 rounded-lg p-2.5 text-start outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset aria-[current=true]:bg-accent/60"
       >
         <span className="mt-0.5">
-          <MapMark mark={task.mark} />
+          <MapMark mark={task.mark} error={task.failed} />
         </span>
         <span className="min-w-0 flex-1">
           <span className="line-clamp-2 text-sm font-medium break-words text-foreground">
@@ -251,7 +257,7 @@ function MapTile({
                 aria-current={selected === helper.key ? "true" : undefined}
                 className="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-1 py-0.5 text-start text-xs text-muted-foreground outline-none hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset aria-[current=true]:bg-accent/60 pointer-coarse:py-2"
               >
-                <MapMark mark={helper.mark} still />
+                <MapMark mark={helper.mark} error={helper.failed} still />
                 <span className="sr-only">{words[helper.mark]}. </span>
                 <span className="min-w-0 flex-1 truncate">{helper.title}</span>
               </button>

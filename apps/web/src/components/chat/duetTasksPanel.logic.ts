@@ -170,6 +170,12 @@ function classify(status: string, shell: Shell | null): State {
   return awaitsUser(shell) ? "needs_input" : "ready";
 }
 
+/** It waits on the user to approve a tool, as the sidebar's Pending Approval tells. */
+function pendingApproval(shell: Shell) {
+  const kind = shell.pendingRuntimeRequest?.kind;
+  return kind !== undefined && kind !== "user_input" && kind !== "auth_refresh";
+}
+
 /** A plan to approve or guest messages to send: the thread waits for the user with no request. */
 function awaitsUser(shell: Shell | null) {
   return (
@@ -456,7 +462,11 @@ export function deriveEverythingTasks(
   const tiles = new Map<string, DuetTile>();
   // A thread at work on a machine this window lost: its last known state is not its state now.
   const place = (child: EnvironmentThreadShell, task: DuetTask) => {
-    if (resolveThreadConnectionStatus(child) === "offline") {
+    if (resolveThreadConnectionStatus(child) !== "offline") return task;
+    // An approval it waits on stays known, as the sidebar shows it: Pending Approval.
+    if (task.mark === "needs" && pendingApproval(child.source)) {
+      task.line = { kind: "asks", text: resolve(msg("Pending Approval")) };
+    } else {
       task.mark = "unknown";
       task.line = null;
     }
@@ -544,7 +554,13 @@ export function deriveEverythingTasks(
     if (task.update) task.runId = source.latestRunId;
     tasks.push(entry);
     // Its own job, still open: a tile. It sits in its own group, else in its owner's.
-    if (job === key && !child.settledAt && child.settledOverride !== "settled") {
+    // A helper that stopped reported nothing and asks nothing: no tile, never a Done one.
+    if (
+      job === key &&
+      !child.settledAt &&
+      child.settledOverride !== "settled" &&
+      !(helper && entry.stopped)
+    ) {
       const group = child.group ?? byKey.get(scopedThreadKey(owner))?.group ?? null;
       tiles.set(key, { task: place(child, task), helpers: [], group });
     } else {

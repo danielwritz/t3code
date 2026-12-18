@@ -37,7 +37,7 @@ import {
   userSentence,
   worthKnowingLine,
 } from "./duetTasksPanel.logic";
-import { countMarks, groupWorkMap } from "./duetWorkMap.logic";
+import { countMarks, groupWorkMap, overdueDay } from "./duetWorkMap.logic";
 
 function setDuet(duetWorkspaceEnabled: boolean) {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, duetWorkspaceEnabled });
@@ -832,6 +832,75 @@ describe("Everything queue", () => {
     expect(agentMade).toMatchObject([{ task: { threadId: launched.id, mark: "failed" } }]);
   });
 
+  it("gives no tile to a stopped direct helper of Everything, yet keeps every other stop", () => {
+    const base = makeThreadFixture({ id: ThreadId.make("Launched"), title: "Launched" });
+    const launched = {
+      ...base,
+      source: { ...base.source, createdBy: "agent" as const, status: "cancelled" as const },
+    };
+    const { tiles, important, resolved } = deriveEverythingTasks(
+      [
+        root,
+        helperOf("Lamps", { status: "interrupted" }),
+        helperOf("Garden", { status: "cancelled" }),
+        // Not stopped: a finished helper is still a Done tile, and a failed one says Stopped.
+        helperOf("Weather"),
+        helperOf("Broken", { status: "failed" }),
+        // Not helpers: work the user started and a top-level launched thread keep Stopped tiles.
+        added("Mine", { status: "interrupted" }),
+        launched,
+      ],
+      owner,
+      "",
+    );
+    const shown = tiles.map((tile) => [tile.task.title, tile.task.mark, tile.task.failed]);
+    expect(shown.sort()).toEqual([
+      ["Broken", "failed", true],
+      ["Launched", "failed", false],
+      ["Mine", "failed", false],
+      ["Weather", "done", false],
+    ]);
+    // The stopped helpers stay reachable in the lists.
+    const listed = [...important, ...resolved].map((task) => task.title);
+    expect(listed).toEqual(expect.arrayContaining(["Lamps", "Garden"]));
+  });
+
+  it("keeps Pending Approval for an offline thread that waits on an approval, as the sidebar does", () => {
+    const request = (kind: "command" | "user_input" | "auth_refresh") => ({
+      id: RuntimeRequestId.make(kind),
+      kind,
+      createdAt: at(1),
+    });
+    const offline = (title: string, source: Partial<OrchestrationV2ThreadShell> = {}) => ({
+      ...added(title, { status: "running", ...source }),
+      connectionPhase: "offline" as const,
+      runtime: { status: "running" } as never,
+    });
+    const { tiles } = deriveEverythingTasks(
+      [
+        root,
+        offline("Lamps", { pendingRuntimeRequest: request("command") }),
+        // Not an approval: a question, a sign-in, or plain work stay not known while offline.
+        offline("Garden", { pendingRuntimeRequest: request("user_input") }),
+        offline("Weather", { pendingRuntimeRequest: request("auth_refresh") }),
+        offline("Library"),
+        // Online, an approval keeps its usual line.
+        added("Shelves", { status: "running", pendingRuntimeRequest: request("command") }),
+      ],
+      owner,
+      "",
+    );
+    const byTitle = Object.fromEntries(tiles.map((tile) => [tile.task.title, tile.task]));
+    expect(byTitle.Lamps).toMatchObject({
+      mark: "needs",
+      line: { kind: "asks", text: "Pending Approval" },
+    });
+    expect(byTitle.Garden).toMatchObject({ mark: "unknown", line: null });
+    expect(byTitle.Weather).toMatchObject({ mark: "unknown", line: null });
+    expect(byTitle.Library).toMatchObject({ mark: "unknown", line: null });
+    expect(byTitle.Shelves).toMatchObject({ mark: "needs", line: { kind: "asks", text: null } });
+  });
+
   it("tells the user only about Everything's own jobs, unseen, and folds each job to one row", () => {
     const everything = owner;
     const ended = (status: string, lastVisitedAt?: string) => ({
@@ -883,5 +952,18 @@ describe("Everything queue", () => {
     expect(first).toHaveLength(40);
     expect(first[0]?.id).toBe("43");
     expect(first.at(-1)?.id).toBe("4");
+  });
+});
+
+describe("Overdue scheduled runs", () => {
+  const now = new Date(2026, 11, 17, 21, 0).getTime();
+  const local = (day: number, hour: number) => new Date(2026, 11, day, hour, 30).toISOString();
+  it("gives a date only to a run due on a day before today", () => {
+    expect(overdueDay(local(16, 23), now)).toBe(true);
+    expect(overdueDay(local(1, 9), now)).toBe(true);
+    // Earlier today, later today, and tomorrow keep the clock time alone.
+    expect(overdueDay(local(17, 0), now)).toBe(false);
+    expect(overdueDay(local(17, 22), now)).toBe(false);
+    expect(overdueDay(local(18, 8), now)).toBe(false);
   });
 });
