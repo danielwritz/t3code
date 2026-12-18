@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   SCREEN_SIGHT_BASE_URL,
   SCREEN_SIGHT_MAX_IMAGE_BYTES,
+  SCREEN_SIGHT_PULL_TIMEOUT_MS,
+  SCREEN_SIGHT_SNAP_TIMEOUT_MS,
+  SCREEN_SIGHT_STATUS_TIMEOUT_MS,
   createScreenSightBridge,
   readSnapshot,
 } from "./screenSightBridge";
@@ -78,12 +81,109 @@ describe("screen sight bridge", () => {
   });
 
   it("gives up after a short timeout when the overlay hangs", async () => {
-    const fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
-      new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () => reject(new DOMException("timeout")));
-      })) as typeof globalThis.fetch;
-    // Resolves only because the bridge's own short abort timeout fires.
-    await expect(createScreenSightBridge({ fetch }).status()).resolves.toBeNull();
+    vi.useFakeTimers();
+    try {
+      const fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("timeout")));
+        })) as typeof globalThis.fetch;
+      const pending = createScreenSightBridge({ fetch }).status();
+      await vi.advanceTimersByTimeAsync(SCREEN_SIGHT_STATUS_TIMEOUT_MS);
+      await expect(pending).resolves.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps status (handshake + 401 retry combined) at 100 ms on a slow marker", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      let finishHandshake: () => void = () => {};
+      let finishFirstStatus: () => void = () => {};
+      const fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const route = String(input).replace(SCREEN_SIGHT_BASE_URL, "");
+        calls.push(route);
+        return new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("timeout")), {
+            once: true,
+          });
+          if (route === "/api/screen-mark/handshake" && calls.length === 1) {
+            finishHandshake = () =>
+              resolve(json({ ok: true, token: TOKEN, port: 5792, screenSightOn: true }));
+          } else if (route === "/api/screen-mark/status" && calls.length === 2) {
+            finishFirstStatus = () => resolve(json({ error: "unauthorized" }, 401));
+          }
+        });
+      }) as typeof globalThis.fetch;
+      const bridge = createScreenSightBridge({ fetch });
+      let settled = false;
+      const pending = bridge.status().then((result) => {
+        settled = true;
+        return result;
+      });
+      // 40 ms in handshake + 40 ms in 401 status leaves only 20 ms for retry; shared 100 ms cap aborts it.
+      await vi.advanceTimersByTimeAsync(40);
+      finishHandshake();
+      await vi.advanceTimersByTimeAsync(40);
+      finishFirstStatus();
+      await vi.advanceTimersByTimeAsync(SCREEN_SIGHT_STATUS_TIMEOUT_MS - 80 - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toBeNull();
+      expect(bridge.reachable()).toBe(false);
+      // Never reached the second status request before the 100 ms total budget expired.
+      expect(calls).toEqual([
+        "/api/screen-mark/handshake",
+        "/api/screen-mark/status",
+        "/api/screen-mark/handshake",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps pull at 500 ms and voiceSnap at 1200 ms when the marker stalls", async () => {
+    vi.useFakeTimers();
+    try {
+      const hangingFetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const route = String(input).replace(SCREEN_SIGHT_BASE_URL, "");
+        if (route === "/api/screen-mark/handshake") {
+          return Promise.resolve(json({ ok: true, token: TOKEN, port: 5792, screenSightOn: true }));
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("timeout")), {
+            once: true,
+          });
+        });
+      }) as typeof globalThis.fetch;
+
+      const bridge = createScreenSightBridge({ fetch: hangingFetch });
+
+      let pullDone = false;
+      const pullPending = bridge.pull(CLAUDE).then((res) => {
+        pullDone = true;
+        return res;
+      });
+      await vi.advanceTimersByTimeAsync(SCREEN_SIGHT_PULL_TIMEOUT_MS - 1);
+      expect(pullDone).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pullPending).resolves.toBeNull();
+      expect(bridge.reachable()).toBe(false);
+
+      let snapDone = false;
+      const snapPending = bridge.voiceSnap(CLAUDE).then((res) => {
+        snapDone = true;
+        return res;
+      });
+      await vi.advanceTimersByTimeAsync(SCREEN_SIGHT_SNAP_TIMEOUT_MS - 1);
+      expect(snapDone).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(snapPending).resolves.toBeNull();
+      expect(bridge.reachable()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("handshakes once, then sends the token as a Bearer header", async () => {

@@ -1,7 +1,12 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { DEFAULT_VOICE_MODE_SETTINGS, useVoiceModeStore, voiceDeliveryRef } from "./voiceModeStore";
+import {
+  DEFAULT_VOICE_MODE_SETTINGS,
+  SCREEN_SIGHT_CAPTURE_PILL_MS,
+  useVoiceModeStore,
+  voiceDeliveryRef,
+} from "./voiceModeStore";
 
 const envId = "env-local" as EnvironmentId;
 const refA = scopeThreadRef(envId, "thread-a" as ThreadId);
@@ -480,5 +485,39 @@ describe("useVoiceModeStore", () => {
     vi.resetModules();
     const briefLoaded = await import("./voiceModeStore");
     expect(briefLoaded.useVoiceModeStore.getState().settings.replyStyle).toBe("brief");
+  });
+
+  it("tracks Screen Sight capture pill for 5 s, dedupes by snapshotId, and clears on hangup", () => {
+    vi.useFakeTimers();
+    try {
+      const store = () => useVoiceModeStore.getState();
+      const keyA = store().joinThread({ threadRef: refA, title: "Garden Lamps" });
+      expect(store().screenSightCapture).toBeNull();
+
+      store().recordScreenSightCapture({ snapshotId: "snap-1", markCount: 1 });
+      const first = store().screenSightCapture;
+      expect(first).toMatchObject({ snapshotId: "snap-1", markCount: 1 });
+
+      // Duplicate snapshotId is ignored (shown once per picture).
+      store().recordScreenSightCapture({ snapshotId: "snap-1", markCount: 1 });
+      expect(store().screenSightCapture?.id).toBe(first?.id);
+
+      // A newer picture refreshes the 5 s window.
+      vi.advanceTimersByTime(3_000);
+      store().recordScreenSightCapture({ snapshotId: "snap-2", markCount: 2 });
+      expect(store().screenSightCapture).toMatchObject({ snapshotId: "snap-2", markCount: 2 });
+      vi.advanceTimersByTime(3_000);
+      expect(store().screenSightCapture?.snapshotId).toBe("snap-2");
+      vi.advanceTimersByTime(SCREEN_SIGHT_CAPTURE_PILL_MS - 3_000);
+      expect(store().screenSightCapture).toBeNull();
+
+      // Leaving the last active call clears the pill immediately.
+      store().recordScreenSightCapture({ snapshotId: "snap-3", markCount: 0 });
+      expect(store().screenSightCapture).not.toBeNull();
+      store().leaveThread(keyA);
+      expect(store().screenSightCapture).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

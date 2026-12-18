@@ -13,6 +13,7 @@ import {
 
 import {
   SCREEN_SIGHT_MAX_IMAGE_BYTES,
+  SCREEN_SIGHT_STATUS_TIMEOUT_MS,
   type ScreenSightBridge,
   type ScreenSightDestination,
   type ScreenSightMark,
@@ -165,6 +166,12 @@ export interface ScreenSightTurn {
   readonly input: StartThreadTurnInput;
 }
 
+/** Reported once when a window picture is attached to a Claude turn, for the visible pill. */
+export interface ScreenSightCaptureEvent {
+  readonly snapshotId: string;
+  readonly markCount: number;
+}
+
 export interface ScreenSightTurnDeps {
   /** The "Screen sight" voice setting. Off means no bridge call at all. */
   readonly enabled: () => boolean;
@@ -178,9 +185,26 @@ const ASK_WINDOW_MS = 30_000;
 /** A second job from the same breath never takes a second picture. */
 const SAME_BREATH_MS = 8_000;
 
+function withTimeout<T>(promise: Promise<T | null>, ms: number): Promise<T | null> {
+  return new Promise<T | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    void promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
+
 export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
   let askedAtMs: number | null = null;
   let pictureAtMs: number | null = null;
+  let lastCapturedSnapshotId: string | null = null;
   /** One turn at a time, so the first Claude job in a breath is the one that gets the picture. */
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -203,6 +227,7 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
   const attach = async <T extends ScreenSightTurn>(
     turn: T,
     notice: (text: string) => void,
+    onCaptured: (event: ScreenSightCaptureEvent) => void,
   ): Promise<T> => {
     const { destination, claude } = deps.target(turn);
     const text = turn.input.message.text;
@@ -230,6 +255,16 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
     // The turn already at its attachment limits: send it as it was, never a refused turn.
     if (getProviderAttachmentLimitError(attachments)) return turn;
     pictureAtMs = deps.now();
+    const repeated =
+      snapshot.snapshotId !== "snapshot" && snapshot.snapshotId === lastCapturedSnapshotId;
+    if (!repeated) {
+      lastCapturedSnapshotId = snapshot.snapshotId;
+      try {
+        onCaptured({ snapshotId: snapshot.snapshotId, markCount: snapshot.marks.length });
+      } catch {
+        // UI feedback must never delay or drop an attached turn.
+      }
+    }
     return {
       ...turn,
       input: {
@@ -252,15 +287,16 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
     withPicture<T extends ScreenSightTurn>(
       turn: T,
       notice: (text: string) => void = () => {},
+      onCaptured: (event: ScreenSightCaptureEvent) => void = () => {},
     ): Promise<T> {
       if (!deps.enabled()) return Promise.resolve(turn);
-      const run = queue.then(() => attach(turn, notice));
+      const run = queue.then(() => attach(turn, notice, onCaptured));
       queue = run.catch(() => undefined);
       return run.catch(() => turn);
     },
     /**
-     * The fast helper's text line for this utterance. It only waits on a marker that answered
-     * before; otherwise it wakes the marker in the background and returns null at once.
+     * The fast helper's text line for this utterance. It waits at most 100 ms on a marker that
+     * answered before; otherwise it wakes the marker in the background and returns null at once.
      */
     async helperLine(utterance: string): Promise<string | null> {
       if (!deps.enabled()) return null;
@@ -269,7 +305,10 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
         void deps.bridge.status().catch(() => null);
         return null;
       }
-      const status = await deps.bridge.status().catch(() => null);
+      const status = await withTimeout(
+        deps.bridge.status().catch(() => null),
+        SCREEN_SIGHT_STATUS_TIMEOUT_MS,
+      );
       return screenSightHelperLine({ status, asked: asksToSeeScreen(utterance) });
     },
   };

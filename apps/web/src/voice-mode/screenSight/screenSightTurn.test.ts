@@ -6,10 +6,11 @@ import {
   UploadChatImageAttachment,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   SCREEN_SIGHT_MAX_IMAGE_BYTES,
+  SCREEN_SIGHT_STATUS_TIMEOUT_MS,
   type ScreenSightBridge,
   type ScreenSightDestination,
   type ScreenSightPicture,
@@ -23,6 +24,7 @@ import {
   screenSightDestination,
   screenSightHelperLine,
   snapshotAttachment,
+  type ScreenSightCaptureEvent,
   type ScreenSightTurn,
 } from "./screenSightTurn";
 
@@ -232,6 +234,101 @@ describe("Screen sight turns", () => {
     };
     await expect(setup(slow).turns.helperLine("look at this")).resolves.toBeNull();
     answer(null);
+  });
+
+  it("never delays speech: caps helperLine at 100 ms when a reachable marker stalls", async () => {
+    vi.useFakeTimers();
+    try {
+      const slow: ScreenSightBridge = {
+        ...fakeBridge({ snap: snapshot({ snapshotId: "snap-after-slow" }) }).bridge,
+        status: () => new Promise<ScreenSightStatus | null>(() => {}),
+        reachable: () => true,
+      };
+      const { turns } = setup(slow);
+      let settled = false;
+      const pending = turns.helperLine("look at this").then((line) => {
+        settled = true;
+        return line;
+      });
+      await vi.advanceTimersByTimeAsync(SCREEN_SIGHT_STATUS_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toBeNull();
+      // The spoken ask was still recorded even though status timed out.
+      const out = await turns.withPicture(turn(CLAUDE_THREAD, "Fix the porch timer"));
+      expect(out.input.message.attachments).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports each attached picture once with its mark count, never on retries or failures", async () => {
+    const first = snapshot({ snapshotId: "snap-101", marks: [] });
+    const second = snapshot({
+      snapshotId: "snap-102",
+      marks: [
+        { kind: "circle", x: 100, y: 120, bbox: [80, 100, 120, 140], text: "" },
+        { kind: "highlight", x: 200, y: 220, bbox: [180, 210, 240, 230], text: "timer" },
+      ],
+    });
+    // Third entry simulates a retry returning the same snapshotId as `second`.
+    const { bridge } = fakeBridge({ pending: [first, second, second] });
+    const { turns } = setup(bridge);
+    const events: ScreenSightCaptureEvent[] = [];
+
+    await turns.withPicture(
+      turn(CLAUDE_THREAD, "Check the garden"),
+      () => {},
+      (e) => events.push(e),
+    );
+    await turns.withPicture(
+      turn(CLAUDE_THREAD, "Check the porch"),
+      () => {},
+      (e) => events.push(e),
+    );
+    await turns.withPicture(
+      turn(CLAUDE_THREAD, "Retry porch"),
+      () => {},
+      (e) => events.push(e),
+    );
+    expect(events).toEqual([
+      { snapshotId: "snap-101", markCount: 0 },
+      { snapshotId: "snap-102", markCount: 2 },
+    ]);
+
+    // Negative cases: non-Claude thread, Screen Sight off, and empty bridge never report a capture.
+    const ignored: ScreenSightCaptureEvent[] = [];
+    const { bridge: nonClaudeBridge } = fakeBridge({
+      pending: [snapshot({ snapshotId: "snap-x" })],
+    });
+    await setup(nonClaudeBridge).turns.withPicture(
+      turn(CODEX_THREAD, "Weather"),
+      () => {},
+      (e) => ignored.push(e),
+    );
+    await setup(nonClaudeBridge, false).turns.withPicture(
+      turn(CLAUDE_THREAD, "Lamps"),
+      () => {},
+      (e) => ignored.push(e),
+    );
+    await setup(fakeBridge({}).bridge).turns.withPicture(
+      turn(CLAUDE_THREAD, "Library"),
+      () => {},
+      (e) => ignored.push(e),
+    );
+    expect(ignored).toEqual([]);
+  });
+
+  it("still attaches the picture if the capture callback throws", async () => {
+    const { bridge } = fakeBridge({ pending: [snapshot({ snapshotId: "snap-safe" })] });
+    const out = await setup(bridge).turns.withPicture(
+      turn(CLAUDE_THREAD, "Check the lamp"),
+      () => {},
+      () => {
+        throw new Error("ui error");
+      },
+    );
+    expect(out.input.message.attachments).toHaveLength(1);
   });
 });
 

@@ -2,8 +2,8 @@
 // composer (voiceOrbPlacement.ts), with a one-line caption. Clicking an orb mutes or unmutes that call; a muted orb
 // turns grey. Hover raises a small card (Mute, Hang up); the … button pins the full card.
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { useGT } from "gt-react";
-import { EllipsisIcon, GripVerticalIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
+import { part, plural, useGT } from "gt-react";
+import { CameraIcon, EllipsisIcon, GripVerticalIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import {
   useEffect,
   useRef,
@@ -24,6 +24,7 @@ import {
 } from "../../voice-mode/recording/evaluation";
 import { VoiceModeRuntime } from "../../voice-mode/VoiceModeRuntime";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
+import { Badge } from "../ui/badge";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
 import {
@@ -372,6 +373,8 @@ export function VoiceOrbCluster() {
         </VoiceOrbPopover>
       ) : null}
 
+      <ScreenCapturedPill compact={compact} placement={placement} />
+
       <div className="flex items-center gap-0.5 rounded-full bg-background/55 py-0.5 pr-1 pl-0.5 backdrop-blur-sm">
         <button
           type="button"
@@ -472,6 +475,44 @@ export function VoiceOrbCluster() {
           appearances={appearances}
         />
       )}
+    </div>
+  );
+}
+
+/** Short-lived confirmation shown near the voice orbs after Screen Sight attaches a picture. */
+function ScreenCapturedPill(props: {
+  readonly compact: boolean;
+  readonly placement: "above" | "below";
+}) {
+  const gt = useGT();
+  const capture = useVoiceModeStore((s) => s.screenSightCapture);
+  if (!capture) return null;
+  const count = capture.markCount;
+  const label =
+    count > 0
+      ? gt`Screen captured · ${plural(
+          { count },
+          {
+            one: part`${{ count }} mark`,
+            other: part`${{ count }} marks`,
+          },
+        )}`
+      : gt`Screen captured`;
+  return (
+    <div
+      key={capture.id}
+      role="status"
+      data-screen-sight-captured={String(count)}
+      className={cn(
+        "pointer-events-none absolute z-0 flex max-w-[calc(100vw-1rem)] items-center overflow-hidden rounded-md bg-popover/95 shadow-sm ring-1 ring-border backdrop-blur-md",
+        props.placement === "below" ? "top-full mt-10" : "bottom-full mb-1.5",
+        props.compact ? "left-0" : "left-1/2 -translate-x-1/2",
+      )}
+    >
+      <Badge variant="success" size="control">
+        <CameraIcon aria-hidden />
+        <span>{label}</span>
+      </Badge>
     </div>
   );
 }
