@@ -365,6 +365,67 @@ export interface WatchTurnDeps {
   readonly onStop?: () => void;
 }
 
+export interface WatchHandle {
+  readonly stop: () => void;
+  /** True while this watcher is parked waiting for an open question card to clear. */
+  readonly parkedOnQuestion: () => boolean;
+}
+
+/**
+ * Tracks live turn watchers per call. Starting a new watch on the same thread stops any earlier
+ * watcher only while it is parked on an open question card (so a voice answer never emits a stale
+ * `question-cleared`); running watchers stay alive so concurrent requests on one thread each
+ * settle when the run finishes.
+ */
+export function createThreadWatchers() {
+  const all = new Set<() => void>();
+  const byThread = new Map<string, Set<WatchHandle>>();
+  const remove = (threadId: string, handle: WatchHandle) => {
+    all.delete(handle.stop);
+    const list = byThread.get(threadId);
+    if (!list) return;
+    list.delete(handle);
+    if (!list.size) byThread.delete(threadId);
+  };
+  return {
+    track(stop: () => void) {
+      all.add(stop);
+    },
+    untrack(stop: () => void) {
+      all.delete(stop);
+    },
+    add(threadId: string, start: (onStop: () => void) => WatchHandle): WatchHandle {
+      const existing = byThread.get(threadId);
+      if (existing) {
+        for (const handle of existing) {
+          if (handle.parkedOnQuestion()) handle.stop();
+        }
+      }
+      let stopped = false;
+      let handle: WatchHandle | null = null;
+      handle = start(() => {
+        stopped = true;
+        if (handle) remove(threadId, handle);
+      });
+      if (!stopped) {
+        all.add(handle.stop);
+        let list = byThread.get(threadId);
+        if (!list) {
+          list = new Set();
+          byThread.set(threadId, list);
+        }
+        list.add(handle);
+      }
+      return handle;
+    },
+    close() {
+      for (const stop of all) stop();
+      all.clear();
+      byThread.clear();
+    },
+  };
+}
+
 /**
  * Watches one thread turn through completion. An open question card stays watched (until answered,
  * dismissed, snoozed, replaced, call end, or `TASK_WAIT_LIMIT_MS`) so clearing it unblocks the
@@ -376,7 +437,7 @@ export function watchTurnWith(
   settled: (outcome: ThreadSettled) => void,
   /** A hard steer: the card it drops is not the new turn's own wait. */
   pastOpenCard = false,
-): () => void {
+): WatchHandle {
   const now = deps.now ?? Date.now;
   let done = false;
   let cardGone = !pastOpenCard;
@@ -451,12 +512,17 @@ export function watchTurnWith(
     if (shell.hasPendingApprovals || shell.hasPendingUserInput || stateOf(shell) === "waiting") {
       const kind = waitKind(shell);
       if (kind === "approval") return finish({ kind: "approval", text: "" });
-      if (isSnoozed(shell.snoozedUntil, now())) return;
+      if (isSnoozed(shell.snoozedUntil, now())) {
+        waitCap ??= setTimeout(stop, TASK_WAIT_LIMIT_MS);
+        return;
+      }
+      clearWaitCap();
       openQuestion = { cardId: shell.source.pendingRuntimeRequest?.id ?? null };
       waitCap = setTimeout(stop, TASK_WAIT_LIMIT_MS);
       settled({ kind: "question", text: plain(deps.readQuestion(runId)) });
       return;
     }
+    clearWaitCap();
     const status = shell.latestRun?.status ?? "completed";
     if (BUSY.has(status) || BUSY.has(stateOf(shell))) return;
     waitForText(runId, status === "failed", shell.runtime?.lastError ?? "");
@@ -465,7 +531,7 @@ export function watchTurnWith(
   stops.push(deps.subscribeItems(() => {}));
   stops.push(deps.subscribeShell(onShell));
   onShell(deps.readShell());
-  return stop;
+  return { stop, parkedOnQuestion: () => !done && openQuestion !== null };
 }
 
 /**
@@ -478,7 +544,7 @@ function watchTurn(
   settled: (outcome: ThreadSettled) => void,
   pastOpenCard = false,
   onStop?: () => void,
-): () => void {
+): WatchHandle {
   return watchTurnWith(
     {
       readShell: () => readThreadShell(ref) ?? null,
@@ -636,30 +702,14 @@ export const appCallHelperHost =
     const environmentId = call.environmentId as EnvironmentId;
     const callRef = scopeThreadRef(environmentId, ThreadId.make(call.threadId));
     const hub = isHubCall(callRef, readVoiceEverythingRef());
-    const watches = new Set<() => void>();
-    const threadWatches = new Map<string, () => void>();
+    const watchers = createThreadWatchers();
     /** Messages this host sent itself: never shown back as typed by the user. */
     const ours = new Set<string>();
-    watches.add(trackVoiceSentMessages(call.callId, ours));
+    watchers.track(trackVoiceSentMessages(call.callId, ours));
     const watch = (ref: ScopedThreadRef, baseline: string | null, pastOpenCard = false) => {
-      threadWatches.get(ref.threadId)?.();
-      let stopped = false;
-      let stop = () => {};
-      stop = watchTurn(
-        ref,
-        baseline,
-        (outcome) => settled(ref.threadId, outcome),
-        pastOpenCard,
-        () => {
-          stopped = true;
-          watches.delete(stop);
-          if (threadWatches.get(ref.threadId) === stop) threadWatches.delete(ref.threadId);
-        },
+      watchers.add(ref.threadId, (onStop) =>
+        watchTurn(ref, baseline, (outcome) => settled(ref.threadId, outcome), pastOpenCard, onStop),
       );
-      if (!stopped) {
-        watches.add(stop);
-        threadWatches.set(ref.threadId, stop);
-      }
     };
     /** A turn the helper sends for the user, with Screen sight's picture when it may go. */
     const runTurn = async (stop: boolean | undefined, turn: ScreenSightTurn) =>
@@ -752,10 +802,10 @@ export const appCallHelperHost =
         let stop: () => void = () => {};
         const settledTurn = new Promise<LookSettled>((resolve) => {
           stop = watchMessageRun(callRef, messageId, (outcome) => {
-            watches.delete(stop);
+            watchers.untrack(stop);
             resolve(outcome);
           });
-          watches.add(stop);
+          watchers.track(stop);
         });
         try {
           // Queued, never steered: the note waits for a running turn and leaves it alone.
@@ -765,7 +815,7 @@ export const appCallHelperHost =
           });
         } catch (error) {
           stop();
-          watches.delete(stop);
+          watchers.untrack(stop);
           throw error;
         }
         return settledTurn;
@@ -818,9 +868,7 @@ export const appCallHelperHost =
       },
       screen: () => screenNow(useScreenThreadStore.getState().current),
       close() {
-        for (const stop of watches) stop();
-        watches.clear();
-        threadWatches.clear();
+        watchers.close();
       },
     };
   };

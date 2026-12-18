@@ -6,9 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 
 import { everythingRefOf } from "../../voiceCallIntents";
-import type { ThreadSettled } from "./callHelper";
+import { createCallHelper, type ThreadSettled } from "./callHelper";
 import {
   boardThreads,
+  createThreadWatchers,
   hubThreadNamed,
   isDroppedWait,
   isHubCall,
@@ -814,12 +815,15 @@ describe("waiting task watcher", () => {
   it("stops watching and clears the cap timer when the call ends", () => {
     const h = makeWatchHarness(makeShell("running"));
     h.setQuestion("Pick a porch lamp");
-    const stop = h.start("run-1");
+    const handle = h.start("run-1");
+    expect(handle.parkedOnQuestion()).toBe(false);
     h.push(makeShell("waiting", { hasPendingUserInput: true, source: card({ id: "q-1" }) }));
+    expect(handle.parkedOnQuestion()).toBe(true);
     expect(h.outcomes).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(1);
 
-    stop();
+    handle.stop();
+    expect(handle.parkedOnQuestion()).toBe(false);
     expect(h.unsubShell).toHaveBeenCalledTimes(1);
     expect(h.unsubItems).toHaveBeenCalledTimes(1);
     expect(h.onStop).toHaveBeenCalledTimes(1);
@@ -892,5 +896,191 @@ describe("waiting task watcher", () => {
     );
     expect(approval.outcomes).toEqual([{ kind: "approval", text: "" }]);
     expect(approval.onStop).toHaveBeenCalledTimes(1);
+
+    // A thread already snoozed when a question card opens stays silent and stops at the 30-min cap.
+    const snoozed = makeWatchHarness(makeShell("running"));
+    snoozed.setQuestion("Pick a porch lamp");
+    snoozed.start("run-1");
+    snoozed.push(
+      makeShell("waiting", {
+        hasPendingUserInput: true,
+        source: card({ id: "q-snoozed" }),
+        snoozedUntil: "2026-03-02T16:00:00Z",
+      }),
+    );
+    expect(snoozed.outcomes).toEqual([]);
+    expect(snoozed.onStop).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(TASK_WAIT_LIMIT_MS);
+    expect(snoozed.onStop).toHaveBeenCalledTimes(1);
+    expect(snoozed.unsubShell).toHaveBeenCalledTimes(1);
+  });
+
+  function makeThreadStream(initial: EnvironmentThreadShell) {
+    let current = initial;
+    const shellListeners = new Set<(s: EnvironmentThreadShell | null) => void>();
+    const itemListeners = new Set<() => void>();
+    let replyText: string | null = null;
+    let questionText = "";
+    const push = (next: EnvironmentThreadShell) => {
+      current = next;
+      for (const listener of shellListeners) listener(next);
+    };
+    const watch = (
+      watchers: ReturnType<typeof createThreadWatchers>,
+      threadId: string,
+      settled: (outcome: ThreadSettled) => void,
+      baselineRunId: string | null = "run-1",
+      pastOpenCard = false,
+    ) =>
+      watchers.add(threadId, (onStop) =>
+        watchTurnWith(
+          {
+            readShell: () => current,
+            subscribeShell: (cb) => {
+              shellListeners.add(cb);
+              return () => shellListeners.delete(cb);
+            },
+            readReply: () => replyText,
+            readQuestion: () => questionText,
+            subscribeItems: (cb) => {
+              itemListeners.add(cb);
+              return () => itemListeners.delete(cb);
+            },
+            now: () => vi.getMockedSystemTime()?.getTime() ?? NOW,
+            onStop,
+          },
+          baselineRunId,
+          settled,
+          pastOpenCard,
+        ),
+      );
+    return {
+      watch,
+      push,
+      listenerCount: () => shellListeners.size,
+      setReply: (text: string | null) => {
+        replyText = text;
+      },
+      setQuestion: (text: string) => {
+        questionText = text;
+      },
+    };
+  }
+
+  it("keeps an earlier running watcher alive when a second job goes to the same thread, settling both", async () => {
+    const watchers = createThreadWatchers();
+    const kites = makeThreadStream(makeShell("running"));
+    const script = [
+      '{work in "Kite club" "Sunday wind"} On it.',
+      '{work in "Kite club" "kite tails"} Sent; it will read it next.',
+      "{told R2} {told R1} Both kite notes are saved.",
+    ];
+    const helper = createCallHelper({
+      callThread: { threadId: "garden", title: "Garden plan" },
+      converse: async () => script.shift() ?? "",
+      actions: {
+        start: async () => "thread-1",
+        send: async ({ threadId }) => {
+          kites.watch(watchers, threadId, (outcome) => helper.threadSettled(threadId, outcome));
+        },
+        open: () => {},
+        threads: () => [
+          { threadId: "garden", title: "Garden plan" },
+          { threadId: "kites", title: "Kite club", state: "working now" },
+        ],
+        latestReply: () => null,
+      },
+      announce: () => {},
+      busy: () => false,
+      talk: () => [],
+      now: () => vi.getMockedSystemTime()?.getTime() ?? NOW,
+      clock: () => "9:15 AM",
+    });
+
+    await helper.respond("Ask the kite club about Sunday wind", new AbortController().signal);
+    await helper.respond("Also ask the kite club about kite tails", new AbortController().signal);
+    await vi.runAllTicks();
+    expect(helper.requests().map((r) => r.state)).toEqual(["working", "working"]);
+    expect(kites.listenerCount()).toBe(2);
+
+    kites.setReply("Spoken: Both kite notes are saved.");
+    kites.push(makeShell("completed"));
+    expect(helper.requests().map((r) => r.state)).toEqual(["done", "done"]);
+    expect(kites.listenerCount()).toBe(0);
+  });
+
+  it("keeps the call thread's replies read aloud after a second job or handoff on the call thread", async () => {
+    const watchers = createThreadWatchers();
+    const garden = makeThreadStream(makeShell("running"));
+    const script = [
+      '{work in "Garden plan" "seed list"} On it.',
+      // Unreadable reply triggers handOff(), which calls follow("garden") while R1 is running.
+      "",
+      "{told R1} Seed list is ready.",
+    ];
+    const helper = createCallHelper({
+      callThread: { threadId: "garden", title: "Garden plan" },
+      converse: async () => script.shift() ?? "",
+      actions: {
+        start: async () => "thread-1",
+        send: async ({ threadId }) => {
+          garden.watch(watchers, threadId, (outcome) => helper.threadSettled(threadId, outcome));
+        },
+        follow: (threadId) => {
+          garden.watch(watchers, threadId, (outcome) => helper.threadSettled(threadId, outcome));
+        },
+        open: () => {},
+        threads: () => [{ threadId: "garden", title: "Garden plan" }],
+        latestReply: () => null,
+      },
+      announce: () => {},
+      busy: () => false,
+      talk: () => [],
+      now: () => vi.getMockedSystemTime()?.getTime() ?? NOW,
+      clock: () => "9:15 AM",
+    });
+
+    await helper.respond("Check the seed list here", new AbortController().signal);
+    await vi.runAllTicks();
+    expect(helper.owns("garden")).toBe(true);
+
+    // Second job / handoff on the call thread while R1 is still running.
+    const handed = await helper.respond("Also check the compost bin", new AbortController().signal);
+    expect(handed.handoff).toBe(true);
+    expect(garden.listenerCount()).toBe(2);
+
+    // When the run finishes, both watchers report so owns("garden") clears and replies play aloud.
+    garden.setReply("Spoken: Seed list is ready.");
+    garden.push(makeShell("completed"));
+    expect(helper.requests().map((r) => r.state)).toEqual(["done", "done"]);
+    expect(helper.owns("garden")).toBe(false);
+    expect(garden.listenerCount()).toBe(0);
+  });
+
+  it("replaces an earlier watcher only when it is parked on an open question card", () => {
+    const watchers = createThreadWatchers();
+    const stream = makeThreadStream(makeShell("running"));
+    const outcomes: ThreadSettled[] = [];
+    stream.setQuestion("Pick a porch lamp");
+
+    const first = stream.watch(watchers, "thread-1", (o) => outcomes.push(o), "run-1");
+    stream.push(makeShell("waiting", { hasPendingUserInput: true, source: card({ id: "q-1" }) }));
+    expect(first.parkedOnQuestion()).toBe(true);
+    expect(outcomes).toEqual([{ kind: "question", text: "Pick a porch lamp" }]);
+
+    // Voice answer starts a new watcher with pastOpenCard: the parked watcher stops immediately
+    // so dropping q-1 emits no stale question-cleared, and the new watcher reports the final reply.
+    stream.watch(watchers, "thread-1", (o) => outcomes.push(o), null, true);
+    expect(first.parkedOnQuestion()).toBe(false);
+    expect(stream.listenerCount()).toBe(1);
+
+    stream.push(makeShell("running"));
+    stream.setReply("Spoken: Warm brass porch lamp saved.");
+    stream.push(makeShell("completed"));
+    expect(outcomes).toEqual([
+      { kind: "question", text: "Pick a porch lamp" },
+      { kind: "done", text: "Spoken: Warm brass porch lamp saved." },
+    ]);
+    expect(stream.listenerCount()).toBe(0);
   });
 });
