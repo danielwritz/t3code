@@ -8,7 +8,7 @@ import { RuntimeRequestId, ThreadId, type ScopedThreadRef } from "@t3tools/contr
 import { useNavigate } from "@tanstack/react-router";
 import { T, Var, msg, part, plural, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, ClockIcon, ExternalLinkIcon, ShieldAlertIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 import { cn, newMessageId } from "~/lib/utils";
 import { readThreadShell } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
@@ -18,13 +18,17 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import ChatMarkdown from "../ChatMarkdown";
+import { WorkflowCardDesignArea } from "../design-area/WorkflowCardDesignArea";
 import { PickALookChoices } from "../pick-a-look/PickALook";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
+import { INTERACTIVE, opensFromBody, type DesignHandle } from "./cardDesign";
 import {
+  cardDesignQuestion,
+  cardHeading,
   reviseChoiceForNotes,
   workflowDecisionCards,
   type WorkflowDecisionCard,
@@ -33,6 +37,8 @@ import {
 } from "./workflowDecisionCards.logic";
 
 const EMPTY_GROUPS: WorkflowDecisionGroups = { active: [], batched: [], all: [] };
+// The confirm row and the note box keep their own jobs, plain text in them included.
+const CARD_CONTROLS = `${INTERACTIVE}, [data-card-controls]`;
 
 const failureText = (result: {
   readonly cause: Parameters<typeof squashAtomCommandFailure>[0]["cause"];
@@ -112,28 +118,33 @@ export function WorkflowDecisionCardList({
   canAnswer,
   onAnswer,
   onAskBack,
+  design,
 }: {
   readonly cards: ReadonlyArray<WorkflowDecisionCard>;
   readonly canAnswer?: boolean;
   readonly onAnswer?: WorkflowAnswerHandler;
   readonly onAskBack?: WorkflowAskBackHandler;
+  /** Shares one open Design Area with the other Needs you cards. */
+  readonly design?: (key: string) => DesignHandle;
 }) {
   if (cards.length === 0) return null;
   return (
     <>
-      {cards.map((card) =>
-        onAnswer ? (
+      {cards.map((card) => {
+        const handle = design ? { design: design(card.key) } : {};
+        return onAnswer ? (
           <WorkflowDecisionCardSurface
             key={card.key}
             card={card}
             canAnswer={canAnswer ?? true}
             onAnswer={onAnswer}
             {...(onAskBack ? { onAskBack } : {})}
+            {...handle}
           />
         ) : (
-          <WorkflowDecisionCardView key={card.key} card={card} />
-        ),
-      )}
+          <WorkflowDecisionCardView key={card.key} card={card} {...handle} />
+        );
+      })}
     </>
   );
 }
@@ -194,7 +205,13 @@ export function WorkflowBatchedDecisions({
 }
 
 /** Connected card that submits answers via T3's server-stamped `answerWorkflowQuestion` RPC. */
-export function WorkflowDecisionCardView({ card }: { readonly card: WorkflowDecisionCard }) {
+export function WorkflowDecisionCardView({
+  card,
+  design,
+}: {
+  readonly card: WorkflowDecisionCard;
+  readonly design?: DesignHandle;
+}) {
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(card.environmentId),
   );
@@ -208,6 +225,7 @@ export function WorkflowDecisionCardView({ card }: { readonly card: WorkflowDeci
       card={card}
       canAnswer={canAnswer}
       onAskBack={askOwnerThread}
+      {...(design ? { design } : {})}
       onAnswer={async (input) => {
         const result = await answer({ environmentId: card.environmentId, input });
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -225,11 +243,13 @@ export function WorkflowDecisionCardSurface({
   canAnswer,
   onAnswer,
   onAskBack,
+  design: shared,
 }: {
   readonly card: WorkflowDecisionCard;
   readonly canAnswer: boolean;
   readonly onAnswer: WorkflowAnswerHandler;
   readonly onAskBack?: WorkflowAskBackHandler;
+  readonly design?: DesignHandle;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -240,10 +260,23 @@ export function WorkflowDecisionCardSurface({
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
+  // Outside Needs you, such as Saved for later, the card keeps its own open state.
+  const [ownOpen, setOwnOpen] = useState<HTMLElement | null>(null);
+  const titleButton = useRef<HTMLButtonElement>(null);
 
   const askTarget = onAskBack ? card.ownerThread : null;
   const locked = !canAnswer || pendingChoice !== null;
-  const heading = card.ownerTitle ? `${card.ownerTitle} · ${card.title}` : card.title;
+  const heading = cardHeading(card);
+  // The viewer needs the owning thread: its pictures, pages and Open thread all come from it.
+  const design: DesignHandle | null =
+    card.ownerThread === null
+      ? null
+      : (shared ?? { open: ownOpen, onOpen: setOwnOpen, onClose: () => setOwnOpen(null) });
+  const openFromBody = (event: MouseEvent<HTMLDivElement>) => {
+    if (design && titleButton.current && opensFromBody(event, CARD_CONTROLS)) {
+      design.onOpen(titleButton.current);
+    }
+  };
 
   const submit = async (choice: WorkflowDecisionChoice, reasonOverride?: string) => {
     if (locked || inFlight.current) return;
@@ -314,8 +347,26 @@ export function WorkflowDecisionCardSurface({
         card.clickOnly ? "border-warning/60" : "border-border",
       )}
     >
-      <div className="flex items-center gap-2 px-3 pt-2">
-        <p className="min-w-0 flex-1 truncate font-medium">{heading}</p>
+      <div className="flex items-start gap-2 px-3 pt-2">
+        <div className="min-w-0 flex-1">
+          {heading.owner !== null ? (
+            <p className="truncate text-2xs text-muted-foreground">{heading.owner}</p>
+          ) : null}
+          {design ? (
+            <button
+              ref={titleButton}
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={design.open !== null}
+              className="cursor-pointer rounded-sm text-start font-medium break-words outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+              onClick={(event) => design.onOpen(event.currentTarget)}
+            >
+              {heading.title}
+            </button>
+          ) : (
+            <p className="font-medium break-words">{heading.title}</p>
+          )}
+        </div>
         {card.ownerThread ? (
           <InlineButton
             tone="muted"
@@ -331,193 +382,229 @@ export function WorkflowDecisionCardSurface({
         ) : null}
       </div>
 
-      {card.clickOnly ? (
-        <div className="mt-1.5 flex items-center gap-1.5 px-3 text-2xs font-medium text-warning-foreground">
-          <ShieldAlertIcon aria-hidden className="size-3.5 shrink-0" />
-          <T>One-way action · click to confirm in T3</T>
-        </div>
-      ) : null}
-
-      {card.rejectedAttempts > 0 ? (
-        <p className="mt-1 px-3 text-2xs text-destructive">
-          {gt`${plural(
-            { count: card.rejectedAttempts },
-            {
-              one: part`Blocked ${{ count: card.rejectedAttempts }} unauthorized agent answer attempt.`,
-              other: part`Blocked ${{ count: card.rejectedAttempts }} unauthorized agent answer attempts.`,
-            },
-          )}`}
-        </p>
-      ) : null}
-
-      {card.body ? (
-        <div className="px-3 pt-1.5 text-foreground/85">
-          <ChatMarkdown
-            text={card.body}
-            cwd={undefined}
-            threadRef={card.ownerThread ?? undefined}
-            className="text-xs"
-          />
-        </div>
-      ) : null}
-
-      {card.links.length > 0 ? (
-        <div className="mt-1.5 flex flex-wrap gap-2 px-3">
-          {card.links.map((link) => (
-            <a
-              key={link.url}
-              href={link.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground hover:underline"
-            >
-              {link.label}
-              <ExternalLinkIcon aria-hidden className="size-3" />
-            </a>
-          ))}
-        </div>
-      ) : null}
-
-      {canRenderPickALook && card.looks ? (
-        <PickALookChoices
-          looks={card.looks}
-          requestId={RuntimeRequestId.make(`workflow:${card.runId}:${card.waitName}`)}
-          questionId={card.waitName}
-          question={card.title}
-          thread={lookThread}
-          disabled={locked}
-          onChoose={(value) => {
-            const match = card.choices.find((choice) => choice.value === value);
-            if (match) handleChoiceClick(match);
-          }}
-          onSendNotes={(notesText) => {
-            // One-way cards never auto-submit from picture notes; fill the note box only.
-            const revise = card.clickOnly ? null : reviseChoiceForNotes(card.choices);
-            if (revise) {
-              void submit(revise, notesText);
-            } else {
-              setReason(notesText);
-            }
-          }}
-        />
-      ) : (
-        <div className="flex flex-col gap-1.5 px-3 pt-2 pb-2">
-          <div className="flex flex-wrap gap-1.5">
-            {card.choices.map((choice) => {
-              const isArmed = armedChoice?.value === choice.value;
-              const isPending = pendingChoice === choice.value;
-              // Never pre-highlight a recommended choice on one-way / click-only cards.
-              const showRecommended = !card.clickOnly && choice.recommended;
-              return (
-                <Button
-                  key={choice.value}
-                  size="xs"
-                  variant={isArmed ? "warning-outline" : showRecommended ? "default" : "outline"}
-                  aria-pressed={isArmed}
-                  disabled={locked}
-                  onClick={() => handleChoiceClick(choice)}
-                >
-                  {isPending ? <Spinner className="size-3" /> : null}
-                  <span>{choice.value}</span>
-                  {showRecommended ? (
-                    <Badge variant="info" size="sm">
-                      <T>Recommended</T>
-                    </Badge>
-                  ) : null}
-                </Button>
-              );
-            })}
+      <div className={design ? "cursor-pointer" : undefined} onClick={openFromBody}>
+        {card.clickOnly ? (
+          <div className="mt-1.5 flex items-center gap-1.5 px-3 text-2xs font-medium text-warning-foreground">
+            <ShieldAlertIcon aria-hidden className="size-3.5 shrink-0" />
+            <T>One-way action · click to confirm in T3</T>
           </div>
-          {card.choices.some((c) => c.description !== null) ? (
-            <ul className="flex flex-col gap-0.5 text-2xs text-muted-foreground">
-              {card.choices
-                .filter((c) => c.description !== null)
-                .map((c) => (
-                  <li key={c.value}>
-                    <span className="font-medium text-foreground/80">{c.value}:</span>{" "}
-                    {c.description}
-                  </li>
-                ))}
-            </ul>
-          ) : null}
-        </div>
-      )}
+        ) : null}
 
-      {armedChoice !== null ? (
-        <div
-          role="group"
-          aria-label={gt`Confirm one-way choice`}
-          className="mx-3 mb-2 flex flex-wrap items-center gap-2 rounded-md border border-warning/60 bg-warning/10 px-2.5 py-2"
-        >
-          <span className="min-w-0 flex-1 text-xs font-medium text-foreground">
-            <T>
-              Confirm <Var>{armedChoice.value}</Var>?
-            </T>
-          </span>
-          <Button
-            size="xs"
-            variant="outline"
+        {card.rejectedAttempts > 0 ? (
+          <p className="mt-1 px-3 text-2xs text-destructive">
+            {gt`${plural(
+              { count: card.rejectedAttempts },
+              {
+                one: part`Blocked ${{ count: card.rejectedAttempts }} unauthorized agent answer attempt.`,
+                other: part`Blocked ${{ count: card.rejectedAttempts }} unauthorized agent answer attempts.`,
+              },
+            )}`}
+          </p>
+        ) : null}
+
+        {card.body ? (
+          <div className="px-3 pt-1.5 text-foreground/85">
+            <ChatMarkdown
+              text={card.body}
+              cwd={undefined}
+              threadRef={card.ownerThread ?? undefined}
+              className="text-xs"
+            />
+          </div>
+        ) : null}
+
+        {card.links.length > 0 ? (
+          <div className="mt-1.5 flex flex-wrap gap-2 px-3">
+            {card.links.map((link) => (
+              <a
+                key={link.url}
+                href={link.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground hover:underline"
+              >
+                {link.label}
+                <ExternalLinkIcon aria-hidden className="size-3" />
+              </a>
+            ))}
+          </div>
+        ) : null}
+
+        {canRenderPickALook && card.looks ? (
+          <PickALookChoices
+            looks={card.looks}
+            requestId={RuntimeRequestId.make(`workflow:${card.runId}:${card.waitName}`)}
+            questionId={card.waitName}
+            question={card.title}
+            thread={lookThread}
             disabled={locked}
-            onClick={() => setArmedChoice(null)}
-          >
-            <T>Cancel</T>
-          </Button>
-          <Button size="xs" disabled={locked} onClick={() => void submit(armedChoice)}>
-            <T>Confirm</T>
-          </Button>
-        </div>
-      ) : null}
+            onChoose={(value) => {
+              const match = card.choices.find((choice) => choice.value === value);
+              if (match) handleChoiceClick(match);
+            }}
+            onSendNotes={(notesText) => {
+              // One-way cards never auto-submit from picture notes; fill the note box only.
+              const revise = card.clickOnly ? null : reviseChoiceForNotes(card.choices);
+              if (revise) {
+                void submit(revise, notesText);
+              } else {
+                setReason(notesText);
+              }
+            }}
+          />
+        ) : (
+          <div className="flex flex-col gap-1.5 px-3 pt-2 pb-2">
+            <div className="flex flex-wrap gap-1.5">
+              {card.choices.map((choice) => {
+                const isArmed = armedChoice?.value === choice.value;
+                const isPending = pendingChoice === choice.value;
+                // Never pre-highlight a recommended choice on one-way / click-only cards.
+                const showRecommended = !card.clickOnly && choice.recommended;
+                return (
+                  <Button
+                    key={choice.value}
+                    size="xs"
+                    variant={isArmed ? "warning-outline" : showRecommended ? "default" : "outline"}
+                    aria-pressed={isArmed}
+                    disabled={locked}
+                    onClick={() => handleChoiceClick(choice)}
+                  >
+                    {isPending ? <Spinner className="size-3" /> : null}
+                    <span>{choice.value}</span>
+                    {showRecommended ? (
+                      <Badge variant="outline" size="sm">
+                        <T>Recommended</T>
+                      </Badge>
+                    ) : null}
+                  </Button>
+                );
+              })}
+            </div>
+            {card.choices.some((c) => c.description !== null) ? (
+              <ul className="flex flex-col gap-0.5 text-2xs text-muted-foreground">
+                {card.choices
+                  .filter((c) => c.description !== null)
+                  .map((c) => (
+                    <li key={c.value}>
+                      <span className="font-medium text-foreground/80">{c.value}:</span>{" "}
+                      {c.description}
+                    </li>
+                  ))}
+              </ul>
+            ) : null}
+          </div>
+        )}
 
-      <div className="px-3 pb-2">
-        <Textarea
-          size="sm"
-          rows={1}
-          value={reason}
-          placeholder={
-            askTarget === null
-              ? gt`Optional note · goes with your choice`
-              : gt`Optional note, or a question for the thread`
-          }
-          aria-label={gt`Note for ${{ title: card.title }}`}
-          disabled={locked}
-          readOnly={asking}
-          onChange={(event) => {
-            setReason(event.currentTarget.value);
-            setSentTo(null);
-          }}
-          onKeyDown={(event) => {
-            if (askTarget === null || event.key !== "Enter") return;
-            if (event.shiftKey || event.nativeEvent.isComposing) return;
-            event.preventDefault();
-            void askBack();
-          }}
-        />
-        {askTarget !== null ? (
-          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+        {armedChoice !== null ? (
+          <div
+            role="group"
+            data-card-controls
+            aria-label={gt`Confirm one-way choice`}
+            className="mx-3 mb-2 flex flex-wrap items-center gap-2 rounded-md border border-warning/60 bg-warning/10 px-2.5 py-2"
+          >
+            <span className="min-w-0 flex-1 text-xs font-medium text-foreground">
+              <T>
+                Confirm <Var>{armedChoice.value}</Var>?
+              </T>
+            </span>
             <Button
               size="xs"
               variant="outline"
-              disabled={asking || reason.trim() === ""}
-              onClick={() => void askBack()}
+              disabled={locked}
+              onClick={() => setArmedChoice(null)}
             >
-              {asking ? <Spinner className="size-3" /> : null}
-              <T>Ask back</T>
+              <T>Cancel</T>
             </Button>
-            {sentTo !== null ? (
-              <span role="status" className="text-2xs text-muted-foreground">
-                <T>
-                  Sent to <Var>{sentTo}</Var>
-                </T>
-              </span>
-            ) : null}
+            <Button size="xs" disabled={locked} onClick={() => void submit(armedChoice)}>
+              <T>Confirm</T>
+            </Button>
           </div>
+        ) : null}
+
+        <div className="px-3 pb-2" data-card-controls>
+          <Textarea
+            size="sm"
+            rows={1}
+            value={reason}
+            placeholder={
+              askTarget === null
+                ? gt`Optional note · goes with your choice`
+                : gt`Optional note, or a question for the thread`
+            }
+            aria-label={gt`Note for ${{ title: card.title }}`}
+            disabled={locked}
+            readOnly={asking}
+            onChange={(event) => {
+              setReason(event.currentTarget.value);
+              setSentTo(null);
+            }}
+            onKeyDown={(event) => {
+              if (askTarget === null || event.key !== "Enter") return;
+              if (event.shiftKey || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              void askBack();
+            }}
+          />
+          {askTarget !== null ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={asking || reason.trim() === ""}
+                onClick={() => void askBack()}
+              >
+                {asking ? <Spinner className="size-3" /> : null}
+                <T>Ask back</T>
+              </Button>
+              {sentTo !== null ? (
+                <span role="status" className="text-2xs text-muted-foreground">
+                  <T>
+                    Sent to <Var>{sentTo}</Var>
+                  </T>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        {error !== null ? (
+          <p role="alert" className="px-3 pb-2 text-destructive">
+            {error}
+          </p>
         ) : null}
       </div>
 
-      {error !== null ? (
-        <p role="alert" className="px-3 pb-2 text-destructive">
-          {error}
-        </p>
+      {design?.open && card.ownerThread ? (
+        <WorkflowCardDesignArea
+          thread={card.ownerThread}
+          from={design.open}
+          onClose={design.onClose}
+          askedAt={card.askedAt}
+          body={card.body}
+          asker={heading.owner ?? card.ownerTitle ?? heading.title}
+          requestId={RuntimeRequestId.make(`workflow:${card.runId}:${card.waitName}`)}
+          questions={[cardDesignQuestion(card, gt`Decision`)]}
+          index={0}
+          selected={pendingChoice === null ? [] : [pendingChoice]}
+          typed=""
+          canAdvance={false}
+          isLast
+          // One-way cards are answered on the card only, with its Confirm step.
+          disabled={locked || card.clickOnly}
+          error={error}
+          onPick={(value) => {
+            const match = card.choices.find((choice) => choice.value === value);
+            if (match && !card.clickOnly) handleChoiceClick(match);
+          }}
+          onNext={() => {}}
+          onBack={() => {}}
+          onType={() => {}}
+          onSendNotes={(notesText) => {
+            const revise = card.clickOnly ? null : reviseChoiceForNotes(card.choices);
+            if (revise) void submit(revise, notesText);
+            else setReason(notesText);
+          }}
+        />
       ) : null}
     </section>
   );

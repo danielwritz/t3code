@@ -98,6 +98,7 @@ import {
   type RequestNotice,
   type SnoozedNeed,
 } from "./everythingRequests.logic";
+import { opensFromBody, type DesignHandle } from "./cardDesign";
 import {
   useWorkflowDecisionCards,
   WorkflowBatchedDecisions,
@@ -264,7 +265,14 @@ export function EverythingNeeds({ needs }: { needs: ReturnType<typeof useEveryth
   return (
     <BackgroundThreadContext value>
       <div className="flex flex-col gap-2 text-xs" data-everything-needs>
-        <WorkflowDecisionCardList cards={needs.workflowDecisions.active} />
+        <WorkflowDecisionCardList
+          cards={needs.workflowDecisions.active}
+          design={(key) => ({
+            open: open?.key === key ? open.from : null,
+            onOpen: (from) => setOpen({ key, from }),
+            onClose: () => setOpen(null),
+          })}
+        />
         {needs.cards.map((card) => {
           const key = cardKey(card);
           return (
@@ -369,14 +377,6 @@ function NoticeCard({ notice }: { notice: RequestNotice }) {
   );
 }
 
-/** Where a card's design area is: open beside the panel, or closed. */
-interface DesignHandle {
-  /** The card's title while its area is open. */
-  readonly open: HTMLElement | null;
-  readonly onOpen: (from: HTMLElement) => void;
-  readonly onClose: () => void;
-}
-
 function RequestCardView({ card, design }: { card: RequestCard; design: DesignHandle }) {
   return card.kind === "approval" ? (
     <ApprovalCard card={card} design={design} />
@@ -384,8 +384,6 @@ function RequestCardView({ card, design }: { card: RequestCard; design: DesignHa
     <QuestionCard card={card} design={design} />
   );
 }
-
-const INTERACTIVE = "button, a, input, textarea, select, label, [role=button], [contenteditable]";
 
 function CardFrame({
   card,
@@ -401,13 +399,8 @@ function CardFrame({
   const navigate = useNavigate();
   const title = useRef<HTMLButtonElement>(null);
   const name = card.owner ? `${card.owner.title} · ${card.title}` : card.title;
-  // A click on the card's text opens it big; its buttons, fields and links keep their own jobs.
   const openFromBody = (event: MouseEvent<HTMLDivElement>) => {
-    const target = event.target as Element;
-    if (!design || event.defaultPrevented || !title.current) return;
-    if (!event.currentTarget.contains(target) || target.closest(INTERACTIVE)) return;
-    if (target.ownerDocument.getSelection()?.toString()) return;
-    design.onOpen(title.current);
+    if (design && title.current && opensFromBody(event)) design.onOpen(title.current);
   };
   return (
     <section aria-label={label} className="rounded-lg border border-border bg-background">

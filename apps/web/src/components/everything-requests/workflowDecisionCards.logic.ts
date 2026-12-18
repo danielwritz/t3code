@@ -222,3 +222,54 @@ export function reviseChoiceForNotes(
     null
   );
 }
+
+const TITLE_NOISE = /[\s:,·-]+/;
+const titleWords = (text: string) => text.toLowerCase().split(TITLE_NOISE).filter(Boolean);
+const startsWithWords = (long: ReadonlyArray<string>, short: ReadonlyArray<string>) =>
+  short.length <= long.length && short.every((word, at) => long[at] === word);
+
+/** The card's header: a muted owner line only when it says something the title does not. */
+export function cardHeading(card: Pick<WorkflowDecisionCard, "title" | "ownerTitle">): {
+  readonly owner: string | null;
+  readonly title: string;
+} {
+  if (card.ownerTitle === null) return { owner: null, title: card.title };
+  const owner = titleWords(card.ownerTitle);
+  const title = titleWords(card.title);
+  if (
+    owner.join("") === title.join("") ||
+    startsWithWords(owner, title) ||
+    startsWithWords(title, owner)
+  ) {
+    return {
+      owner: null,
+      title: card.ownerTitle.length > card.title.length ? card.ownerTitle : card.title,
+    };
+  }
+  return { owner: card.ownerTitle, title: card.title };
+}
+
+/** The card as one question for the Design Area; its own picture previews ride on each option. */
+export function cardDesignQuestion(card: WorkflowDecisionCard, header: string) {
+  return {
+    id: card.waitName,
+    header,
+    question: card.title,
+    multiSelect: false,
+    allowCustomAnswer: false,
+    options: card.choices.map((choice) => {
+      const look = card.looks?.find((entry) => entry.value === choice.value);
+      const preview =
+        look && choice.preview !== null && !MARKDOWN_IMAGE.test(choice.preview)
+          ? `![${look.alt}](<${choice.preview}>)`
+          : choice.preview;
+      return {
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- the marker designModel reads; never shown
+        label: choice.recommended ? `${choice.value} (Recommended)` : choice.value,
+        description: choice.description ?? "",
+        value: choice.value,
+        ...(preview === null ? {} : { preview }),
+      };
+    }),
+  };
+}

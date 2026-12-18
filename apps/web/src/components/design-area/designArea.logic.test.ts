@@ -1,6 +1,7 @@
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { arrowStep, designModel, designViews, turnBefore } from "./designArea.logic";
+import { arrowStep, designModel, designViews, turnBefore, turnBeforeAt } from "./designArea.logic";
 
 const question = (labels: string[], header = "Lamp") => ({
   header,
@@ -449,4 +450,36 @@ it("steps Left and Right through the shown items, wrapping, but not with a modif
   for (const held of ["ctrlKey", "altKey", "shiftKey", "metaKey"] as const) {
     expect(arrowStep(key("ArrowRight", { [held]: true }), 0, 3)).toBeNull();
   }
+});
+
+describe("turnBeforeAt", () => {
+  const at = (minute: number) => DateTime.makeUnsafe(Date.UTC(2026, 11, 18, 12, minute));
+  const reply = (id: string, runId: string, minute: number) => ({
+    item: { type: "assistant_message", id, runId, startedAt: at(minute) },
+  });
+  const texts: Record<string, string> = {
+    old: "From the morning turn",
+    shown: "![Door A](https://example.com/a.png)",
+    after: "A later chat",
+  };
+  const textOf = (id: string) => texts[id] ?? null;
+  const asked = Date.UTC(2026, 11, 18, 12, 10);
+
+  it("reads the last turn that started by the card, up to the card", () => {
+    expect(
+      turnBeforeAt(
+        [reply("old", "run-1", 1), reply("shown", "run-2", 9), reply("after", "run-3", 20)],
+        asked,
+        textOf,
+      ),
+    ).toEqual([{ kind: "text", text: texts.shown }]);
+  });
+
+  it("finds nothing when every turn started after the card", () => {
+    expect(turnBeforeAt([reply("after", "run-3", 20)], asked, textOf)).toEqual([]);
+  });
+
+  it("finds nothing in an empty thread", () => {
+    expect(turnBeforeAt([], asked, textOf)).toEqual([]);
+  });
 });
