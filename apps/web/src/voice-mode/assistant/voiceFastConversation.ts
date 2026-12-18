@@ -304,6 +304,7 @@ export function createFastConversation(deps: FastConversationDeps) {
           who: entry.role === "user" ? ("user" as const) : ("helper" as const),
           text: entry.text,
           atMs: wallClock() - now() + entry.atMs,
+          key: entry.atMs,
           ...(entry.spokenChars === undefined ? {} : { heardChars: entry.spokenChars }),
         })),
       now: wallClock,

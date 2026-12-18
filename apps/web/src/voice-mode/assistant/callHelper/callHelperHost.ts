@@ -13,12 +13,14 @@ import {
   type MessageId,
   isListedThreadLineage,
   type ModelSelection,
+  type OrchestrationV2ConversationMessage,
   type RuntimeMode,
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import * as DateTime from "effect/DateTime";
 
 import { newMessageId, newThreadId } from "../../../lib/utils";
 import { resolveProjectDefaultProviderModelSelection } from "../../../providerInstances";
@@ -30,13 +32,20 @@ import {
   environmentThreadShells,
   threadEnvironment,
 } from "../../../state/threads";
+import {
+  type ScreenThreadState,
+  useScreenThreadStore,
+} from "../../../screenThread/screenThreadState";
 import { DEFAULT_INTERACTION_MODE } from "../../../types";
+import { isDirectAudioBoilerplateText, withoutVoiceCallNotes } from "../../voiceMessageFormat";
 import type { CallHelperHost } from "../voiceFastConversation";
 import { matchThreadName, readVoiceEverythingRef } from "../../voiceCallIntents";
 import type { CallHelperThread, LookSettled, ThreadSettled } from "./callHelper";
+import type { ScreenNow, TypedLine } from "./callHelperBoard";
 import {
   changesWork,
   forgetSecondLookRun,
+  isSecondLookNote,
   markSecondLookRun,
   probeSecondLookRun,
   secondLookRuns,
@@ -401,6 +410,48 @@ function watchMessageRun(
   return stop;
 }
 
+type TypedSource = Pick<
+  OrchestrationV2ConversationMessage,
+  "id" | "role" | "text" | "createdBy" | "createdAt" | "scheduledTaskId" | "senderThreadId"
+>;
+
+/** A spoken turn on a helper call always carries this note; a typed one never does. */
+const SPOKEN_TURN = /(^|\n)\[Voice call context:/;
+const HELPER_BRIEF = /^\s*\[Voice call request /;
+const TYPED_LINES = 3;
+const TYPED_CHARS = 300;
+
+/**
+ * What the user typed into the call's thread since `sinceMs`: never the helper's own briefs,
+ * second looks or relayed words (`ours`), never spoken turns, agents or scheduled tasks.
+ */
+export function typedSince(
+  messages: ReadonlyArray<TypedSource>,
+  sinceMs: number,
+  ours: ReadonlySet<string>,
+): TypedLine[] {
+  return messages
+    .flatMap((m): TypedLine[] => {
+      if (m.role !== "user" || m.createdBy !== "user" || ours.has(m.id)) return [];
+      if (m.scheduledTaskId !== undefined || m.senderThreadId !== undefined) return [];
+      const atMs = DateTime.toEpochMillis(m.createdAt);
+      if (atMs < sinceMs) return [];
+      if (SPOKEN_TURN.test(m.text) || isDirectAudioBoilerplateText(m.text)) return [];
+      if (HELPER_BRIEF.test(m.text) || isSecondLookNote(m.text)) return [];
+      const text = plain(withoutVoiceCallNotes(m.text)).replace(/\s+/g, " ").trim();
+      if (!text) return [];
+      const cut = text.length > TYPED_CHARS ? `${text.slice(0, TYPED_CHARS - 1)}…` : text;
+      return [{ text: cut, atMs }];
+    })
+    .slice(-TYPED_LINES);
+}
+
+/** The screen as the helper's board names it: titles only, never message text. */
+export const screenNow = (state: ScreenThreadState | null): ScreenNow | null =>
+  state
+    ? { title: state.kind === "thread" ? plain(state.title) : null, front: state.visible }
+    : null;
+
 /** The real host: one per call, closed with it. */
 export const appCallHelperHost =
   (open: (ref: ScopedThreadRef) => void): CallHelperHost =>
@@ -409,6 +460,8 @@ export const appCallHelperHost =
     const callRef = scopeThreadRef(environmentId, ThreadId.make(call.threadId));
     const hub = isHubCall(callRef, readVoiceEverythingRef());
     const watches = new Set<() => void>();
+    /** Messages this host sent itself: never shown back as typed by the user. */
+    const ours = new Set<string>();
     const watch = (ref: ScopedThreadRef, baseline: string | null) => {
       const stop = watchTurn(ref, baseline, (outcome) => {
         watches.delete(stop);
@@ -457,10 +510,12 @@ export const appCallHelperHost =
         if (!shell) throw new Error("That thread is not loaded.");
         const plan = sendPlan(shell, stop);
         if (!stop) watch(ref, plan.baselineRunId);
+        const messageId = newMessageId();
+        ours.add(messageId);
         await run(threadEnvironment.startTurn, {
           environmentId,
           input: {
-            ...sendTurnInput(shell, text, newMessageId(), new Date().toISOString()),
+            ...sendTurnInput(shell, text, messageId, new Date().toISOString()),
             dispatchMode: plan.dispatchMode,
           },
         });
@@ -469,6 +524,7 @@ export const appCallHelperHost =
         const shell = readThreadShell(callRef);
         if (!shell) throw new Error("The call's thread is not loaded.");
         const messageId = newMessageId();
+        ours.add(messageId);
         let stop: () => void = () => {};
         const settledTurn = new Promise<LookSettled>((resolve) => {
           stop = watchMessageRun(callRef, messageId, (outcome) => {
@@ -531,6 +587,11 @@ export const appCallHelperHost =
         );
         return text?.trim() ? plain(text.trim()) : null;
       },
+      typed(sinceMs) {
+        const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(callRef));
+        return thread ? typedSince(thread.projection.messages, sinceMs, ours) : [];
+      },
+      screen: () => screenNow(useScreenThreadStore.getState().current),
       close() {
         for (const stop of watches) stop();
         watches.clear();
