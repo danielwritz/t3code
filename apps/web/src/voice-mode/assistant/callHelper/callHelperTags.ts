@@ -1,0 +1,152 @@
+// Fork-only: reads the call helper's curly tags, as the Call Lab does. The server hands back the
+// model's own text, so a later change to these rules needs no new server.
+
+export type HelperTag =
+  | { readonly kind: "work-in"; readonly thread: string; readonly ref: string }
+  | { readonly kind: "work-new"; readonly ref: string; readonly under?: string }
+  | { readonly kind: "work-same"; readonly ref: string; readonly text?: string }
+  | { readonly kind: "stop" | "resume" | "open"; readonly ref: string }
+  | { readonly kind: "ask" | "hold" | "silent" | "quiet" };
+
+const Q = String.raw`["“]([^"”]*)["”]`;
+const id = (s: string | undefined) => (s ?? "").toUpperCase();
+const text = (s: string | undefined) => (s ?? "").trim();
+
+const FORMS: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => HelperTag]> = [
+  [
+    new RegExp(String.raw`^work\s+in\s+${Q}\s+${Q}$`, "i"),
+    (m) => ({ kind: "work-in", thread: text(m[1]), ref: text(m[2]) }),
+  ],
+  [
+    new RegExp(String.raw`^work\s+new\s+${Q}(?:\s+under\s+(R\d+))?$`, "i"),
+    (m) => ({ kind: "work-new", ref: text(m[1]), ...(m[2] ? { under: id(m[2]) } : {}) }),
+  ],
+  [/^work\s+new\s+([^"“”{}]+?)$/i, (m) => ({ kind: "work-new", ref: text(m[1]) })],
+  [
+    new RegExp(String.raw`^work\s+same\s+(R\d+)\s+${Q}$`, "i"),
+    (m) => ({ kind: "work-same", ref: id(m[1]), text: text(m[2]) }),
+  ],
+  [/^work\s+same\s+(R\d+)$/i, (m) => ({ kind: "work-same", ref: id(m[1]) })],
+  [/^stop\s+(R\d+)$/i, (m) => ({ kind: "stop", ref: id(m[1]) })],
+  [/^resume\s+(R\d+)$/i, (m) => ({ kind: "resume", ref: id(m[1]) })],
+  [new RegExp(String.raw`^open\s+${Q}$`, "i"), (m) => ({ kind: "open", ref: text(m[1]) })],
+  [/^open\s+([^"“”{}]+?)$/i, (m) => ({ kind: "open", ref: text(m[1]) })],
+  [
+    /^(ask|hold|silent|quiet)$/i,
+    (m) => ({ kind: (m[1] ?? "").toLowerCase() as "ask" | "hold" | "silent" | "quiet" }),
+  ],
+];
+
+/** Every action tag in `raw`, in order. News tags are read by `readNewsTags`. */
+export function readTags(raw: string): HelperTag[] {
+  const tags: HelperTag[] = [];
+  for (const m of raw.matchAll(/\{\s*([^{}]*?)\s*\}/g)) {
+    for (const [re, make] of FORMS) {
+      const hit = re.exec(m[1] ?? "");
+      if (hit) {
+        tags.push(make(hit));
+        break;
+      }
+    }
+  }
+  return tags;
+}
+
+export interface NewsTags {
+  readonly told: string[];
+  readonly asks: string[];
+  readonly answers: Array<{ readonly req: string; readonly text: string }>;
+  readonly reads: string[];
+  later: boolean;
+}
+
+const ids = (s: string | undefined) => (s?.match(/R\d+/gi) ?? []).map(id);
+
+/** `{told R2}`, `{ask R2 R3}`, `{answer R2 "…"}`, `{read R2}` and `{later}`. */
+export function readNewsTags(raw: string): NewsTags {
+  const out: NewsTags = { told: [], asks: [], answers: [], reads: [], later: false };
+  for (const m of raw.matchAll(/\{\s*([^{}]*?)\s*\}/g)) {
+    const t = m[1] ?? "";
+    let x: RegExpExecArray | null;
+    if ((x = /^told\s+((?:R\d+[\s,]*)+)$/i.exec(t))) out.told.push(...ids(x[1]));
+    else if ((x = /^ask\s+((?:R\d+[\s,]*)+)$/i.exec(t))) out.asks.push(...ids(x[1]));
+    else if ((x = /^answer\s+(R\d+)\s+["“]([^"”]*)["”]$/i.exec(t)))
+      out.answers.push({ req: id(x[1]), text: x[2] ?? "" });
+    else if ((x = /^read\s+(R\d+)$/i.exec(t))) out.reads.push(id(x[1]));
+    else if (/^later$/i.test(t)) out.later = true;
+  }
+  return out;
+}
+
+/** The words to say: the reply without its tags. */
+export const spokenPart = (raw: string) =>
+  raw
+    .replace(/\{[^}]*\}/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Past this many words a reply is not speech: it keeps its tags and says its first sentence. */
+export const SPOKEN_WORD_LIMIT = 60;
+
+const ASK_TO_SEE =
+  /\b(open|show|take (?:me|us)|bring (?:me|us|up)|pull up|go (?:back )?to|switch to|jump to|let me see|can i see|look at)\b/i;
+const OPEN_WORDS = /\b(open|show|take me|go to|switch to|bring up|pull up|look at)\b/i;
+const wordsOf = (t: string) => t.toLowerCase().match(/[a-z]{3,}/g) ?? [];
+const near = (a: string, b: string) => {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i += 1;
+  return (
+    a.slice(i + 1) === b.slice(i + 1) ||
+    a.slice(i + 1) === b.slice(i) ||
+    a.slice(i) === b.slice(i + 1)
+  );
+};
+const soundsNamed = (name: string, utterance: string) => {
+  if (!OPEN_WORDS.test(utterance)) return false;
+  const said = wordsOf(utterance);
+  return wordsOf(name)
+    .filter((w) => w !== "thread")
+    .some((w) => said.some((u) => near(w, u)));
+};
+
+export interface HelperRead {
+  readonly tags: HelperTag[];
+  readonly speech: string;
+  /** Set when the reply cannot be used as it is; the caller decides what happens instead. */
+  readonly guard?: "tag spoken as words" | "too long";
+  /** An open the words did not ask for was dropped; the line says so instead of the claim. */
+  readonly openDropped?: { readonly claimed: string; readonly name: string };
+}
+
+/**
+ * The reply as the call uses it. An open stands only when the words ask to see something and it
+ * names a thread that exists, or one word of the name sounds like the user's. After the helper's
+ * own "which one?", a bare name opens.
+ */
+export function readReply(
+  raw: string,
+  utterance: string,
+  input: { readonly afterAsk: boolean; readonly names: ReadonlyArray<string> },
+): HelperRead {
+  const all = readTags(raw);
+  const speech = spokenPart(raw);
+  if (/^\W*(work (new|same|in)|new "|in "|same R\d|stop R\d|open ")/i.test(speech))
+    return { tags: all, speech: "", guard: "tag spoken as words" };
+  if (speech.split(/\s+/).length > SPOKEN_WORD_LIMIT)
+    return { tags: all, speech, guard: "too long" };
+  const asked = (name: string) =>
+    input.afterAsk ||
+    (ASK_TO_SEE.test(utterance) &&
+      (input.names.some((n) => n.toLowerCase() === name.toLowerCase()) ||
+        soundsNamed(name, utterance)));
+  const tags = all.filter((tag) => tag.kind !== "open" || asked(tag.ref));
+  const dropped = all.find((tag) => tag.kind === "open" && !tags.includes(tag));
+  if (!dropped || dropped.kind !== "open") return { tags, speech };
+  return {
+    tags,
+    speech: `I stayed here. Say "open ${dropped.ref}" to see it.`,
+    openDropped: { claimed: speech, name: dropped.ref },
+  };
+}

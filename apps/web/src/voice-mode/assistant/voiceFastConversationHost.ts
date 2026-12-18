@@ -5,7 +5,7 @@ import {
   setEnvironmentVoiceSession,
 } from "@t3tools/client-runtime/voice-input";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 
 import { randomUUID } from "../../lib/utils";
 import { bindVoiceThreadStatus } from "../../rpc/voiceThreadStatus";
@@ -15,14 +15,17 @@ import { readPreparedConnection } from "../../state/session";
 import { recordConverse, traceCall, traceTiming } from "../recording/evaluation";
 import { useVoiceModeStore } from "../voiceModeStore";
 import type { VoiceNarrationQueue } from "../voiceNarrationQueue";
+import { appCallHelperHost } from "./callHelper/callHelperHost";
 import { createFastConversation } from "./voiceFastConversation";
 import { createNarrationSpeaker } from "./voiceNarrationSpeaker";
 import { withCurrentGroup } from "./voiceStatusPort";
 
 export function createAppFastConversation(
   queue: Pick<VoiceNarrationQueue, "enqueue" | "stopThread" | "onStop">,
+  openThread: (ref: ScopedThreadRef) => void = () => {},
 ) {
   return createFastConversation({
+    callHelper: appCallHelperHost(openThread),
     converse: recordConverse((environmentId, payload, signal) => {
       const prepared = readPreparedConnection(environmentId as EnvironmentId);
       if (!prepared) return Promise.reject(new Error("Environment is disconnected."));

@@ -3,7 +3,12 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 interface FastConversationConfig {
-  readonly environment: { readonly capabilities: { readonly voiceFastConversation?: number } };
+  readonly environment: {
+    readonly capabilities: {
+      readonly voiceFastConversation?: number;
+      readonly voiceCallHelper?: number;
+    };
+  };
 }
 
 interface FastConversationSession {
@@ -17,15 +22,26 @@ export function supportsFastConversation(config: FastConversationConfig | null |
   return config?.environment.capabilities.voiceFastConversation === 1;
 }
 
-/** The open calls the fast conversation may answer, in call order. */
+/** The server can run the call helper, which starts and steers threads during a call. */
+export function supportsCallHelper(config: FastConversationConfig | null | undefined) {
+  return supportsFastConversation(config) && config?.environment.capabilities.voiceCallHelper === 1;
+}
+
+/**
+ * The open calls the fast conversation may answer, in call order. `callHelper` is the user's
+ * choice; a call uses the helper only when its server has it too.
+ */
 export function fastConversationCalls(input: {
   readonly sessionOrder: ReadonlyArray<string>;
   readonly sessions: Readonly<Record<string, FastConversationSession | undefined>>;
   readonly configs: ReadonlyMap<EnvironmentId, FastConversationConfig>;
+  readonly callHelper?: boolean;
 }) {
   return input.sessionOrder.flatMap((callId) => {
     const session = input.sessions[callId];
-    return session && supportsFastConversation(input.configs.get(session.threadRef.environmentId))
+    if (!session) return [];
+    const config = input.configs.get(session.threadRef.environmentId);
+    return supportsFastConversation(config)
       ? [
           {
             callId,
@@ -33,6 +49,7 @@ export function fastConversationCalls(input: {
             threadId: session.threadRef.threadId,
             title: session.title,
             muted: session.muted,
+            helper: input.callHelper === true && supportsCallHelper(config),
             ...(session.joinedAt === undefined ? {} : { joinedAt: session.joinedAt }),
           },
         ]

@@ -194,6 +194,17 @@ describe("fast conversation", () => {
     ]);
   });
 
+  it("does not send an answered turn to the thread when the thread is renamed meanwhile", async () => {
+    const { fast, spoken, call } = setup({ "lovely sky today": answer("It is.") });
+    const turn = fast.converse("forecast", "lovely sky today");
+    fast.sync({
+      calls: [{ ...call("forecast"), title: "Weekend forecast" }, call("catalog")],
+      micCallId: "forecast",
+    });
+    expect(await turn).toBe("answered");
+    expect(spoken).toEqual([["forecast", "It is."]]);
+  });
+
   it("keeps a call's instructions, and so its warm session, when the thread is renamed", async () => {
     const { fast, sessions, asked, instructions, call } = setup({
       "will it rain": answer("Rain after 9 PM."),

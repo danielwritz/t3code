@@ -11,6 +11,7 @@ import {
   type ServerProvider,
   type ServerSettings as ServerSettingsShape,
   TextGenerationError,
+  type VoiceConverseHelper,
 } from "@t3tools/contracts";
 import type { VoiceSession } from "@t3tools/provider-core/server/textGeneration";
 import * as Context from "effect/Context";
@@ -35,14 +36,21 @@ export const VOICE_SESSION_MAX_TURNS = 12;
 /** A browser that vanishes never says goodbye; its session ends after this long unused. */
 export const VOICE_SESSION_IDLE = Duration.minutes(3);
 const MAX_SESSIONS = 4;
+/** The call helper starts and steers work, so it runs a stronger model than the fast one. */
+export const VOICE_CALL_HELPER_MODEL = "claude-sonnet-5-5";
 
-/** Calls answer on Claude's fast text model (Haiku) when Claude can answer, else on cleanup's. */
+/**
+ * Calls answer on Claude's fast text model (Haiku), or Sonnet for the call helper, when Claude
+ * can answer, else on cleanup's model.
+ */
 export function voiceConversationModelSelection(
   settings: ServerSettingsShape,
   providers: ReadonlyArray<ServerProvider>,
+  helper?: VoiceConverseHelper,
 ): ModelSelection {
   const cleanup = resolveSpeechPostProcessingModelSelection(settings, providers);
-  const model = DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER[CLAUDE];
+  const model =
+    helper === "call" ? VOICE_CALL_HELPER_MODEL : DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER[CLAUDE];
   if (!model) return cleanup;
   const cleanupDriver =
     settings.providerInstances[cleanup.instanceId]?.driver ??
@@ -111,6 +119,7 @@ export class VoiceConversation extends Context.Service<
     readonly session: (input: {
       readonly sessionId: string;
       readonly instructions: string | null;
+      readonly helper?: VoiceConverseHelper;
     }) => Effect.Effect<void, SpeechOperationError>;
   }
 >()("t3/speech/voiceConversation") {}
@@ -130,17 +139,23 @@ const make = Effect.gen(function* () {
       return Scope.close(open.scope, Exit.void);
     });
 
-  const modelFor = Effect.gen(function* () {
+  const modelFor = Effect.fn("VoiceConversation.modelFor")(function* (
+    helper: VoiceConverseHelper | undefined,
+  ) {
     const settings = yield* settingsService.getSettings;
     const providers = yield* providerRegistry.getProviders;
-    return voiceConversationModelSelection(settings, providers);
+    return voiceConversationModelSelection(settings, providers, helper);
   });
 
   /** The call's session for these instructions, opening one when there is none. */
-  const sessionFor = (sessionId: string, instructions: string) =>
+  const sessionFor = (
+    sessionId: string,
+    instructions: string,
+    helper: VoiceConverseHelper | undefined,
+  ) =>
     lock.withPermits(1)(
       Effect.gen(function* () {
-        const modelSelection = yield* modelFor;
+        const modelSelection = yield* modelFor(helper);
         const key = `${modelSelection.instanceId}/${modelSelection.model}\n${instructions}`;
         const existing = sessions.get(sessionId);
         if (existing?.key === key) return { open: existing, warm: true };
@@ -178,15 +193,16 @@ const make = Effect.gen(function* () {
     sessionId: string,
     instructions: string,
     message: string,
+    helper: VoiceConverseHelper | undefined,
   ) {
-    const first = yield* sessionFor(sessionId, instructions);
+    const first = yield* sessionFor(sessionId, instructions, helper);
     const answered = yield* first.open.session.reply(message).pipe(
       Effect.map((answer) => ({ ...first, answer })),
       // A warm session that died since its last turn gets one fresh start, visible as not warm.
       Effect.catch((error) =>
         first.warm
           ? closeSession(sessionId, first.open).pipe(
-              Effect.andThen(sessionFor(sessionId, instructions)),
+              Effect.andThen(sessionFor(sessionId, instructions, helper)),
               Effect.flatMap((fresh) =>
                 fresh.open.session
                   .reply(message)
@@ -202,7 +218,7 @@ const make = Effect.gen(function* () {
     if (open.turns >= VOICE_SESSION_MAX_TURNS) {
       // Replaced in the background, so the next turn still finds a warm session.
       yield* closeSession(sessionId, open).pipe(
-        Effect.andThen(sessionFor(sessionId, instructions)),
+        Effect.andThen(sessionFor(sessionId, instructions, helper)),
         Effect.ignore,
         Effect.forkIn(layerScope),
       );
@@ -225,10 +241,16 @@ const make = Effect.gen(function* () {
           input.sessionId,
           input.instructions,
           voiceTurnMessage(input),
+          input.helper,
         );
         const durationMs = (yield* nowMs) - startedAt;
+        // The client reads the call helper's tags, so a later rule change needs no new server.
+        const read =
+          input.helper === "call"
+            ? { speech: "", action: "none" as const, hold: false, text: answer.text }
+            : parseVoiceReply(answer.text);
         return {
-          ...parseVoiceReply(answer.text),
+          ...read,
           usage: answer.usage
             ? { ...answer.usage, model: open.modelSelection.model, durationMs }
             : null,
@@ -238,9 +260,9 @@ const make = Effect.gen(function* () {
       Effect.mapError((cause) => new SpeechOperationError({ operation: "converse", cause })),
     ),
     session: Effect.fn("VoiceConversation.session")(
-      function* ({ sessionId, instructions }) {
+      function* ({ sessionId, instructions, helper }) {
         if (instructions !== null) {
-          yield* sessionFor(sessionId, instructions);
+          yield* sessionFor(sessionId, instructions, helper);
           return;
         }
         const open = sessions.get(sessionId);

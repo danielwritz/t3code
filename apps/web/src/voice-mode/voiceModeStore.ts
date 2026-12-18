@@ -71,6 +71,11 @@ export interface VoiceModeSettings {
   readonly threadOrbShape: "auto" | VoiceOrbShape;
   /** Beta: a fast model answers each call in conversation; work still goes to the thread. */
   readonly fastConversation: boolean;
+  /**
+   * With fast conversation on: the call helper starts and steers threads and tells their results
+   * in one voice. It needs a server that has it; off keeps today's fast helper.
+   */
+  readonly callHelper: boolean;
   /** The fast helper's own voice; "" picks one that differs from the thread's. */
   readonly fastHelperVoice: string;
   /** Saves call sound, words and timings in this window's own storage on this PC (#47). */
@@ -291,6 +296,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   threadOrbShape: "auto",
   perThreadOrb: {},
   fastConversation: false,
+  callHelper: true,
   fastHelperVoice: "",
   recordCalls: false,
 };
@@ -396,6 +402,7 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
         ? obj.whisperThinking
         : DEFAULT_VOICE_MODE_SETTINGS.whisperThinking,
     fastConversation: obj.fastConversation === true,
+    callHelper: obj.callHelper !== false,
     fastHelperVoice: typeof obj.fastHelperVoice === "string" ? obj.fastHelperVoice : "",
     recordCalls: obj.recordCalls === true,
     perThreadVoice,
