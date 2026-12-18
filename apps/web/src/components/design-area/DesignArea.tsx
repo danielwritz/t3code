@@ -700,11 +700,37 @@ function ShownCard({ design }: { design: Design }) {
       <p className="text-sm font-medium">
         <T>Also shown</T>
       </p>
-      <ul className="grid grid-cols-2 gap-2">
+      <ul className={cn("grid gap-2", loose.length > 1 && "grid-cols-2")}>
         {loose.map((look) => (
           <li key={look.value} className="min-w-0">
             <PictureButton design={design} look={look} className="aspect-video" />
             <p className="mt-1 text-xs text-muted-foreground">{look.alt}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Pictures shown before the question with no per-option images: show them big above the choices. */
+function ShownHero({ design }: { design: Design }) {
+  const loose = design.looks.filter((look) => look.loose);
+  if (loose.length === 0) return null;
+  const single = loose.length === 1;
+  return (
+    <div
+      data-design-shown-hero
+      className="flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-3"
+    >
+      <ul className={cn("grid gap-3", !single && !design.narrow && "grid-cols-2")}>
+        {loose.map((look) => (
+          <li key={look.value} className="min-w-0">
+            <PictureButton
+              design={design}
+              look={look}
+              className={single ? "max-h-[52vh] min-h-48" : "aspect-video"}
+            />
+            <p className="mt-1.5 text-xs text-muted-foreground">{look.alt}</p>
           </li>
         ))}
       </ul>
@@ -849,6 +875,7 @@ function columnsFor(design: Design) {
 }
 
 function SideBySide({ design }: { design: Design }) {
+  const shownOnly = design.looks.length > 0 && design.looks.every((look) => look.loose);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-4 pb-4">
       <CameIn design={design} />
@@ -856,11 +883,12 @@ function SideBySide({ design }: { design: Design }) {
       {design.onOpenPage && design.model.message === null && !design.loading ? (
         <NothingBefore design={design} />
       ) : null}
+      {shownOnly ? <ShownHero design={design} /> : null}
       <div className="grid gap-3" style={{ gridTemplateColumns: columnsFor(design) }}>
         {design.model.options.map((option, index) => (
           <OptionCard key={option.value} design={design} option={option} index={index} />
         ))}
-        <ShownCard design={design} />
+        {shownOnly ? null : <ShownCard design={design} />}
         <AnswerCard design={design} />
       </div>
     </div>
