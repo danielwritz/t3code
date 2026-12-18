@@ -57,7 +57,9 @@ export function recordHelperActionCues(
             scopeThreadRef(environmentId, threadId as ThreadId),
           );
         },
-        () => {},
+        () => {
+          useVoiceModeStore.getState().clearHelperActionCue(cueId);
+        },
       );
     }
   }

@@ -147,4 +147,100 @@ describe("Voice orb Call Helper action cues", () => {
     expect(screen.router?.state.location.pathname).toBe(`/${envId}/${gardenRef.threadId}`);
     expect(document.querySelector("[data-voice-orb-cues]")).toBeNull();
   });
+
+  it("places Queued cues beside the orb when dragged to the header so clicks below pass through", async () => {
+    using _voiceStore = useCleanVoiceStore();
+    const initial = { width: window.innerWidth, height: window.innerHeight };
+    await using _restore = {
+      [Symbol.asyncDispose]: () => page.viewport(initial.width, initial.height),
+    };
+    await page.viewport(1280, 800);
+
+    await act(async () => {
+      useVoiceModeStore.getState().joinThread({ threadRef: callRef, title: "Everything" });
+    });
+
+    let pageClicks = 0;
+    await using screen = await render(
+      <div className="fixed inset-0 bg-background text-foreground">
+        <header className="h-12 border-b border-border" />
+        <div className="mt-12 flex justify-center">
+          <button
+            type="button"
+            data-test-below-header
+            className="h-10 w-80 rounded-md border border-border"
+            onClick={() => {
+              pageClicks += 1;
+            }}
+          >
+            Page action below header
+          </button>
+        </div>
+        <GlobalVoiceDock />
+      </div>,
+    );
+
+    // Drag the orb up into the header strip.
+    const grip = document.querySelector<HTMLButtonElement>("[data-voice-orbs-grip]")!;
+    const gripRect = grip.getBoundingClientRect();
+    const startX = gripRect.left + gripRect.width / 2;
+    const startY = gripRect.top + gripRect.height / 2;
+    await act(async () => {
+      grip.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          pointerId: 1,
+          clientX: startX,
+          clientY: startY,
+        }),
+      );
+      grip.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          button: 0,
+          pointerId: 1,
+          clientX: 640,
+          clientY: 28,
+        }),
+      );
+      grip.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          button: 0,
+          pointerId: 1,
+          clientX: 640,
+          clientY: 28,
+        }),
+      );
+    });
+
+    await act(async () => {
+      useVoiceModeStore.getState().recordHelperActionCue({
+        kind: "queued",
+        title: "Paint the gate",
+        threadRef: kiteRef,
+      });
+    });
+
+    const cueStack = document.querySelector<HTMLElement>("[data-voice-orb-cues]")!;
+    expect(cueStack.getAttribute("data-voice-orb-cues-side")).toBe("left");
+    expect(getComputedStyle(cueStack).pointerEvents).toBe("none");
+    expect(document.querySelector("[data-voice-helper-cue='queued']")?.textContent).toBe(
+      "Queued · Paint the gate",
+    );
+
+    const belowBtn = document.querySelector<HTMLButtonElement>("[data-test-below-header]")!;
+    expect(rectsOverlap(cueStack.getBoundingClientRect(), belowBtn.getBoundingClientRect())).toBe(
+      false,
+    );
+
+    // Real click on the page button below the header succeeds cleanly.
+    await page.getByRole("button", { name: "Page action below header" }).click();
+    expect(pageClicks).toBe(1);
+
+    // Clicking the Queued cue pill itself still opens the linked thread.
+    await page.getByRole("button", { name: /Queued · Paint the gate/ }).click();
+    expect(screen.router?.state.location.pathname).toBe(`/${envId}/${kiteRef.threadId}`);
+  });
 });
