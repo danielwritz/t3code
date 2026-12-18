@@ -1,0 +1,40 @@
+{
+  "image": "tasks-desktop.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "links": {
+      "x": 336,
+      "y": 142,
+      "w": 192.72,
+      "h": 16
+    },
+    "body": {
+      "x": 336,
+      "y": 192,
+      "w": 928,
+      "h": 40.75
+    },
+    "oneWayLine": {
+      "x": 336,
+      "y": 164,
+      "w": 618.7,
+      "h": 16
+    }
+  },
+  "visibleText": "Tasks\nGarden gate lead\nPaint the garden fence\nTasks\nOpen thread\nSide by side\nOne big\nBoard\nPick a look\nGarden gate lead\n·\nDecision\nOrder the cedar garden gate?\nGate listing\nReview sheet\nOne-way action: buttons stay locked here. Pick your choice on the card in Tasks, then click Confirm.\nTotal is $240 with Friday delivery. Cannot cancel after checkout.\nLoading what came before…\nPlace order\nCharges $240 and books Friday delivery.\nChoose\nHold\nKeeps the quote open without paying.\nChoose"
+}

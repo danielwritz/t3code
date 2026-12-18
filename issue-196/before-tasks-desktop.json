@@ -1,0 +1,40 @@
+{
+  "image": "tasks-desktop.png",
+  "side": "before",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "links": {
+      "x": 320,
+      "y": 0,
+      "w": 960,
+      "h": 800
+    },
+    "body": {
+      "x": 320,
+      "y": 0,
+      "w": 960,
+      "h": 800
+    },
+    "oneWayLine": {
+      "x": 320,
+      "y": 0,
+      "w": 960,
+      "h": 800
+    }
+  },
+  "visibleText": "Tasks\nGarden gate lead\nPaint the garden fence\n1 of 2\nOpen thread\nSubagent"
+}

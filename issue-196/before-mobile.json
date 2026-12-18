@@ -1,0 +1,40 @@
+{
+  "image": "mobile.png",
+  "side": "before",
+  "viewport": "390x844",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "links": {
+      "x": 16,
+      "y": 86,
+      "w": 268.2,
+      "h": 19
+    },
+    "body": {
+      "x": 16,
+      "y": 120,
+      "w": 166.75,
+      "h": 20
+    },
+    "oneWayLine": {
+      "x": 29,
+      "y": 417.25,
+      "w": 79.08,
+      "h": 44
+    }
+  },
+  "visibleText": "Needs you\nGarden gate lead\nOrder the cedar garden gate?\nOpen thread\nOne-way action · click to confirm in T3\nTotal is $240 with Friday delivery. Cannot cancel after checkout.\nGate listing\nPick a look\nOrder the cedar garden gate?\nPlace order\nHold\nTasks\nOpen thread\nPick a look\nGarden gate lead\n·\nDecision\nOrder the cedar garden gate?\nSee the whole message\nPlace order\nCharges $240 and books Friday delivery.\nChoose\nHold\nKeeps the quote open without paying.\nChoose"
+}
