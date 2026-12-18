@@ -1,6 +1,7 @@
 // Fork-only: client for the local screen-marker overlay's loopback bridge (127.0.0.1:5792), which
-// only answers T3 desktop's origin. When it is absent, refuses or is slow, every call returns null:
-// no error, no retry loop. The session token lives in this closure only: never logged or stored.
+// only answers T3 desktop's origin. Supports v1 (/api/screen-mark/*) and v2 (/api/screen-sight/v2/*)
+// additively. When the daemon is absent, refuses or is slow, calls degrade silently: no error, no
+// retry loop. The session token lives in this closure only: never logged or stored.
 
 export const SCREEN_SIGHT_BASE_URL = "http://127.0.0.1:5792";
 
@@ -11,18 +12,190 @@ export const SCREEN_SIGHT_STATUS_TIMEOUT_MS = 100;
 export const SCREEN_SIGHT_PULL_TIMEOUT_MS = 500;
 /** Shared total cap for a voice snap (UI-thread marshal + password guard + PrintWindow + PNG). */
 export const SCREEN_SIGHT_SNAP_TIMEOUT_MS = 1_200;
+/** Shared total cap for v2 session arm/wipe calls. */
+export const SCREEN_SIGHT_V2_SESSION_TIMEOUT_MS = 200;
+/** Shared total cap for v2 mid-speech partial tap calls (fire-and-forget). */
+export const SCREEN_SIGHT_V2_PARTIAL_TIMEOUT_MS = 120;
+/** Shared total cap for v2 Call Helper text-only preview reference minting. */
+export const SCREEN_SIGHT_V2_HELPER_PREVIEW_TIMEOUT_MS = 250;
+/** Shared total cap for v2 working-thread reference & keyframe attachment. */
+export const SCREEN_SIGHT_V2_THREAD_ATTACH_TIMEOUT_MS = 1_500;
+/** Shared total cap for v2 Assistant Debugger telemetry polls. */
+export const SCREEN_SIGHT_V2_DEBUG_TIMEOUT_MS = 200;
+/** Shared total cap for v2 pause/resume/stop controls. */
+export const SCREEN_SIGHT_V2_CONTROL_TIMEOUT_MS = 200;
 /** Pictures older than this are stale: the user has moved on. */
 export const SCREEN_SIGHT_MAX_AGE_MS = 15_000;
 /** The overlay keeps its pictures under 7 MB; anything larger is dropped here too. */
 export const SCREEN_SIGHT_MAX_IMAGE_BYTES = 7 * 1024 * 1024;
+/** Hard cap for total raw bytes across all v2 keyframesBase64 entries (strictly < 7,000,000 B). */
+export const SCREEN_SIGHT_V2_MAX_KEYFRAMES_BYTES = 7_000_000;
 const MAX_BASE64_CHARS = Math.ceil(SCREEN_SIGHT_MAX_IMAGE_BYTES / 3) * 4;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
-/** Who would get the picture. The overlay refuses anything but Claude, and so does T3. */
+/** Who would get the picture/reference. T3 and the overlay both enforce the destination guard. */
 export interface ScreenSightDestination {
   readonly driverKind: string;
   readonly providerInstanceId: string;
   readonly modelId: string;
+}
+
+export type ScreenSightV2State = "off" | "ambient" | "burst" | "paused_private" | "paused_user";
+
+export type ScreenSightTriggerTier =
+  | "none"
+  | "tier0_local"
+  | "tier1_jev"
+  | "v1_mark"
+  | "explicit_ask";
+
+export type ScreenSightV2ControlAction = "pause" | "resume" | "stop" | "panic_stop";
+
+export interface ScreenSightV2SessionRequest {
+  readonly active: boolean;
+  readonly callId: string | null;
+  readonly threadTitle: string | null;
+  readonly activeCallCount: number;
+}
+
+export interface ScreenSightV2SessionResponse {
+  readonly ok: true;
+  readonly protocolVersion: 2;
+  readonly active: boolean;
+  readonly callId: string | null;
+  readonly state: ScreenSightV2State;
+  readonly pausedReason: string | null;
+  readonly flags: {
+    readonly allowJevApi: boolean;
+    readonly allowLocalGemini: boolean;
+  };
+}
+
+export interface ScreenSightV2PartialRequest {
+  readonly callId: string;
+  readonly generation: number;
+  readonly revision: number;
+  readonly committed: string;
+  readonly tentative: string;
+  readonly speechMs: number;
+  readonly cancelled: boolean;
+  readonly muted: boolean;
+}
+
+export interface ScreenSightV2PartialResponse {
+  readonly ok: true;
+  readonly stale: boolean;
+  readonly state: ScreenSightV2State;
+  readonly burstActive: boolean;
+  readonly burstId: string | null;
+  readonly triggerTier: ScreenSightTriggerTier;
+  readonly triggerReason: string | null;
+  readonly jevQueued: boolean;
+}
+
+export interface ScreenSightV2CommitRefRequest {
+  readonly mode: "helper_preview" | "thread_attach";
+  readonly callId: string | null;
+  readonly generation: number | null;
+  readonly revision: number | null;
+  readonly refId: string | null;
+  readonly finalTranscript: string;
+  readonly destination?: ScreenSightDestination | null;
+  readonly includeKeyframesBase64: boolean;
+  readonly maxKeyframes: number;
+}
+
+export interface ScreenSightV2KeyframeBase64 {
+  readonly role: string;
+  readonly filename: string;
+  readonly mediaType: string;
+  readonly sizeBytes: number;
+  readonly imageBase64: string;
+}
+
+export interface ScreenSightV2CommitRefResponse {
+  readonly ok: boolean;
+  readonly allowed: boolean;
+  readonly forbidden: boolean;
+  readonly hasRef: boolean;
+  readonly error: string | null;
+  readonly blockedReason: string | null;
+  readonly refId: string | null;
+  readonly helperLine: string | null;
+  readonly threadNote: string | null;
+  readonly windowTitle: string | null;
+  readonly monitorLabel: string | null;
+  readonly marksCount: number;
+  readonly keyframesBase64: ReadonlyArray<ScreenSightV2KeyframeBase64>;
+}
+
+export interface ScreenSightV2DebugResponse {
+  readonly ok: true;
+  readonly protocolVersion: 2;
+  readonly state: ScreenSightV2State;
+  readonly callId: string | null;
+  readonly pausedReason: string | null;
+  readonly capture: {
+    readonly backend: string;
+    readonly targetFps: number;
+    readonly actualFps: number;
+    readonly ambientFrames: number;
+    readonly ambientBytes: number;
+    readonly burstFrames: number;
+    readonly burstBytes: number;
+    readonly lastCaptureMs: number | null;
+    readonly targetWindowTitle: string | null;
+    readonly targetMonitor: string | null;
+  };
+  readonly cursor: {
+    readonly sampleRateHz: number;
+    readonly samplesInRing: number;
+    readonly screenXY: readonly [number, number] | null;
+    readonly windowXY: readonly [number, number] | null;
+    readonly dwellMs: number;
+    readonly velocityPxS: number;
+    readonly circling: boolean;
+    readonly uiaHint: { readonly name: string; readonly controlType: string } | null;
+  };
+  readonly trigger: {
+    readonly lastUtterance: {
+      readonly callId: string;
+      readonly generation: number;
+      readonly revision: number;
+    } | null;
+    readonly lastTriggerTier: ScreenSightTriggerTier;
+    readonly lastTriggerReason: string | null;
+    readonly tier0LatencyMs: number | null;
+    readonly lastJevMs: number | null;
+    readonly lastJevScores: Readonly<Record<string, unknown>> | null;
+  };
+  readonly privacy: {
+    readonly allowJevApi: boolean;
+    readonly allowLocalGemini: boolean;
+    readonly winEventHookActive: boolean;
+    readonly blockedCount: number;
+    readonly lastBlockedBy: string | null;
+  };
+  readonly paperTrail: {
+    readonly logDir: string | null;
+    readonly retentionHours: number;
+    readonly maxBytes: number;
+    readonly usedBytes: number;
+    readonly refCount: number;
+    readonly lastCleanupIso: string | null;
+  };
+  readonly recentRefs: ReadonlyArray<{
+    readonly refId: string;
+    readonly createdAtIso: string | null;
+    readonly windowTitle: string | null;
+    readonly clipMp4Status: string | null;
+  }>;
+}
+
+export interface ScreenSightV2ControlResponse {
+  readonly ok: true;
+  readonly state: ScreenSightV2State;
+  readonly ramCleared: boolean;
 }
 
 export interface ScreenSightMark {
@@ -69,12 +242,78 @@ export interface ScreenSightBridge {
   readonly voiceSnap: (destination: ScreenSightDestination) => Promise<ScreenSightPicture | null>;
   /** True after the overlay last answered, false after it last failed, null before any try. */
   readonly reachable: () => boolean | null;
+  /** Negotiated bridge protocol version (`1` for v1, `2` for v2, `null` before first handshake). */
+  readonly protocolVersion: () => number | null;
+  /** True only when the bridge announced `protocolVersion === 2`. */
+  readonly isV2: () => boolean;
+  /** v2 call lifecycle hook: arm on `0 -> 1` active calls, wipe RAM on `1 -> 0`. */
+  readonly session: (
+    request: ScreenSightV2SessionRequest,
+  ) => Promise<ScreenSightV2SessionResponse | null>;
+  /** v2 mid-speech streaming partial tap (fire-and-forget, 120 ms timeout). */
+  readonly partial: (
+    request: ScreenSightV2PartialRequest,
+  ) => Promise<ScreenSightV2PartialResponse | null>;
+  /** v2 slice reference: `helper_preview` (text-only) or `thread_attach` (destination-guarded). */
+  readonly commitRef: (
+    request: ScreenSightV2CommitRefRequest,
+  ) => Promise<ScreenSightV2CommitRefResponse | null>;
+  /** v2 Assistant Debugger telemetry snapshot (polled ONLY while debugger panel is open). */
+  readonly debug: () => Promise<ScreenSightV2DebugResponse | null>;
+  /** v2 pause / resume / stop / panic_stop control hook. */
+  readonly control: (
+    action: ScreenSightV2ControlAction,
+  ) => Promise<ScreenSightV2ControlResponse | null>;
 }
 
 const text = (value: unknown, max: number): string =>
   typeof value === "string" ? value.slice(0, max) : "";
 const num = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
+const bool = (value: unknown, fallback = false): boolean =>
+  typeof value === "boolean" ? value : fallback;
+
+const V2_STATES = new Set<ScreenSightV2State>([
+  "off",
+  "ambient",
+  "burst",
+  "paused_private",
+  "paused_user",
+]);
+
+function readV2State(value: unknown): ScreenSightV2State {
+  return typeof value === "string" && V2_STATES.has(value as ScreenSightV2State)
+    ? (value as ScreenSightV2State)
+    : "off";
+}
+
+const TRIGGER_TIERS = new Set<ScreenSightTriggerTier>([
+  "none",
+  "tier0_local",
+  "tier1_jev",
+  "v1_mark",
+  "explicit_ask",
+]);
+
+function readTriggerTier(value: unknown): ScreenSightTriggerTier {
+  return typeof value === "string" && TRIGGER_TIERS.has(value as ScreenSightTriggerTier)
+    ? (value as ScreenSightTriggerTier)
+    : "none";
+}
+
+function readPair(raw: unknown): readonly [number, number] | null {
+  if (!Array.isArray(raw) || raw.length !== 2) return null;
+  const x = num(raw[0]);
+  const y = num(raw[1]);
+  return x !== null && y !== null ? [x, y] : null;
+}
+
+function decodedBase64Bytes(b64: string): number {
+  if (!b64 || b64.length % 4 !== 0) return -1;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return -1;
+  const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+  return (b64.length / 4) * 3 - padding;
+}
 
 function readMark(raw: unknown): ScreenSightMark | null {
   if (!raw || typeof raw !== "object") return null;
@@ -128,6 +367,260 @@ function readPicture(body: unknown): ScreenSightPicture | null {
   };
 }
 
+function readKeyframesBase64(raw: unknown): ReadonlyArray<ScreenSightV2KeyframeBase64> {
+  if (!Array.isArray(raw)) return [];
+  const out: ScreenSightV2KeyframeBase64[] = [];
+  let totalBytes = 0;
+  for (const item of raw.slice(0, 4)) {
+    if (!item || typeof item !== "object") continue;
+    const kf = item as Record<string, unknown>;
+    const mediaType = text(kf.mediaType, 40).toLowerCase();
+    const imageBase64 = typeof kf.imageBase64 === "string" ? kf.imageBase64 : "";
+    if (!IMAGE_TYPES.has(mediaType)) continue;
+    if (!imageBase64 || imageBase64.length > MAX_BASE64_CHARS) continue;
+    const bytes = decodedBase64Bytes(imageBase64);
+    if (bytes <= 0 || totalBytes + bytes >= SCREEN_SIGHT_V2_MAX_KEYFRAMES_BYTES) continue;
+    totalBytes += bytes;
+    out.push({
+      role: text(kf.role, 32) || "keyframe",
+      filename: text(kf.filename, 80) || `kf_${out.length + 1}.jpg`,
+      mediaType,
+      sizeBytes: bytes,
+      imageBase64,
+    });
+  }
+  return out;
+}
+
+function readV2Session(body: unknown): ScreenSightV2SessionResponse | null {
+  if (!body || typeof body !== "object") return null;
+  const data = body as Record<string, unknown>;
+  if (data.ok !== true || data.protocolVersion !== 2) return null;
+  const rawFlags =
+    data.flags && typeof data.flags === "object" ? (data.flags as Record<string, unknown>) : {};
+  return {
+    ok: true,
+    protocolVersion: 2,
+    active: bool(data.active),
+    callId: text(data.callId, 160) || null,
+    state: readV2State(data.state),
+    pausedReason: text(data.pausedReason, 200) || null,
+    flags: {
+      allowJevApi: bool(rawFlags.allowJevApi, true),
+      allowLocalGemini: bool(rawFlags.allowLocalGemini, true),
+    },
+  };
+}
+
+function readV2Partial(body: unknown): ScreenSightV2PartialResponse | null {
+  if (!body || typeof body !== "object") return null;
+  const data = body as Record<string, unknown>;
+  if (data.ok !== true) return null;
+  return {
+    ok: true,
+    stale: bool(data.stale),
+    state: readV2State(data.state),
+    burstActive: bool(data.burstActive),
+    burstId: text(data.burstId, 80) || null,
+    triggerTier: readTriggerTier(data.triggerTier),
+    triggerReason: text(data.triggerReason, 160) || null,
+    jevQueued: bool(data.jevQueued),
+  };
+}
+
+function readV2CommitRef(
+  status: number,
+  body: unknown,
+  allowKeyframes: boolean,
+): ScreenSightV2CommitRefResponse | null {
+  if (status === 403) {
+    const data = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+    return {
+      ok: false,
+      allowed: false,
+      forbidden: true,
+      hasRef: false,
+      error: text(data.error, 240) || null,
+      blockedReason: null,
+      refId: null,
+      helperLine: null,
+      threadNote: null,
+      windowTitle: null,
+      monitorLabel: null,
+      marksCount: 0,
+      keyframesBase64: [],
+    };
+  }
+  if (status < 200 || status >= 300 || !body || typeof body !== "object") return null;
+  const data = body as Record<string, unknown>;
+  const allowed = data.allowed === true;
+  if (!allowed) {
+    return {
+      ok: false,
+      allowed: false,
+      forbidden: true,
+      hasRef: false,
+      error: text(data.error, 240) || null,
+      blockedReason: text(data.blockedReason, 240) || null,
+      refId: null,
+      helperLine: null,
+      threadNote: null,
+      windowTitle: null,
+      monitorLabel: null,
+      marksCount: 0,
+      keyframesBase64: [],
+    };
+  }
+  const hasRef = data.hasRef === true;
+  const rawRef =
+    data.ref && typeof data.ref === "object" ? (data.ref as Record<string, unknown>) : null;
+  return {
+    ok: data.ok === true,
+    allowed: true,
+    forbidden: false,
+    hasRef,
+    error: text(data.error, 240) || null,
+    blockedReason: text(data.blockedReason, 240) || null,
+    refId: hasRef ? text(data.refId ?? rawRef?.refId, 100) || null : null,
+    helperLine: hasRef ? text(data.helperLine, 320) || null : null,
+    threadNote: hasRef ? text(data.threadNote, 1_200) || null : null,
+    windowTitle: rawRef ? text(rawRef.windowTitle, 240) || null : null,
+    monitorLabel: rawRef ? text(rawRef.monitorLabel, 80) || null : null,
+    marksCount: rawRef ? Math.max(0, Math.floor(num(rawRef.marksCount) ?? 0)) : 0,
+    keyframesBase64: hasRef && allowKeyframes ? readKeyframesBase64(data.keyframesBase64) : [],
+  };
+}
+
+function readV2Debug(body: unknown): ScreenSightV2DebugResponse | null {
+  if (!body || typeof body !== "object") return null;
+  const data = body as Record<string, unknown>;
+  if (data.ok !== true || data.protocolVersion !== 2) return null;
+  const cap =
+    data.capture && typeof data.capture === "object"
+      ? (data.capture as Record<string, unknown>)
+      : {};
+  const cur =
+    data.cursor && typeof data.cursor === "object" ? (data.cursor as Record<string, unknown>) : {};
+  const trig =
+    data.trigger && typeof data.trigger === "object"
+      ? (data.trigger as Record<string, unknown>)
+      : {};
+  const priv =
+    data.privacy && typeof data.privacy === "object"
+      ? (data.privacy as Record<string, unknown>)
+      : {};
+  const trail =
+    data.paperTrail && typeof data.paperTrail === "object"
+      ? (data.paperTrail as Record<string, unknown>)
+      : {};
+
+  const uiaRaw =
+    cur.uiaHint && typeof cur.uiaHint === "object"
+      ? (cur.uiaHint as Record<string, unknown>)
+      : null;
+  const uttRaw =
+    trig.lastUtterance && typeof trig.lastUtterance === "object"
+      ? (trig.lastUtterance as Record<string, unknown>)
+      : null;
+  const scoresRaw =
+    trig.lastJevScores &&
+    typeof trig.lastJevScores === "object" &&
+    !Array.isArray(trig.lastJevScores)
+      ? (trig.lastJevScores as Readonly<Record<string, unknown>>)
+      : null;
+  const rawRecent = Array.isArray(data.recentRefs) ? data.recentRefs : [];
+
+  return {
+    ok: true,
+    protocolVersion: 2,
+    state: readV2State(data.state),
+    callId: text(data.callId, 160) || null,
+    pausedReason: text(data.pausedReason, 240) || null,
+    capture: {
+      backend: text(cap.backend, 40) || "unknown",
+      targetFps: num(cap.targetFps) ?? 0,
+      actualFps: num(cap.actualFps) ?? 0,
+      ambientFrames: Math.max(0, Math.floor(num(cap.ambientFrames) ?? 0)),
+      ambientBytes: Math.max(0, Math.floor(num(cap.ambientBytes) ?? 0)),
+      burstFrames: Math.max(0, Math.floor(num(cap.burstFrames) ?? 0)),
+      burstBytes: Math.max(0, Math.floor(num(cap.burstBytes) ?? 0)),
+      lastCaptureMs: num(cap.lastCaptureMs),
+      targetWindowTitle: text(cap.targetWindowTitle, 240) || null,
+      targetMonitor: text(cap.targetMonitor, 80) || null,
+    },
+    cursor: {
+      sampleRateHz: num(cur.sampleRateHz) ?? 0,
+      samplesInRing: Math.max(0, Math.floor(num(cur.samplesInRing) ?? 0)),
+      screenXY: readPair(cur.screenXY),
+      windowXY: readPair(cur.windowXY),
+      dwellMs: Math.max(0, Math.round(num(cur.dwellMs) ?? 0)),
+      velocityPxS: Math.max(0, num(cur.velocityPxS) ?? 0),
+      circling: bool(cur.circling),
+      uiaHint: uiaRaw
+        ? {
+            name: text(uiaRaw.name, 120),
+            controlType: text(uiaRaw.controlType, 60),
+          }
+        : null,
+    },
+    trigger: {
+      lastUtterance:
+        uttRaw && typeof uttRaw.callId === "string"
+          ? {
+              callId: text(uttRaw.callId, 160),
+              generation: Math.max(0, Math.floor(num(uttRaw.generation) ?? 0)),
+              revision: Math.max(0, Math.floor(num(uttRaw.revision) ?? 0)),
+            }
+          : null,
+      lastTriggerTier: readTriggerTier(trig.lastTriggerTier),
+      lastTriggerReason: text(trig.lastTriggerReason, 160) || null,
+      tier0LatencyMs: num(trig.tier0LatencyMs),
+      lastJevMs: num(trig.lastJevMs),
+      lastJevScores: scoresRaw,
+    },
+    privacy: {
+      allowJevApi: bool(priv.allowJevApi, true),
+      allowLocalGemini: bool(priv.allowLocalGemini, true),
+      winEventHookActive: bool(priv.winEventHookActive),
+      blockedCount: Math.max(0, Math.floor(num(priv.blockedCount) ?? 0)),
+      lastBlockedBy: text(priv.lastBlockedBy, 200) || null,
+    },
+    paperTrail: {
+      logDir: text(trail.logDir, 260) || null,
+      retentionHours: num(trail.retentionHours) ?? 72,
+      maxBytes: Math.max(0, Math.floor(num(trail.maxBytes) ?? 0)),
+      usedBytes: Math.max(0, Math.floor(num(trail.usedBytes) ?? 0)),
+      refCount: Math.max(0, Math.floor(num(trail.refCount) ?? 0)),
+      lastCleanupIso: text(trail.lastCleanupIso, 64) || null,
+    },
+    recentRefs: rawRecent.slice(0, 8).flatMap((entry) => {
+      if (!entry || typeof entry !== "object") return [];
+      const ref = entry as Record<string, unknown>;
+      const refId = text(ref.refId, 100);
+      if (!refId) return [];
+      return [
+        {
+          refId,
+          createdAtIso: text(ref.createdAtIso, 64) || null,
+          windowTitle: text(ref.windowTitle, 200) || null,
+          clipMp4Status: text(ref.clipMp4Status, 40) || null,
+        },
+      ];
+    }),
+  };
+}
+
+function readV2Control(body: unknown): ScreenSightV2ControlResponse | null {
+  if (!body || typeof body !== "object") return null;
+  const data = body as Record<string, unknown>;
+  if (data.ok !== true) return null;
+  return {
+    ok: true,
+    state: readV2State(data.state),
+    ramCleared: bool(data.ramCleared),
+  };
+}
+
 function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | null> {
   if (signal.aborted) return Promise.resolve(null);
   return new Promise<T | null>((resolve) => {
@@ -154,6 +647,8 @@ export function createScreenSightBridge(options?: {
   let token: string | null = null;
   let handshaking: Promise<string | null> | null = null;
   let reachable: boolean | null = null;
+  let protocolVersion: number | null = null;
+  let capabilities: ReadonlyArray<string> = [];
 
   /** One request bounded by `signal`; null on any network failure or timeout. */
   const request = async (
@@ -196,9 +691,21 @@ export function createScreenSightBridge(options?: {
         const body = (await raceAbort(response.json(), controller.signal)) as {
           ok?: unknown;
           token?: unknown;
+          protocolVersion?: unknown;
+          capabilities?: unknown;
         } | null;
         const next = body?.ok === true && typeof body.token === "string" ? body.token : null;
         token = next && next.length >= 16 && next.length <= 512 ? next : null;
+        if (token) {
+          const parsedVersion = num(body?.protocolVersion);
+          protocolVersion =
+            parsedVersion !== null && parsedVersion >= 1 ? Math.floor(parsedVersion) : 1;
+          capabilities = Array.isArray(body?.capabilities)
+            ? body.capabilities
+                .filter((item): item is string => typeof item === "string")
+                .slice(0, 32)
+            : [];
+        }
         return token;
       } finally {
         clearTimeout(timer);
@@ -209,13 +716,17 @@ export function createScreenSightBridge(options?: {
     return handshaking;
   };
 
-  /** A call with the token: one shared deadline covers handshake, 401 retry and JSON read. */
-  const authorized = async (
+  /**
+   * A call with the token: one shared deadline covers handshake, 401 retry and JSON read.
+   * When `requireV2` is true, skips the request and returns null if the daemon only speaks v1.
+   */
+  const authorizedRaw = async (
     path: string,
     method: "GET" | "POST",
     body: unknown,
     timeoutMs: number,
-  ): Promise<unknown> => {
+    options?: { readonly requireV2?: boolean; readonly allowStatuses?: ReadonlySet<number> },
+  ): Promise<{ readonly status: number; readonly body: unknown } | null> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -237,6 +748,9 @@ export function createScreenSightBridge(options?: {
         if (controller.signal.aborted) reachable = false;
         return null;
       }
+      if (options?.requireV2 && protocolVersion !== 2) {
+        return null;
+      }
       let response = await send(first);
       if (response?.status === 401 && !controller.signal.aborted) {
         token = null;
@@ -245,19 +759,40 @@ export function createScreenSightBridge(options?: {
           if (controller.signal.aborted) reachable = false;
           return null;
         }
+        if (options?.requireV2 && protocolVersion !== 2) {
+          return null;
+        }
         response = await send(again);
         if (response?.status === 401) token = null;
       }
-      if (!response?.ok || controller.signal.aborted) {
+      if (!response || controller.signal.aborted) {
         if (controller.signal.aborted) reachable = false;
         return null;
       }
+      const statusAllowed = response.ok || (options?.allowStatuses?.has(response.status) ?? false);
+      if (!statusAllowed) {
+        return null;
+      }
       const data = await raceAbort(response.json(), controller.signal);
-      if (controller.signal.aborted) reachable = false;
-      return data;
+      if (controller.signal.aborted) {
+        reachable = false;
+        return null;
+      }
+      return { status: response.status, body: data };
     } finally {
       clearTimeout(timer);
     }
+  };
+
+  const authorized = async (
+    path: string,
+    method: "GET" | "POST",
+    body: unknown,
+    timeoutMs: number,
+    requireV2 = false,
+  ): Promise<unknown> => {
+    const res = await authorizedRaw(path, method, body, timeoutMs, { requireV2 });
+    return res ? res.body : null;
   };
 
   const destinationBody = (destination: ScreenSightDestination) => ({
@@ -266,6 +801,8 @@ export function createScreenSightBridge(options?: {
     modelId: destination.modelId,
     maxAgeMs: SCREEN_SIGHT_MAX_AGE_MS,
   });
+
+  const ALLOW_403 = new Set([403]);
 
   return {
     async status() {
@@ -303,5 +840,73 @@ export function createScreenSightBridge(options?: {
       );
     },
     reachable: () => reachable,
+    protocolVersion: () => protocolVersion,
+    isV2: () =>
+      protocolVersion === 2 && (capabilities.length === 0 || capabilities.includes("v2-session")),
+    async session(req) {
+      return readV2Session(
+        await authorized(
+          "/api/screen-sight/v2/session",
+          "POST",
+          req,
+          SCREEN_SIGHT_V2_SESSION_TIMEOUT_MS,
+          true,
+        ),
+      );
+    },
+    async partial(req) {
+      return readV2Partial(
+        await authorized(
+          "/api/screen-sight/v2/partial",
+          "POST",
+          req,
+          SCREEN_SIGHT_V2_PARTIAL_TIMEOUT_MS,
+          true,
+        ),
+      );
+    },
+    async commitRef(req) {
+      const isHelperPreview = req.mode === "helper_preview";
+      const timeoutMs = isHelperPreview
+        ? SCREEN_SIGHT_V2_HELPER_PREVIEW_TIMEOUT_MS
+        : SCREEN_SIGHT_V2_THREAD_ATTACH_TIMEOUT_MS;
+      const allowKeyframes = !isHelperPreview && req.includeKeyframesBase64;
+      const payload = {
+        ...req,
+        includeKeyframesBase64: allowKeyframes,
+        maxKeyframes: allowKeyframes ? Math.max(0, Math.min(4, Math.floor(req.maxKeyframes))) : 0,
+      };
+      const res = await authorizedRaw(
+        "/api/screen-sight/v2/commit-ref",
+        "POST",
+        payload,
+        timeoutMs,
+        { requireV2: true, allowStatuses: ALLOW_403 },
+      );
+      if (!res) return null;
+      return readV2CommitRef(res.status, res.body, allowKeyframes);
+    },
+    async debug() {
+      return readV2Debug(
+        await authorized(
+          "/api/screen-sight/v2/debug",
+          "GET",
+          undefined,
+          SCREEN_SIGHT_V2_DEBUG_TIMEOUT_MS,
+          true,
+        ),
+      );
+    },
+    async control(action) {
+      return readV2Control(
+        await authorized(
+          "/api/screen-sight/v2/control",
+          "POST",
+          { action },
+          SCREEN_SIGHT_V2_CONTROL_TIMEOUT_MS,
+          true,
+        ),
+      );
+    },
   };
 }

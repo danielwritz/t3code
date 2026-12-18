@@ -12,6 +12,7 @@ import {
   type VoiceOrbShape,
 } from "./voiceOrbAppearance";
 import type { CallVoice } from "./voiceHelperVoice";
+import type { ScreenSightV2State } from "./screenSight/screenSightBridge";
 
 export type VoiceInputMode = "auto" | "direct-audio" | "stt";
 export type VoiceCaptureMode = "hands-free" | "push-to-talk";
@@ -78,8 +79,10 @@ export interface VoiceModeSettings {
   readonly callHelper: boolean;
   /** With the call helper on: the Everything call's main thread checks each job handed out. */
   readonly secondLook: boolean;
-  /** On a call, a picture of the window the user marks or asks about goes to a Claude thread. */
+  /** On a call, Screen Sight watches and sends window references to allowed local threads. */
   readonly screenSight: boolean;
+  /** Screen Sight v2: allows local Antigravity / Gemini threads in addition to Claude (default on). */
+  readonly screenSightAllowLocalGemini: boolean;
   /** The fast helper's own voice; "" picks one that differs from the thread's. */
   readonly fastHelperVoice: string;
   /** Saves call sound, words and timings in this window's own storage on this PC (#47). */
@@ -125,6 +128,13 @@ export interface VoiceScreenSightCapture {
   readonly snapshotId: string;
   readonly markCount: number;
   readonly capturedAtMs: number;
+}
+
+/** Live Screen Sight v2 state shown as a quiet orb sign (zero FPS or telemetry numbers). */
+export interface VoiceScreenSightV2Status {
+  readonly state: ScreenSightV2State;
+  readonly pausedReason: string | null;
+  readonly callId: string | null;
 }
 
 let nextScreenSightCaptureId = 0;
@@ -257,6 +267,8 @@ export interface VoiceModeState {
   readonly stitchFlushRequest: number;
   /** Short-lived confirmation shown near the voice orbs after Screen Sight attaches a picture. */
   readonly screenSightCapture: VoiceScreenSightCapture | null;
+  /** Live Screen Sight v2 state when a v2 daemon is active during a call; null when off/v1/offline. */
+  readonly screenSightV2: VoiceScreenSightV2Status | null;
   /** Short-lived confirmations shown near the voice orbs when Call Helper starts or sends work. */
   readonly helperActionCues: ReadonlyArray<VoiceHelperActionCue>;
 
@@ -351,6 +363,8 @@ export interface VoiceModeState {
     readonly markCount: number;
   }) => void;
   clearScreenSightCapture: (id?: number) => void;
+  /** Updates the quiet live Screen Sight v2 orb sign; null or `state: "off"` hides it. */
+  setScreenSightV2: (status: VoiceScreenSightV2Status | null) => void;
   /** Shows a quiet fade-away cue near the voice orbs for a confirmed Call Helper start/send. */
   recordHelperActionCue: (input: {
     readonly kind: VoiceHelperActionKind;
@@ -396,6 +410,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   callHelper: true,
   secondLook: false,
   screenSight: true,
+  screenSightAllowLocalGemini: true,
   fastHelperVoice: "",
   recordCalls: false,
 };
@@ -504,6 +519,7 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
     callHelper: obj.callHelper !== false,
     secondLook: obj.secondLook === true,
     screenSight: obj.screenSight !== false,
+    screenSightAllowLocalGemini: obj.screenSightAllowLocalGemini !== false,
     fastHelperVoice: typeof obj.fastHelperVoice === "string" ? obj.fastHelperVoice : "",
     recordCalls: obj.recordCalls === true,
     perThreadVoice,
@@ -589,6 +605,7 @@ function createInitialRuntimeState() {
     stitchPending: false,
     stitchFlushRequest: 0,
     screenSightCapture: null as VoiceScreenSightCapture | null,
+    screenSightV2: null as VoiceScreenSightV2Status | null,
     helperActionCues: [] as ReadonlyArray<VoiceHelperActionCue>,
   };
 }
@@ -725,6 +742,7 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
               speakingLevel: 0,
               queuedSpeechCount: 0,
               screenSightCapture: null,
+              screenSightV2: null,
             }
           : {}),
       };
@@ -1008,6 +1026,24 @@ export const useVoiceModeStore = create<VoiceModeState>((set, get) => ({
       if (id !== undefined && state.screenSightCapture.id !== id) return state;
       clearScreenSightCaptureTimer();
       return { screenSightCapture: null };
+    });
+  },
+
+  setScreenSightV2: (status) => {
+    const next = status && status.state !== "off" ? status : null;
+    set((state) => {
+      const prev = state.screenSightV2;
+      if (prev === null && next === null) return state;
+      if (
+        prev !== null &&
+        next !== null &&
+        prev.state === next.state &&
+        prev.pausedReason === next.pausedReason &&
+        prev.callId === next.callId
+      ) {
+        return state;
+      }
+      return { screenSightV2: next };
     });
   },
 

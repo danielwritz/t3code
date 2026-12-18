@@ -614,10 +614,24 @@ export function VoiceSettingsPopover(props: {
               ) : null}
               <ToggleRow
                 label={gt`Screen sight`}
-                description={gt`On a call, a picture of the window you mark or ask about goes to a Claude thread. Other models never get it.`}
+                description={
+                  settings.screenSightAllowLocalGemini
+                    ? gt`On a call, watches your active window and sends clips to Claude or local Gemini threads. Codex and external models never get it.`
+                    : gt`On a call, watches your active window and sends clips to Claude threads only. Other models never get it.`
+                }
                 checked={settings.screenSight}
                 onCheckedChange={(checked) => updateSettings({ screenSight: checked })}
               />
+              {settings.screenSight ? (
+                <ToggleRow
+                  label={gt`Allow local Gemini threads`}
+                  description={gt`Lets local Antigravity and Gemini threads on this PC receive Screen Sight clips too. Codex and external models stay blocked.`}
+                  checked={settings.screenSightAllowLocalGemini}
+                  onCheckedChange={(checked) =>
+                    updateSettings({ screenSightAllowLocalGemini: checked })
+                  }
+                />
+              ) : null}
               {fastConversationSupported &&
               settings.fastConversation &&
               availableVoices.length > 0 ? (

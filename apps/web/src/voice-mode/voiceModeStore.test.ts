@@ -502,4 +502,22 @@ describe("useVoiceModeStore", () => {
       vi.useRealTimers();
     }
   });
+
+  it("defaults screenSightAllowLocalGemini on, persists it, and clears screenSightV2 on off or hangup", () => {
+    const store = () => useVoiceModeStore.getState();
+    expect(store().settings.screenSightAllowLocalGemini).toBe(true);
+    store().updateSettings({ screenSightAllowLocalGemini: false });
+    expect(loadStoredVoiceModeSettings().screenSightAllowLocalGemini).toBe(false);
+
+    const keyA = store().joinThread({ threadRef: refA, title: "Garden Lamps" });
+    store().setScreenSightV2({ state: "ambient", pausedReason: null, callId: keyA });
+    expect(store().screenSightV2?.state).toBe("ambient");
+
+    store().setScreenSightV2({ state: "off", pausedReason: null, callId: null });
+    expect(store().screenSightV2).toBeNull();
+
+    store().setScreenSightV2({ state: "burst", pausedReason: null, callId: keyA });
+    store().leaveThread(keyA);
+    expect(store().screenSightV2).toBeNull();
+  });
 });

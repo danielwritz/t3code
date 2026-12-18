@@ -6,6 +6,8 @@ import {
   SCREEN_SIGHT_PULL_TIMEOUT_MS,
   SCREEN_SIGHT_SNAP_TIMEOUT_MS,
   SCREEN_SIGHT_STATUS_TIMEOUT_MS,
+  SCREEN_SIGHT_V2_PARTIAL_TIMEOUT_MS,
+  SCREEN_SIGHT_V2_SESSION_TIMEOUT_MS,
   createScreenSightBridge,
   readSnapshot,
 } from "./screenSightBridge";
@@ -294,5 +296,300 @@ describe("readSnapshot", () => {
     expect(readSnapshot(snapshot({ imageBase64: "not base64!" }))).toBeNull();
     expect(readSnapshot(snapshot({ imageBase64: "" }))).toBeNull();
     expect(readSnapshot(null)).toBeNull();
+  });
+});
+
+function workingV2Bridge(routes: (call: Call) => Response) {
+  return recordingFetch((call) =>
+    path(call) === "/api/screen-mark/handshake"
+      ? json({
+          ok: true,
+          token: TOKEN,
+          port: 5792,
+          screenSightOn: true,
+          drawMode: false,
+          protocolVersion: 2,
+          capabilities: [
+            "v1-marks",
+            "v2-session",
+            "v2-partial",
+            "v2-commit-ref",
+            "v2-debug",
+            "v2-control",
+          ],
+        })
+      : routes(call),
+  );
+}
+
+describe("screen sight bridge v2", () => {
+  it("discovers protocolVersion 2 and calls session, partial, debug, and control routes", async () => {
+    const { calls, fetch } = workingV2Bridge((call) => {
+      switch (path(call)) {
+        case "/api/screen-sight/v2/session":
+          return json({
+            ok: true,
+            protocolVersion: 2,
+            active: true,
+            callId: "env-garden:thread-lamps",
+            state: "ambient",
+            pausedReason: null,
+            flags: { allowJevApi: true, allowLocalGemini: true },
+          });
+        case "/api/screen-sight/v2/partial":
+          return json({
+            ok: true,
+            stale: false,
+            state: "burst",
+            burstActive: true,
+            burstId: "burst_1234",
+            triggerTier: "tier0_local",
+            triggerReason: "deictic_phrase",
+            jevQueued: false,
+          });
+        case "/api/screen-sight/v2/debug":
+          return json({
+            ok: true,
+            protocolVersion: 2,
+            state: "burst",
+            callId: "env-garden:thread-lamps",
+            pausedReason: null,
+            capture: {
+              backend: "wgc",
+              targetFps: 24,
+              actualFps: 23.8,
+              ambientFrames: 15,
+              ambientBytes: 980_000,
+              burstFrames: 40,
+              burstBytes: 2_100_000,
+              lastCaptureMs: 9.4,
+              targetWindowTitle: "Garden Lamps — Porch Timer",
+              targetMonitor: "Left screen",
+            },
+            cursor: {
+              sampleRateHz: 60,
+              samplesInRing: 900,
+              screenXY: [412, 628],
+              windowXY: [272, 518],
+              dwellMs: 680,
+              velocityPxS: 12.4,
+              circling: true,
+              uiaHint: { name: "Save Schedule", controlType: "Button" },
+            },
+            trigger: {
+              lastUtterance: { callId: "env-garden:thread-lamps", generation: 2, revision: 5 },
+              lastTriggerTier: "tier0_local",
+              lastTriggerReason: "deictic_phrase+cursor_dwell",
+              tier0LatencyMs: 0.4,
+              lastJevMs: 210,
+              lastJevScores: { refers_to_screen_now: 0.92 },
+            },
+            privacy: {
+              allowJevApi: true,
+              allowLocalGemini: true,
+              winEventHookActive: true,
+              blockedCount: 0,
+              lastBlockedBy: null,
+            },
+            paperTrail: {
+              logDir: "screen-sight-log",
+              retentionHours: 72,
+              maxBytes: 5_000_000_000,
+              usedBytes: 420_000,
+              refCount: 2,
+              lastCleanupIso: "2026-12-18T21:35:00.000Z",
+            },
+            recentRefs: [
+              {
+                refId: "ss_20261218_163512_a3f1",
+                createdAtIso: "2026-12-18T21:35:12.400Z",
+                windowTitle: "Garden Lamps — Porch Timer",
+                clipMp4Status: "ready",
+              },
+            ],
+          });
+        case "/api/screen-sight/v2/control":
+          return json({ ok: true, state: "paused_user", ramCleared: false });
+        default:
+          return json({ error: "not found" }, 404);
+      }
+    });
+
+    const bridge = createScreenSightBridge({ fetch });
+    expect(bridge.protocolVersion()).toBeNull();
+    expect(bridge.isV2()).toBe(false);
+
+    const session = await bridge.session({
+      active: true,
+      callId: "env-garden:thread-lamps",
+      threadTitle: "Garden Lamps",
+      activeCallCount: 1,
+    });
+    expect(bridge.protocolVersion()).toBe(2);
+    expect(bridge.isV2()).toBe(true);
+    expect(session).toMatchObject({
+      state: "ambient",
+      flags: { allowJevApi: true, allowLocalGemini: true },
+    });
+
+    const partial = await bridge.partial({
+      callId: "env-garden:thread-lamps",
+      generation: 2,
+      revision: 5,
+      committed: "look at",
+      tentative: "this button",
+      speechMs: 900,
+      cancelled: false,
+      muted: false,
+    });
+    expect(partial).toMatchObject({
+      state: "burst",
+      burstActive: true,
+      triggerTier: "tier0_local",
+    });
+
+    const debug = await bridge.debug();
+    expect(debug?.capture.backend).toBe("wgc");
+    expect(debug?.cursor.uiaHint).toEqual({ name: "Save Schedule", controlType: "Button" });
+    expect(debug?.paperTrail.refCount).toBe(2);
+
+    const ctrl = await bridge.control("pause");
+    expect(ctrl).toEqual({ ok: true, state: "paused_user", ramCleared: false });
+    expect(calls.map(path)).toEqual([
+      "/api/screen-mark/handshake",
+      "/api/screen-sight/v2/session",
+      "/api/screen-sight/v2/partial",
+      "/api/screen-sight/v2/debug",
+      "/api/screen-sight/v2/control",
+    ]);
+  });
+
+  it("degrades silently on a v1 bridge without hitting v2 routes while keeping v1 working", async () => {
+    const { calls, fetch } = workingBridge(() =>
+      json({ ok: true, screenSightOn: true, pendingCount: 1, helperLine: "1 mark ready" }),
+    );
+    const bridge = createScreenSightBridge({ fetch });
+
+    await expect(
+      bridge.session({
+        active: true,
+        callId: "env-garden:thread-lamps",
+        threadTitle: "Garden Lamps",
+        activeCallCount: 1,
+      }),
+    ).resolves.toBeNull();
+    expect(bridge.protocolVersion()).toBe(1);
+    expect(bridge.isV2()).toBe(false);
+    await expect(bridge.debug()).resolves.toBeNull();
+    await expect(bridge.control("pause")).resolves.toBeNull();
+    await expect(bridge.status()).resolves.toMatchObject({ screenSightOn: true, pendingCount: 1 });
+    // Only handshake + v1 status were sent; zero requests hit /api/screen-sight/v2/*.
+    expect(calls.map(path)).toEqual(["/api/screen-mark/handshake", "/api/screen-mark/status"]);
+  });
+
+  it("forces zero keyframes on helper_preview and returns forbidden cleanly on 403", async () => {
+    const { calls, fetch } = workingV2Bridge((call) => {
+      const body = JSON.parse(String(call.init?.body)) as Record<string, unknown>;
+      if (body.mode === "helper_preview") {
+        // Even if a buggy server sends keyframesBase64, client strips them on helper_preview.
+        return json({
+          ok: true,
+          allowed: true,
+          hasRef: true,
+          refId: "ss_test_1",
+          helperLine: '[Screen Sight ref ss_test_1 | "Garden Lamps"]',
+          keyframesBase64: [
+            {
+              role: "peak",
+              filename: "kf.jpg",
+              mediaType: "image/jpeg",
+              sizeBytes: 3,
+              imageBase64: "AAAA",
+            },
+          ],
+        });
+      }
+      return json({ ok: false, allowed: false, error: "Blocked provider" }, 403);
+    });
+    const bridge = createScreenSightBridge({ fetch });
+    const preview = await bridge.commitRef({
+      mode: "helper_preview",
+      callId: "env-garden:thread-lamps",
+      generation: 1,
+      revision: 2,
+      refId: null,
+      finalTranscript: "look at this",
+      includeKeyframesBase64: true,
+      maxKeyframes: 4,
+    });
+    expect(preview?.hasRef).toBe(true);
+    expect(preview?.keyframesBase64).toEqual([]);
+    expect(JSON.parse(String(calls[1]!.init?.body))).toMatchObject({
+      includeKeyframesBase64: false,
+      maxKeyframes: 0,
+    });
+
+    const denied = await bridge.commitRef({
+      mode: "thread_attach",
+      callId: "env-garden:thread-lamps",
+      generation: 1,
+      revision: 2,
+      refId: "ss_test_1",
+      finalTranscript: "look at this",
+      destination: { driverKind: "codex", providerInstanceId: "codex", modelId: "gpt-5" },
+      includeKeyframesBase64: true,
+      maxKeyframes: 4,
+    });
+    expect(denied).toMatchObject({
+      ok: false,
+      allowed: false,
+      forbidden: true,
+      error: "Blocked provider",
+      keyframesBase64: [],
+    });
+  });
+
+  it("caps v2 session at 200 ms and partial at 120 ms when the daemon stalls", async () => {
+    vi.useFakeTimers();
+    try {
+      const hanging = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const route = String(input).replace(SCREEN_SIGHT_BASE_URL, "");
+        if (route === "/api/screen-mark/handshake") {
+          return Promise.resolve(
+            json({ ok: true, token: TOKEN, port: 5792, screenSightOn: true, protocolVersion: 2 }),
+          );
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("timeout")), {
+            once: true,
+          });
+        });
+      }) as typeof globalThis.fetch;
+      const bridge = createScreenSightBridge({ fetch: hanging });
+
+      const sessionPending = bridge.session({
+        active: true,
+        callId: "c1",
+        threadTitle: "Lamps",
+        activeCallCount: 1,
+      });
+      await vi.advanceTimersByTimeAsync(SCREEN_SIGHT_V2_SESSION_TIMEOUT_MS);
+      await expect(sessionPending).resolves.toBeNull();
+
+      const partialPending = bridge.partial({
+        callId: "c1",
+        generation: 1,
+        revision: 1,
+        committed: "this",
+        tentative: "",
+        speechMs: 200,
+        cancelled: false,
+        muted: false,
+      });
+      await vi.advanceTimersByTimeAsync(SCREEN_SIGHT_V2_PARTIAL_TIMEOUT_MS);
+      await expect(partialPending).resolves.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

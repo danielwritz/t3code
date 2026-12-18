@@ -9,9 +9,15 @@ import {
   CameraIcon,
   ClockIcon,
   EllipsisIcon,
+  EyeIcon,
+  EyeOffIcon,
   GripVerticalIcon,
+  PauseIcon,
+  PlayIcon,
   PlusIcon,
   RotateCcwIcon,
+  ShieldAlertIcon,
+  SquareIcon,
 } from "lucide-react";
 import {
   useEffect,
@@ -34,6 +40,12 @@ import {
   useEvaluationStatus,
 } from "../../voice-mode/recording/evaluation";
 import { VoiceModeRuntime } from "../../voice-mode/VoiceModeRuntime";
+import { controlScreenSight } from "../../voice-mode/screenSight/screenSightApp";
+import type {
+  ScreenSightV2ControlAction,
+  ScreenSightV2ControlResponse,
+  ScreenSightV2DebugResponse,
+} from "../../voice-mode/screenSight/screenSightBridge";
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { Badge } from "../ui/badge";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
@@ -117,11 +129,25 @@ export function placeOrbCues(input: {
   return { side: "below" };
 }
 
-export function GlobalVoiceDock(props: { readonly hidden?: boolean }) {
+export interface GlobalVoiceDockProps {
+  readonly hidden?: boolean;
+  /** Optional overrides for deterministic browser tests (default: live bridge). */
+  readonly screenSightControl?: (
+    action: ScreenSightV2ControlAction,
+  ) => Promise<ScreenSightV2ControlResponse | null>;
+  readonly screenSightDebug?: () => Promise<ScreenSightV2DebugResponse | null>;
+}
+
+export function GlobalVoiceDock(props: GlobalVoiceDockProps) {
   return (
     <>
       <VoiceModeRuntime {...(props.hidden !== undefined ? { paused: props.hidden } : {})} />
-      {props.hidden ? null : <VoiceOrbCluster />}
+      {props.hidden ? null : (
+        <VoiceOrbCluster
+          {...(props.screenSightControl ? { screenSightControl: props.screenSightControl } : {})}
+          {...(props.screenSightDebug ? { screenSightDebug: props.screenSightDebug } : {})}
+        />
+      )}
       {/* A recorded call keeps its mark while a page or dialog hides the rest of the dock. */}
       <VoiceEvaluationStatus overDialog={props.hidden === true} />
     </>
@@ -173,7 +199,14 @@ interface DragStart {
   };
 }
 
-export function VoiceOrbCluster() {
+export function VoiceOrbCluster(
+  props: {
+    readonly screenSightControl?: (
+      action: ScreenSightV2ControlAction,
+    ) => Promise<ScreenSightV2ControlResponse | null>;
+    readonly screenSightDebug?: () => Promise<ScreenSightV2DebugResponse | null>;
+  } = {},
+) {
   const gt = useGT();
   const { shownTarget } = useShownThreadRouteTarget();
   const shownThreadRef = shownTarget?.kind === "server" ? shownTarget.threadRef : null;
@@ -424,12 +457,20 @@ export function VoiceOrbCluster() {
               moveHere={moveHere}
               backToEverything={backToEverything}
               onMoved={(movedKey) => setThreadPin(movedKey)}
+              {...(props.screenSightControl
+                ? { screenSightControl: props.screenSightControl }
+                : {})}
+              {...(props.screenSightDebug ? { screenSightDebug: props.screenSightDebug } : {})}
             />
           )}
         </VoiceOrbPopover>
       ) : null}
 
-      <VoiceOrbCueStack compact={compact} slot={cueSlot} />
+      <VoiceOrbCueStack
+        compact={compact}
+        slot={cueSlot}
+        {...(props.screenSightControl ? { screenSightControl: props.screenSightControl } : {})}
+      />
 
       <div className="flex items-center gap-0.5 rounded-full bg-background/55 py-0.5 pr-1 pl-0.5 backdrop-blur-sm">
         <button
@@ -536,17 +577,42 @@ export function VoiceOrbCluster() {
 }
 
 /**
- * Shared short-lived confirmation area near the voice orbs: houses both the Screen captured pill
- * and Call Helper's confirmed start/send cues in one stack so they never overlap each other or
+ * Shared short-lived confirmation and quiet Sight state area near the voice orbs: houses the
+ * minimal Screen Sight sign (zero FPS or telemetry numbers), the Screen captured pill, and
+ * Call Helper's confirmed start/send cues in one stack so they never overlap each other or
  * header/composer controls.
  */
-function VoiceOrbCueStack(props: { readonly compact: boolean; readonly slot: VoiceOrbCueSlot }) {
+function VoiceOrbCueStack(props: {
+  readonly compact: boolean;
+  readonly slot: VoiceOrbCueSlot;
+  readonly screenSightControl?: (
+    action: ScreenSightV2ControlAction,
+  ) => Promise<ScreenSightV2ControlResponse | null>;
+}) {
   const gt = useGT();
   const navigate = useNavigate();
+  const sightV2 = useVoiceModeStore((s) => s.screenSightV2);
   const capture = useVoiceModeStore((s) => s.screenSightCapture);
   const helperCues = useVoiceModeStore((s) => s.helperActionCues);
   const clearHelperActionCue = useVoiceModeStore((s) => s.clearHelperActionCue);
-  if (!capture && helperCues.length === 0) return null;
+  const sendSightControl = props.screenSightControl ?? controlScreenSight;
+  const activeSight = sightV2 && sightV2.state !== "off" ? sightV2 : null;
+  if (!activeSight && !capture && helperCues.length === 0) return null;
+
+  const sightLabel =
+    activeSight?.state === "burst"
+      ? gt`Sight · Capturing`
+      : activeSight?.state === "paused_private"
+        ? gt`Sight paused · Private`
+        : activeSight?.state === "paused_user"
+          ? gt`Sight paused`
+          : gt`Sight`;
+  const sightVariant =
+    activeSight?.state === "burst"
+      ? "info"
+      : activeSight?.state === "paused_private"
+        ? "warning"
+        : "secondary";
 
   const count = capture?.markCount ?? 0;
   const captureLabel =
@@ -589,6 +655,53 @@ function VoiceOrbCueStack(props: { readonly compact: boolean; readonly slot: Voi
           (props.compact ? "left-0 items-start" : "left-1/2 -translate-x-1/2 items-center"),
       )}
     >
+      {activeSight ? (
+        <div
+          data-screen-sight-sign={activeSight.state}
+          className="pointer-events-auto flex max-w-full items-center gap-0.5 overflow-hidden rounded-md bg-popover/95 pr-1 shadow-sm ring-1 ring-border backdrop-blur-md"
+        >
+          <Badge variant={sightVariant} size="control" className="max-w-full">
+            {activeSight.state === "paused_private" ? (
+              <ShieldAlertIcon aria-hidden />
+            ) : activeSight.state === "paused_user" ? (
+              <EyeOffIcon aria-hidden />
+            ) : (
+              <EyeIcon aria-hidden />
+            )}
+            <span className="truncate">{sightLabel}</span>
+          </Badge>
+          {activeSight.state === "paused_user" ? (
+            <button
+              type="button"
+              data-screen-sight-control="resume"
+              aria-label={gt`Resume Screen Sight`}
+              onClick={() => void sendSightControl("resume")}
+              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <PlayIcon aria-hidden className="size-2.5 fill-current" />
+            </button>
+          ) : activeSight.state !== "paused_private" ? (
+            <button
+              type="button"
+              data-screen-sight-control="pause"
+              aria-label={gt`Pause Screen Sight`}
+              onClick={() => void sendSightControl("pause")}
+              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <PauseIcon aria-hidden className="size-2.5" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            data-screen-sight-control="stop"
+            aria-label={gt`Stop Screen Sight`}
+            onClick={() => void sendSightControl("stop")}
+            className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-destructive/15 hover:text-destructive focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <SquareIcon aria-hidden className="size-2.5 fill-current" />
+          </button>
+        </div>
+      ) : null}
       {capture ? (
         <div
           key={`capture-${capture.id}`}
