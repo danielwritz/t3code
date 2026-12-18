@@ -65,6 +65,7 @@ import { GuestMessageName } from "./guestMessageStyle";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
+import { isSecondLookNote } from "../../voice-mode/assistant/callHelper/callHelperSecondLook";
 import { withoutVoiceCallNotes } from "../../voice-mode/voiceMessageFormat";
 import { useIsEverything } from "./EverythingMail";
 import { landBefore, splitQueue } from "./everythingMail.logic";
@@ -190,9 +191,10 @@ export function QueuedRunsControl({
       stopBlocksPromotion,
       serverIndex,
       group,
-      text: withoutVoiceCallNotes(text),
+      // The call helper's second look waits here as one short line.
+      text: isSecondLookNote(text) ? gt`Second look` : withoutVoiceCallNotes(text),
       // A guest's message keeps the guest's words; the owner can cancel it, not rewrite it.
-      editable: context?.guest === undefined,
+      editable: context?.guest === undefined && !isSecondLookNote(text),
       attachments,
       thumbnails: attachments.filter(isImageAttachment).map<ChatImageAttachment>((attachment) => {
         const previewUrl = queuedImageUrlById.get(attachment.id);

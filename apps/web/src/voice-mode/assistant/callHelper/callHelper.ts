@@ -12,6 +12,12 @@ import {
   type NewsItem,
   type RequestState,
 } from "./callHelperBoard";
+import {
+  isFineReply,
+  secondLookNote,
+  SECOND_LOOK_THREAD,
+  type LookJob,
+} from "./callHelperSecondLook";
 import { readNewsTags, readReply, readTags, spokenPart, type HelperTag } from "./callHelperTags";
 import {
   dropNotes,
@@ -58,6 +64,10 @@ export interface CallHelperActions {
   readonly latestReply: () => string | null;
   /** Watches the thread's next turn to its end; it settles like a thread the helper sent to. */
   readonly follow?: (threadId: string) => void;
+  /** Queues a second-look note on the call's own thread; resolves when that turn ends. */
+  readonly look?: (text: string) => Promise<LookSettled>;
+  /** A link to a thread that an agent can follow. */
+  readonly link?: (threadId: string) => string;
 }
 
 export interface CallHelperDeps {
@@ -77,12 +87,19 @@ export interface CallHelperDeps {
   readonly now: () => number;
   readonly clock: (atMs: number) => string;
   readonly onError?: (message: string) => void;
+  /** The "Second look" setting, read at each turn. */
+  readonly secondLook?: () => boolean;
 }
 
 /** A thread's turn ended: what it said, as the host read it from the thread. */
 export interface ThreadSettled {
   readonly kind: "done" | "failed" | "approval";
   readonly text: string;
+}
+
+/** A second look's turn ended: its reply, and whether the main thread used a tool to fix work. */
+export interface LookSettled extends ThreadSettled {
+  readonly acted: boolean;
 }
 
 export interface CallHelperReply {
@@ -115,10 +132,19 @@ interface Request extends BoardRequest {
   made?: boolean;
   /** Each send gets a number; only the newest one's result counts. */
   run: number;
+  /** The newest start or send, so a second look goes out after it. */
+  sending?: Promise<unknown>;
 }
 
 interface News extends NewsItem {
   state: "waiting" | "told" | "answered";
+}
+
+/** What one user turn did in a thread, for the second look. */
+interface Did {
+  readonly r: Request;
+  readonly how: LookJob["how"];
+  readonly got?: string | undefined;
 }
 
 const NEW_TASK =
@@ -185,9 +211,13 @@ export function createCallHelper(deps: CallHelperDeps) {
   let ownAsk: { text: string } | null = null;
   let lastVague: { words: string; did: string } | null = null;
   let lastQuiet: string | null = null;
+  /** A second look's question the helper put to the user, until the user speaks again. */
+  let lookAsk: string | null = null;
   let chain: Promise<unknown> = Promise.resolve();
   let newsTimer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
+  let looks = 0;
+  let looksOpen = 0;
   /** Voice lines already checked for a cut-off, by their time. */
   const seenCuts = new Set<number>();
   /** Which requests each spoken line told, by its text. */
@@ -271,6 +301,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     const text = briefText(board(), r);
     whenFree(r, () => {
       r.starting = actions.start({ title: r.thread, text });
+      r.sending = r.starting;
       void r.starting.then(
         (threadId) => {
           r.threadId = threadId;
@@ -284,7 +315,8 @@ export function createCallHelper(deps: CallHelperDeps) {
     whenFree(r, () => {
       const threadId = r.threadId;
       if (!threadId) return fail(r, run, new Error("The thread has not started yet."));
-      void actions.send({ threadId, text }).catch((error: unknown) => fail(r, run, error));
+      r.sending = actions.send({ threadId, text });
+      void r.sending.catch((error: unknown) => fail(r, run, error));
     });
   };
 
@@ -408,7 +440,13 @@ export function createCallHelper(deps: CallHelperDeps) {
   };
 
   /** One action from the helper's tags. `words` is "" on a news turn. */
-  const doWork = (tag: HelperTag, words: string, split: boolean, started: Request[]): void => {
+  const doWork = (
+    tag: HelperTag,
+    words: string,
+    split: boolean,
+    started: Request[],
+    did: Did[] = [],
+  ): void => {
     if (tag.kind === "work-new" || tag.kind === "work-in") {
       const under = tag.kind === "work-new" && tag.under ? find(tag.under) : undefined;
       const named =
@@ -447,6 +485,7 @@ export function createCallHelper(deps: CallHelperDeps) {
         split,
       });
       if (under) nameParts(under.id);
+      did.push({ r, how: r.threadId ? "existing" : "new" });
       if (r.threadId) sendThread(r, briefText(board(), r));
       else startThread(r);
       started.push(r);
@@ -472,6 +511,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     if (!r) return;
     focus = { id: r.id, name: r.short };
     if (tag.kind === "resume") {
+      did.push({ r, how: "resume" });
       r.question = undefined;
       if (r.threadId) sendThread(r, words || `Go on with your request: ${r.topic}`);
       else startThread(r);
@@ -481,6 +521,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     // work-same: each thread gets only its part; a news turn has no user words.
     const tagText = tag.kind === "work-same" ? tag.text : undefined;
     const text = tagText ?? (words || `Go on with your request: ${r.topic}`);
+    did.push({ r, how: "more", got: tagText });
     if (r.state === "question") return answerThread(r, text);
     r.question = undefined;
     const part =
@@ -602,11 +643,70 @@ export function createCallHelper(deps: CallHelperDeps) {
     return { speech: "", hold: false, handoff: true };
   };
 
+  /**
+   * One note to the call's main thread per user turn that put work in other threads, sent once
+   * that work has started or sent. Its reply comes back here and never delays, repeats or fails
+   * a job: "Fine." is dropped, anything else is told once as news.
+   */
+  const secondLook = (words: string, atMs: number, did: ReadonlyArray<Did>) => {
+    const look = actions.look;
+    const jobs = did.filter((d) => !d.r.main);
+    if (!look || !jobs.length || !deps.secondLook?.() || callThread.title !== SECOND_LOOK_THREAD)
+      return;
+    void Promise.allSettled(jobs.map((d) => d.r.sending)).then(async () => {
+      const kept = jobs.filter((d) => d.r.state !== "failed");
+      if (closed || !kept.length) return;
+      const text = secondLookNote({
+        heard: words,
+        at: deps.clock(atMs),
+        jobs: kept.map(({ r, how, got }) => ({
+          how,
+          thread: r.thread,
+          link: r.threadId ? (actions.link?.(r.threadId) ?? null) : null,
+          topic: r.topic,
+          got: got && got.trim() !== words.trim() ? got : null,
+          waiting: r.state === "queued",
+        })),
+      });
+      looksOpen += 1;
+      if (looksOpen > 1) report(new Error(`Second look: ${looksOpen} notes open at once.`));
+      let settled: LookSettled;
+      try {
+        settled = await look(text);
+      } catch (error) {
+        report(error);
+        return;
+      } finally {
+        looksOpen -= 1;
+      }
+      if (closed) return;
+      if (settled.kind === "failed") return report(new Error("Second look: the turn failed."));
+      const line =
+        settled.kind === "approval"
+          ? "The main thread's second look waits for your approval in the thread."
+          : readThreadReply(settled).line;
+      if (settled.kind === "done" && (!settled.text.trim() || isFineReply(settled.text))) return;
+      const where = kept.map((d) => `"${d.r.short}" in "${d.r.thread}"`);
+      const names = [...new Set(where)].join(", ");
+      news.push({
+        req: `S${++looks}`,
+        kind: "done",
+        line,
+        about: `${names} (from ${deps.clock(atMs)})`,
+        fixed: settled.acted,
+        state: "waiting",
+      });
+      scheduleNews(600);
+    });
+  };
+
   const userTurn = async (words: string, signal: AbortSignal): Promise<CallHelperReply> => {
+    lookAsk = null;
     const atMs = deps.now();
     const talk = deps.talk();
     const cuts = checkCuts(talk);
-    const items = pending().filter((n) => n.kind !== "question" || !asking);
+    // A second look's correction waits for a quiet moment, so it is told once and on its own.
+    const items = pending().filter((n) => !n.about && (n.kind !== "question" || !asking));
     const askers = (asking?.reqs ?? [])
       .flatMap((id) => find(id) ?? [])
       .filter((r) => r.state === "question");
@@ -723,19 +823,28 @@ export function createCallHelper(deps: CallHelperDeps) {
     const split =
       tags.filter((t) => ["work-new", "work-in", "work-same"].includes(t.kind)).length > 1;
     const started: Request[] = [];
+    const did: Did[] = [];
     const stops: Promise<string>[] = [];
+    const stopped: Array<Request | undefined> = [];
     for (const tag of tags) {
-      if (tag.kind === "stop") stops.push(stopRequest(tag.ref));
-      else doWork(tag, words, split, started);
+      if (tag.kind === "stop") {
+        stopped.push(find(tag.ref));
+        stops.push(stopRequest(tag.ref));
+      } else doWork(tag, words, split, started, did);
     }
     if (stops.length) {
       pump();
-      const lines = new Set(await Promise.all(stops));
+      const said = await Promise.all(stops);
+      for (const [i, r] of stopped.entries())
+        if (r && (said[i] === "I told it to stop." || said[i] === STOP_QUEUED))
+          did.push({ r, how: "stop" });
+      const lines = new Set(said);
       if (started.some((r) => r.state === "working")) lines.add("On it.");
       speech = [...lines].filter(Boolean).join(" ");
     }
     if (tags.some((t) => t.kind === "quiet" || t.kind === "silent" || t.kind === "hold"))
       return { speech: "", hold: tags.some((t) => t.kind === "hold"), handoff: false };
+    secondLook(words, atMs, did);
     const ids = items.map((n) => n.req);
     const unfiltered = speech;
     speech = oneFact(noRepeat(speech, words, ids), words, ids) || (started.length ? "On it." : "");
@@ -842,6 +951,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     items
       .map((n) => {
         const name = capital(find(n.req)?.short ?? "");
+        if (n.about) return n.line;
         if (n.kind === "failed" && n.line === STOP_FAILED) return STOP_FAILED;
         return n.kind === "done"
           ? `${name}: done.`
@@ -854,7 +964,10 @@ export function createCallHelper(deps: CallHelperDeps) {
   const newsTurn = async (items: ReadonlyArray<News>) => {
     if (closed || items.every((n) => n.state !== "waiting")) return;
     checkCuts(deps.talk());
-    const context = `${boardText(board())}\n\n${pendingBlock(items)}`;
+    const open = lookAsk
+      ? `\n\nYour last line asked the user: "${lookAsk}". They have not answered yet: never answer it yourself.`
+      : "";
+    const context = `${boardText(board())}\n\n${pendingBlock(items)}${open}`;
     const abort = new AbortController();
     let raw: string | null = null;
     try {
@@ -897,7 +1010,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       }
     }
     if (closed) return;
-    if (tags.later && !work.length && items.every((n) => n.kind === "done")) return;
+    if (tags.later && !work.length && items.every((n) => n.kind === "done" && !n.about)) return;
     for (const a of tags.answers) {
       const n = items.find((x) => x.req === a.req && x.kind === "question");
       const r = find(a.req);
@@ -932,7 +1045,14 @@ export function createCallHelper(deps: CallHelperDeps) {
       : questions.slice(0, asking ? 0 : questions.length);
     for (const n of left) {
       if (n.kind === "question" && !asked.includes(n)) continue;
-      if (tags.told.length && n.kind !== "question" && !tags.told.includes(n.req) && raw !== null)
+      // A second look is told once, whatever the tags say.
+      if (
+        !n.about &&
+        tags.told.length &&
+        n.kind !== "question" &&
+        !tags.told.includes(n.req) &&
+        raw !== null
+      )
         continue;
       markTold(n);
     }
@@ -956,6 +1076,11 @@ export function createCallHelper(deps: CallHelperDeps) {
       speech,
       left.filter((n) => n.state === "told").map((n) => n.req),
     );
+    // A second look that changed nothing may leave a question with the user: the answer is theirs.
+    if (speech.includes("?") && left.some((n) => n.about && !n.fixed && n.state === "told")) {
+      lookAsk = speech;
+      ownAsk = { text: speech };
+    }
     deps.announce(speech);
   };
 

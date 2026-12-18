@@ -125,6 +125,7 @@ it("delivers the next topic during a long job and narrates its delayed result on
       ({
         thread: shell(),
         runs: running ? [{ status: "running" }] : [],
+        messages: [],
         runtimeRequests: [],
         subagents: [],
         turnItems: results.map((id, ordinal) => ({

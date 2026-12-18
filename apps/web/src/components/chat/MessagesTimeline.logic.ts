@@ -89,6 +89,11 @@ import {
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivityCopy";
 import { isHostPath } from "@t3tools/shared/path";
+import {
+  changesWork,
+  isFineReply,
+  isSecondLookNote,
+} from "../../voice-mode/assistant/callHelper/callHelperSecondLook";
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -1872,6 +1877,63 @@ function deriveTimelineTurnFolds(
   });
 }
 
+const entryRunId = (entry: TimelineEntry): RunId | null =>
+  entry.kind === "message"
+    ? (entry.message.runId ?? null)
+    : entry.kind === "event"
+      ? entry.projectedItem.item.runId
+      : timelineEntryRunId(entry);
+
+/**
+ * The call helper's second looks, by run, each with its one-line label: fine, corrected when the
+ * main thread sent, started or stopped work; otherwise "asks you" for a question, else "noted".
+ */
+function secondLookTimelineRuns(
+  entries: ReadonlyArray<TimelineEntry>,
+  resolve: MessageResolver,
+): ReadonlyMap<RunId, string> {
+  const looks = new Set<RunId>();
+  for (const entry of entries)
+    if (
+      entry.kind === "message" &&
+      entry.message.role === "user" &&
+      entry.message.runId &&
+      isSecondLookNote(entry.message.text)
+    )
+      looks.add(entry.message.runId);
+  const runs = new Map<RunId, string>();
+  if (!looks.size) return runs;
+  const replies = new Map<RunId, string>();
+  const acted = new Set<RunId>();
+  for (const entry of entries) {
+    const runId = entryRunId(entry);
+    if (runId === null || !looks.has(runId)) continue;
+    if (entry.kind === "work" && changesWork(entry.entry.structuredPayload)) acted.add(runId);
+    else if (
+      entry.kind === "message" &&
+      entry.message.role === "assistant" &&
+      !entry.message.streaming
+    )
+      replies.set(runId, entry.message.text);
+  }
+  for (const runId of looks) {
+    const reply = replies.get(runId);
+    runs.set(
+      runId,
+      reply === undefined
+        ? resolve(msg("Second look"))
+        : isFineReply(reply)
+          ? resolve(msg("Second look: fine"))
+          : acted.has(runId)
+            ? resolve(msg("Second look: corrected"))
+            : reply.includes("?")
+              ? resolve(msg("Second look: asks you"))
+              : resolve(msg("Second look: noted")),
+    );
+  }
+  return runs;
+}
+
 export function deriveMessagesTimelineRows(
   input: {
     locale?: string;
@@ -1899,6 +1961,9 @@ export function deriveMessagesTimelineRows(
   resolve: MessageResolver = mSource,
 ): MessagesTimelineRow[] {
   const timelineEntries = timelineRowEntries(input);
+  // Before tool visibility filtering: a hidden send still makes a correction.
+  const secondLooks = secondLookTimelineRuns(input.timelineEntries, resolve);
+  const secondLookRowIds = new Set<RunId>();
   const embeddedResultRunIds = new Set<RunId>();
   for (const entry of timelineEntries) {
     if ((entry.kind === "html-render" || entry.kind === "mcp-app") && entry.runId !== null) {
@@ -1959,7 +2024,10 @@ export function deriveMessagesTimelineRows(
           turnGroups,
           terminalAssistantMessageIds,
           latestRun: input.latestRun ?? null,
-          unfoldedRunIds: activeVisualResponseRunIds,
+          // A second look folds whole, below, so the turn fold leaves it alone.
+          unfoldedRunIds: secondLooks.size
+            ? new Set([...activeVisualResponseRunIds, ...secondLooks.keys()])
+            : activeVisualResponseRunIds,
           runlessWorkActive,
           liveSubagentEntryIds,
           retainedAssistantReplyEntryIds: new Set([
@@ -2302,6 +2370,25 @@ export function deriveMessagesTimelineRows(
 
     if (timelineEntry.id === activeWorkPlacementEntryId) {
       appendActiveWorkRows();
+    }
+
+    const lookRunId = secondLooks.size ? entryRunId(timelineEntry) : null;
+    const lookLabel = lookRunId === null ? undefined : secondLooks.get(lookRunId);
+    if (lookRunId !== null && lookLabel !== undefined) {
+      const expanded = input.expandedRunIds?.has(lookRunId) ?? false;
+      if (!secondLookRowIds.has(lookRunId)) {
+        secondLookRowIds.add(lookRunId);
+        nextRows.push({
+          kind: "turn-fold",
+          id: `turn-fold:${lookRunId}`,
+          createdAt: timelineEntry.createdAt,
+          historyEndOrdinal: timelineEntryHistoryOrdinal(timelineEntry),
+          runId: lookRunId,
+          label: lookLabel,
+          expanded,
+        });
+      }
+      if (!expanded) continue;
     }
 
     const turnFold = foldsByAnchorEntryId.get(timelineEntry.id);
@@ -2854,6 +2941,19 @@ export function deriveMessagesTimelineRows(
         createdAt: input.activeTurnStartedAt ?? null,
         ...(waitingOn > 0 ? { label: waitingOnSubagentsLabel(waitingOn, resolve) } : {}),
       });
+    }
+  }
+
+  // A running second look shows only its own folded line.
+  if (
+    unsettledRunId !== null &&
+    secondLooks.has(unsettledRunId) &&
+    !input.expandedRunIds?.has(unsettledRunId)
+  ) {
+    for (let index = nextRows.length - 1; index >= 0; index -= 1) {
+      const kind = nextRows[index]?.kind;
+      if (kind === "working" || kind === "thinking" || kind === "work-live")
+        nextRows.splice(index, 1);
     }
   }
 

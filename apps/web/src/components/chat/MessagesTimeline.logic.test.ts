@@ -24,6 +24,7 @@ import {
   withStreamedText,
 } from "../../test-fixtures";
 import type { TurnDiffSummary } from "../../types";
+import { SECOND_LOOK_HEADER } from "../../voice-mode/assistant/callHelper/callHelperSecondLook";
 import { describe, expect, it } from "vite-plus/test";
 import { MessageId, RunId } from "@t3tools/contracts";
 import {
@@ -3984,4 +3985,104 @@ describe("deferredTurn anchors under toolCallVisibility", () => {
       expect(legacyCollapsed.some((row) => row.kind === "turn-fold")).toBe(false);
     },
   );
+});
+
+describe("call helper second look", () => {
+  const message = (id: string, role: "user" | "assistant", text: string, runId: string) => ({
+    id: `${id}-entry`,
+    kind: "message" as const,
+    createdAt: "2026-01-01T00:00:01Z",
+    message: {
+      id: id as never,
+      role,
+      text,
+      runId: RunId.make(runId),
+      createdAt: "2026-01-01T00:00:01Z",
+      updatedAt: "2026-01-01T00:00:02Z",
+      streaming: false,
+    },
+  });
+  const tool = (runId: string, toolName: string) => ({
+    id: `${runId}-${toolName}-entry`,
+    kind: "work" as const,
+    createdAt: "2026-01-01T00:00:01Z",
+    entry: {
+      id: `${runId}-${toolName}`,
+      createdAt: "2026-01-01T00:00:01Z",
+      runId: RunId.make(runId),
+      label: toolName,
+      tone: "tool" as const,
+      itemType: "dynamic_tool" as const,
+      toolLifecycleStatus: "completed" as const,
+      structuredPayload: { type: "dynamic_tool", toolName, input: {} } as never,
+    },
+  });
+  const note = (runId: string) =>
+    message(`${runId}-note`, "user", `${SECOND_LOOK_HEADER}\nHeard: "Make a lamp list"`, runId);
+  const timelineEntries = [
+    message("ask", "user", "Plan the garden", "run-1"),
+    message("answer", "assistant", "The garden plan is ready.", "run-1"),
+    note("look-1"),
+    message("look-1-reply", "assistant", "Fine.", "look-1"),
+    note("look-2"),
+    tool("look-2", "t3_thread_send"),
+    message("look-2-reply", "assistant", "Lamp list: I moved it to the garden thread.", "look-2"),
+    note("look-3"),
+    tool("look-3", "t3_thread_read"),
+    message("look-3-reply", "assistant", "Bird book: which thread should do it?", "look-3"),
+    note("look-4"),
+    tool("look-4", "t3_thread_read"),
+    message("look-4-reply", "assistant", "Low hedge: it reached the right thread.", "look-4"),
+  ];
+  const input = {
+    timelineEntries,
+    latestRun: {
+      runId: RunId.make("look-4"),
+      status: "completed" as const,
+      startedAt: "2026-01-01T00:00:01Z",
+      completedAt: "2026-01-01T00:00:02Z",
+    },
+    isWorking: false,
+    activeTurnStartedAt: null,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  };
+
+  it("folds each second look, note and reply, into one closed line", () => {
+    const rows = deriveMessagesTimelineRows(input);
+    expect(rows.map((row) => row.id)).toEqual([
+      "ask-entry",
+      "answer-entry",
+      "turn-fold:look-1",
+      "turn-fold:look-2",
+      "turn-fold:look-3",
+      "turn-fold:look-4",
+    ]);
+    // "Corrected" only when the main thread sent work; reading a thread changes nothing.
+    expect(
+      rows.flatMap((row) => (row.kind === "turn-fold" ? [[row.label, row.expanded]] : [])),
+    ).toEqual([
+      ["Second look: fine", false],
+      ["Second look: corrected", false],
+      ["Second look: asks you", false],
+      ["Second look: noted", false],
+    ]);
+  });
+
+  it("opens one second look to show its note and reply", () => {
+    const rows = deriveMessagesTimelineRows({
+      ...input,
+      expandedRunIds: new Set([RunId.make("look-1")]),
+    });
+    expect(rows.map((row) => row.id)).toEqual([
+      "ask-entry",
+      "answer-entry",
+      "turn-fold:look-1",
+      "look-1-note-entry",
+      "look-1-reply-entry",
+      "turn-fold:look-2",
+      "turn-fold:look-3",
+      "turn-fold:look-4",
+    ]);
+  });
 });
