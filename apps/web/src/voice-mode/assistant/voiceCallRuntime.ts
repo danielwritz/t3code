@@ -492,6 +492,28 @@ export function createVoiceCallRuntime(deps: VoiceCallRuntimeDeps) {
       return calls.get(callId)?.memory.snapshot() ?? null;
     },
 
+    /** Records a thread-narrated line that actually started playing (finished or cut off). */
+    recordThreadSpeech(
+      callId: string,
+      input: {
+        readonly text: string;
+        readonly interrupted: boolean;
+        readonly threadTitle?: string | undefined;
+        readonly playedChars?: number | undefined;
+      },
+    ): void {
+      const call = calls.get(callId);
+      if (!call || !input.text.trim()) return;
+      call.memory.recordThreadLine({
+        text: input.text,
+        atMs: now(),
+        interrupted: input.interrupted,
+        ...(input.threadTitle === undefined ? {} : { threadTitle: input.threadTitle }),
+        ...(input.playedChars === undefined ? {} : { playedChars: input.playedChars }),
+        ...(input.interrupted ? { interruptionId: newId() } : {}),
+      });
+    },
+
     /** Says a line nobody asked for, like news from a thread; held while the call cannot hear. */
     announce(callId: string, text: string): void {
       const call = calls.get(callId);

@@ -32,6 +32,7 @@ import {
   dropNotes,
   dropRepeats,
   heardJobs,
+  isCut,
   isSummaryAsk,
   isQuestion,
   isVague,
@@ -705,12 +706,16 @@ export function createCallHelper(deps: CallHelperDeps) {
     const cut: TalkLine[] = [];
     for (const line of talk) {
       const key = line.key ?? line.atMs;
-      if (line.who !== "helper" || line.heardChars === undefined || seenCuts.has(key)) continue;
+      if ((line.who !== "helper" && line.who !== "thread") || !isCut(line) || seenCuts.has(key)) {
+        continue;
+      }
       seenCuts.add(key);
       cut.push(line);
-      const told = (lineJobs.get(line.text) ?? []).flatMap((id) => find(id) ?? []);
-      const heard = heardJobs(line, told);
-      for (const r of told) if (!heard.includes(r) && r.told === "yes") r.told = "no";
+      if (line.who === "helper") {
+        const told = (lineJobs.get(line.text) ?? []).flatMap((id) => find(id) ?? []);
+        const heard = heardJobs(line, told);
+        for (const r of told) if (!heard.includes(r) && r.told === "yes") r.told = "no";
+      }
     }
     return cut;
   };

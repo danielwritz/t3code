@@ -1516,8 +1516,10 @@ describe("confirmed helper actions callback", () => {
 
 describe("waiting tasks, one at a time", () => {
   it("bumps the version, documents waiting Tasks and {later R#}, and parses the tag", () => {
-    expect(CALL_HELPER_VERSION).toBe("voice-instructions@3.0.10");
+    expect(CALL_HELPER_VERSION).toBe("voice-instructions@3.0.11");
     const instructions = callHelperInstructions("Garden plan");
+    expect(instructions).toContain('Thread "<name>", read aloud');
+    expect(instructions).toContain("usually addressing that speaking thread");
     expect(instructions).toContain("task waiting in Tasks");
     expect(instructions).toContain(
       "At most one waiting task or question is put to the user at a time.",
@@ -1798,5 +1800,108 @@ describe("waiting tasks, one at a time", () => {
       [],
       [{ kind: "later", ref: "R1" }],
     ]);
+  });
+});
+
+describe("thread read-aloud context on mid-narration barge-in", () => {
+  it("shows thread title, heard/unheard split, one-time cut note, truthful callLatest, and briefText for an acronym follow-up", async () => {
+    const lineText = "The GFC feeder task is scheduled for noon. Next I will check the porch lamp.";
+    const call = setup(
+      ['{work in "Garden plan" "explain GFC acronym"} Asking Garden plan.', "Sure."],
+      [
+        {
+          who: "thread",
+          threadTitle: "Garden plan",
+          text: lineText,
+          atMs: 1_000,
+          key: 42,
+          heardChars: "The GFC feeder task is scheduled for noon.".length,
+          interrupted: true,
+        },
+      ],
+      [{ threadId: "garden", title: "Garden plan", state: "idle" }],
+      { latestReply: lineText },
+    );
+
+    await call.say("Wait, what does GFC stand for?");
+    const firstContext = call.contexts[0] ?? "";
+    expect(firstContext).toContain(
+      'Thread "Garden plan", read aloud (9:15 AM): The GFC feeder task is scheduled for noon. [CUT OFF. The user did not hear the rest: "Next I will check the porch lamp."]',
+    );
+    expect(firstContext).toContain(
+      'The user cut off thread "Garden plan" read-aloud. They heard only: "The GFC feeder task is scheduled for noon." They did NOT hear: "Next I will check the porch lamp."',
+    );
+    expect(firstContext).toContain(`Its latest reply (read aloud, cut off): "${lineText}"`);
+    expect(firstContext).not.toContain("(on screen, not read aloud)");
+
+    const brief = call.sent[0]?.text ?? "";
+    expect(brief).toContain(
+      'Thread "Garden plan", read aloud: The GFC feeder task is scheduled for noon. [CUT OFF. The user did not hear the rest: "Next I will check the porch lamp."]',
+    );
+
+    // Cut-off note is emitted once only (deduped via seenCuts on later turns).
+    await call.say("Thanks");
+    expect(call.contexts[1] ?? "").not.toContain(
+      'The user cut off thread "Garden plan" read-aloud.',
+    );
+  });
+
+  it("labels callLatest truthfully when read aloud in full, and keeps not-read-aloud for unread or other-thread replies", async () => {
+    // 1. Call thread's own reply read aloud in full -> "(read aloud)".
+    const readCall = setup(
+      ["Sure."],
+      [
+        {
+          who: "thread",
+          threadTitle: "Garden plan",
+          text: "The porch lamp is wired and tested.",
+          atMs: 1_000,
+        },
+      ],
+      undefined,
+      { latestReply: "The **porch lamp** is wired and tested." },
+    );
+    await readCall.say("Got it");
+    expect(readCall.contexts[0]).toContain(
+      'Its latest reply (read aloud): "The **porch lamp** is wired and tested."',
+    );
+
+    // 2. Negative case A: unread latestReply (different from earlier thread line) keeps "(on screen, not read aloud)".
+    const unreadCall = setup(
+      ["Sure."],
+      [
+        {
+          who: "thread",
+          threadTitle: "Garden plan",
+          text: "The porch lamp is wired.",
+          atMs: 1_000,
+        },
+      ],
+      undefined,
+      { latestReply: "The paint shop primer is dry and ready for coats." },
+    );
+    await unreadCall.say("What is new?");
+    expect(unreadCall.contexts[0]).toContain(
+      'Its latest reply (on screen, not read aloud): "The paint shop primer is dry and ready for coats."',
+    );
+
+    // 3. Negative case B: read-aloud came from a different thread title -> call thread's latestReply stays "(on screen, not read aloud)".
+    const otherThreadCall = setup(
+      ["Sure."],
+      [
+        {
+          who: "thread",
+          threadTitle: "Paint shop",
+          text: "The porch lamp is wired and tested.",
+          atMs: 1_000,
+        },
+      ],
+      undefined,
+      { latestReply: "The porch lamp is wired and tested." },
+    );
+    await otherThreadCall.say("What is new?");
+    expect(otherThreadCall.contexts[0]).toContain(
+      'Its latest reply (on screen, not read aloud): "The porch lamp is wired and tested."',
+    );
   });
 });

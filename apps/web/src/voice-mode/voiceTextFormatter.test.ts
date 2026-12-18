@@ -247,7 +247,7 @@ describe("spoken version of a long reply", () => {
       "The volunteer team put new signs near the path so visitors can find each crop.",
       "Watering will start early each morning before the gates open and the first visitors arrive.",
       "Next week the volunteers will paint the garden gate and put the spare tools back in the shed.",
-      "The rest is on screen.",
+      "Skipping the details.",
       "The fair opens on Saturday at noon.",
     ]);
     const joined = spoken.join(" ");
@@ -266,7 +266,7 @@ describe("spoken version of a long reply", () => {
       new StreamingSentenceExtractor({ spokenWordBudget: null }),
       GARDEN_REPORT,
     );
-    expect(unbudgeted).not.toContain("The rest is on screen.");
+    expect(unbudgeted).not.toContain("Skipping the details.");
     expect(unbudgeted.join(" ")).toContain("Then the garden club will check the west path.");
   });
 
@@ -287,7 +287,7 @@ describe("spoken version of a long reply", () => {
     const reply = `${filler.join(" ")}\n\nFirst close. Second close. The answer is to ship it.`;
     const spoken = new StreamingSentenceExtractor().flush(reply);
     expect(spoken.slice(-3)).toEqual([
-      "The rest is on screen.",
+      "Skipping the details.",
       "Second close.",
       "The answer is to ship it.",
     ]);
