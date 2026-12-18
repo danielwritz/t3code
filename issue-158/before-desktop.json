@@ -1,0 +1,40 @@
+{
+  "image": "desktop.png",
+  "side": "before",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "task": {
+      "x": 986,
+      "y": 49,
+      "w": 118.08,
+      "h": 16
+    },
+    "mockup": {
+      "x": 29,
+      "y": 295,
+      "w": 212,
+      "h": 119.25
+    },
+    "choice": {
+      "x": 29,
+      "y": 201,
+      "w": 97.69,
+      "h": 28
+    }
+  },
+  "visibleText": "Needs you · 1\nPorch lamp mockup\nHow does this brass porch lamp mockup look?\nBack to chat\nSide by side\nOne big\nBoard\nOpen thread\nPick a look\nPorch lamp mockup\n·\nMockup\nHow does this brass porch lamp mockup look?\nSee the whole message\nUse this look\nKeep the warm brass finish.\nChoose\n1\nTry another\nGenerate a fresh option.\nChoose\n2\nAlso shown\nPorch lamp mockup\nChange something\nSend"
+}
