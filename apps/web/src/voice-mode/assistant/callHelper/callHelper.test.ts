@@ -298,6 +298,25 @@ describe("call helper", () => {
     expect(call.sent.map((s) => s.threadId)).toEqual(["thread-1"]);
   });
 
+  it("sends more words to a busy thread this call started when the user names it", async () => {
+    const listed = [{ threadId: "garden", title: "Garden plan" }];
+    const call = setup(
+      [
+        '{work new "fence plan"} On it.',
+        '{work in "Fence plan" "gate price"} Asked the fence plan.',
+      ],
+      [],
+      listed,
+    );
+    await call.say("Plan the new fence");
+    await vi.runAllTicks();
+    listed.push({ threadId: "thread-1", title: "Fence plan" });
+    await call.say("Tell the fence thread to also price the gate");
+    await vi.runAllTicks();
+    expect(call.started.map((s) => s.title)).toEqual(["Fence plan"]);
+    expect(call.sent.map((s) => s.threadId)).toEqual(["thread-1"]);
+  });
+
   it("tells a result once, in its own words, at a quiet moment", async () => {
     const call = setup([
       '{work new "tide table"} On it.',

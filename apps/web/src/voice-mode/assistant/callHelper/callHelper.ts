@@ -428,12 +428,14 @@ export function createCallHelper(deps: CallHelperDeps) {
         (startedHere?.threadId
           ? { threadId: startedHere.threadId, title: startedHere.thread }
           : null);
-      // A thread this call started is busy with its own job: other work gets its own thread.
+      // A thread this call started is busy with its own job: other work gets its own thread,
+      // unless the user's words name that job.
       const busy = requests.some(
         (q) =>
           q.made &&
           q.threadId === found?.threadId &&
-          (q.state === "working" || q.state === "queued" || q.state === "question"),
+          (q.state === "working" || q.state === "queued") &&
+          !names(words, q),
       );
       const thread = busy ? null : found;
       const r = newRequest({
