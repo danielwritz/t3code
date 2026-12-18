@@ -96,6 +96,11 @@ import {
   type RequestNotice,
   type SnoozedNeed,
 } from "./everythingRequests.logic";
+import {
+  useWorkflowDecisionCards,
+  WorkflowBatchedDecisions,
+  WorkflowDecisionCardList,
+} from "./WorkflowDecisionCards";
 
 const EMPTY_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
 
@@ -164,41 +169,52 @@ export function useEverythingNeeds(everything: ScopedThreadRef | null) {
   const cards = useAtomValue(needsCardsAtom(key));
   const notices = useAtomValue(noticesAtom(key)).filter((notice) => notice.snoozedUntil === null);
   const snoozed = useAtomValue(snoozedAtom(key));
-  return { cards, notices, snoozed, count: cards.length + notices.length };
+  const workflowDecisions = useWorkflowDecisionCards(everything);
+  return {
+    cards,
+    notices,
+    snoozed,
+    workflowDecisions,
+    count: cards.length + notices.length + workflowDecisions.active.length,
+  };
 }
 
 /** Needs the user snoozed: one quiet line in Tasks, each with when it comes back. */
 export function EverythingSnoozed({ needs }: { needs: ReturnType<typeof useEverythingNeeds> }) {
   const [open, setOpen] = useState(false);
-  if (needs.snoozed.length === 0) return null;
   return (
-    <div className="px-2 pt-1 text-xs" data-everything-snoozed>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset"
-      >
-        <ClockIcon aria-hidden className="size-3.5" />
-        <T>Snoozed</T>
-        <span aria-hidden>·</span>
-        <span className="tabular-nums">{needs.snoozed.length}</span>
-        <ChevronRightIcon
-          aria-hidden
-          className={cn(
-            "size-3.5 transition-transform motion-reduce:transition-none",
-            open && "rotate-90",
-          )}
-        />
-      </button>
-      {open ? (
-        <ul className="flex flex-col gap-1 pb-1">
-          {needs.snoozed.map((need) => (
-            <SnoozedRow key={threadKey(need.thread)} need={need} />
-          ))}
-        </ul>
+    <>
+      <WorkflowBatchedDecisions cards={needs.workflowDecisions.batched} />
+      {needs.snoozed.length > 0 ? (
+        <div className="px-2 pt-1 text-xs" data-everything-snoozed>
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+            className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset"
+          >
+            <ClockIcon aria-hidden className="size-3.5" />
+            <T>Snoozed</T>
+            <span aria-hidden>·</span>
+            <span className="tabular-nums">{needs.snoozed.length}</span>
+            <ChevronRightIcon
+              aria-hidden
+              className={cn(
+                "size-3.5 transition-transform motion-reduce:transition-none",
+                open && "rotate-90",
+              )}
+            />
+          </button>
+          {open ? (
+            <ul className="flex flex-col gap-1 pb-1">
+              {needs.snoozed.map((need) => (
+                <SnoozedRow key={threadKey(need.thread)} need={need} />
+              ))}
+            </ul>
+          ) : null}
+        </div>
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -244,6 +260,7 @@ export function EverythingNeeds({ needs }: { needs: ReturnType<typeof useEveryth
   return (
     <BackgroundThreadContext value>
       <div className="flex flex-col gap-2 text-xs" data-everything-needs>
+        <WorkflowDecisionCardList cards={needs.workflowDecisions.active} />
         {needs.cards.map((card) => {
           const key = cardKey(card);
           return (

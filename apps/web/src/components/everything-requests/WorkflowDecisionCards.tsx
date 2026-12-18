@@ -1,0 +1,420 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { RuntimeRequestId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
+import { T, Var, part, plural, useGT } from "gt-react";
+import { ChevronRightIcon, ClockIcon, ExternalLinkIcon, ShieldAlertIcon } from "lucide-react";
+import { useRef, useState } from "react";
+import { cn } from "~/lib/utils";
+import { useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { buildThreadRouteParams } from "~/threadRoutes";
+import ChatMarkdown from "../ChatMarkdown";
+import { PickALookChoices } from "../pick-a-look/PickALook";
+import { Badge } from "../ui/badge";
+import { Button, InlineButton } from "../ui/button";
+import { Spinner } from "../ui/spinner";
+import { Textarea } from "../ui/textarea";
+import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
+import {
+  reviseChoiceForNotes,
+  workflowDecisionCards,
+  type WorkflowDecisionCard,
+  type WorkflowDecisionChoice,
+  type WorkflowDecisionGroups,
+} from "./workflowDecisionCards.logic";
+
+const EMPTY_GROUPS: WorkflowDecisionGroups = { active: [], batched: [], all: [] };
+
+const failureText = (result: {
+  readonly cause: Parameters<typeof squashAtomCommandFailure>[0]["cause"];
+}) => {
+  const failure = squashAtomCommandFailure(result);
+  if (failure !== null && typeof failure === "object") {
+    const { problem, message } = failure as { problem?: unknown; message?: unknown };
+    if (typeof problem === "string" && problem !== "") return problem;
+    if (typeof message === "string" && message !== "") return message;
+  }
+  return String(failure);
+};
+
+export interface WorkflowAnswerPayload {
+  readonly runId: string;
+  readonly name: string;
+  readonly choice: string;
+  readonly reason?: string;
+}
+
+export type WorkflowAnswerHandler = (input: WorkflowAnswerPayload) => Promise<string | null>;
+
+/** Live durable workflow decision cards for the active workflow-enabled environment. */
+export function useWorkflowDecisionCards(
+  everything: ScopedThreadRef | null,
+): WorkflowDecisionGroups {
+  const workflowEnvIds = useWorkflowEnvironmentIds();
+  const targetEnvId =
+    everything !== null && workflowEnvIds.includes(everything.environmentId)
+      ? everything.environmentId
+      : (workflowEnvIds[0] ?? null);
+  const live = useEnvironmentQuery(
+    targetEnvId ? serverEnvironment.workflowsLive({ environmentId: targetEnvId, input: {} }) : null,
+  );
+  return targetEnvId ? workflowDecisionCards(targetEnvId, live.data) : EMPTY_GROUPS;
+}
+
+/** Active durable decision cards shown in Needs you. */
+export function WorkflowDecisionCardList({
+  cards,
+  canAnswer,
+  onAnswer,
+}: {
+  readonly cards: ReadonlyArray<WorkflowDecisionCard>;
+  readonly canAnswer?: boolean;
+  readonly onAnswer?: WorkflowAnswerHandler;
+}) {
+  if (cards.length === 0) return null;
+  return (
+    <>
+      {cards.map((card) =>
+        onAnswer ? (
+          <WorkflowDecisionCardSurface
+            key={card.key}
+            card={card}
+            canAnswer={canAnswer ?? true}
+            onAnswer={onAnswer}
+          />
+        ) : (
+          <WorkflowDecisionCardView key={card.key} card={card} />
+        ),
+      )}
+    </>
+  );
+}
+
+/** Quiet-hours / voice-call Focus Shield tray: calm collapsible group right below Needs you. */
+export function WorkflowBatchedDecisions({
+  cards,
+  canAnswer,
+  onAnswer,
+}: {
+  readonly cards: ReadonlyArray<WorkflowDecisionCard>;
+  readonly canAnswer?: boolean;
+  readonly onAnswer?: WorkflowAnswerHandler;
+}) {
+  const [open, setOpen] = useState(false);
+  if (cards.length === 0) return null;
+  return (
+    <div className="px-2 pt-1 text-xs" data-workflow-batched-decisions>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset"
+      >
+        <ClockIcon aria-hidden className="size-3.5" />
+        <T>Saved for later</T>
+        <span aria-hidden>·</span>
+        <span className="tabular-nums">{cards.length}</span>
+        <ChevronRightIcon
+          aria-hidden
+          className={cn(
+            "size-3.5 transition-transform motion-reduce:transition-none",
+            open && "rotate-90",
+          )}
+        />
+      </button>
+      {open ? (
+        <div className="flex flex-col gap-2 pt-1 pb-1">
+          {cards.map((card) =>
+            onAnswer ? (
+              <WorkflowDecisionCardSurface
+                key={card.key}
+                card={card}
+                canAnswer={canAnswer ?? true}
+                onAnswer={onAnswer}
+              />
+            ) : (
+              <WorkflowDecisionCardView key={card.key} card={card} />
+            ),
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Connected card that submits answers via T3's server-stamped `answerWorkflowQuestion` RPC. */
+export function WorkflowDecisionCardView({ card }: { readonly card: WorkflowDecisionCard }) {
+  const canAnswer = useAtomValue(
+    serverEnvironment.answerWorkflowQuestion.permissionAtom(card.environmentId),
+  );
+  const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
+    label: "workflow decision answer",
+    reportFailure: false,
+  });
+  return (
+    <WorkflowDecisionCardSurface
+      card={card}
+      canAnswer={canAnswer}
+      onAnswer={async (input) => {
+        const result = await answer({ environmentId: card.environmentId, input });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          return failureText(result);
+        }
+        return null;
+      }}
+    />
+  );
+}
+
+/** One durable workflow decision card: supports 2x PNG picture picks and anti-reflex one-way doors. */
+export function WorkflowDecisionCardSurface({
+  card,
+  canAnswer,
+  onAnswer,
+}: {
+  readonly card: WorkflowDecisionCard;
+  readonly canAnswer: boolean;
+  readonly onAnswer: WorkflowAnswerHandler;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const inFlight = useRef(false);
+  const [pendingChoice, setPendingChoice] = useState<string | null>(null);
+  const [armedChoice, setArmedChoice] = useState<WorkflowDecisionChoice | null>(null);
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const locked = !canAnswer || pendingChoice !== null;
+  const heading = card.ownerTitle ? `${card.ownerTitle} · ${card.title}` : card.title;
+
+  const submit = async (choice: WorkflowDecisionChoice, reasonOverride?: string) => {
+    if (locked || inFlight.current) return;
+    const note = (reasonOverride ?? reason).trim();
+    if (choice.requireReason && note === "") {
+      setError(gt`Add a short reason before choosing ${{ choice: choice.value }}.`);
+      return;
+    }
+    inFlight.current = true;
+    setPendingChoice(choice.value);
+    setArmedChoice(null);
+    setError(null);
+    const failure = await onAnswer({
+      runId: card.runId,
+      name: card.waitName,
+      choice: choice.value,
+      ...(note === "" ? {} : { reason: note }),
+    });
+    if (failure !== null) {
+      setError(failure);
+    }
+    inFlight.current = false;
+    setPendingChoice(null);
+  };
+
+  const handleChoiceClick = (choice: WorkflowDecisionChoice) => {
+    if (locked) return;
+    setError(null);
+    // Anti-reflex wall: one-way / click-only cards always require a second explicit Confirm click.
+    if (card.clickOnly) {
+      setArmedChoice(choice);
+      return;
+    }
+    void submit(choice);
+  };
+
+  const canRenderPickALook =
+    card.looks !== null &&
+    (card.ownerThread !== null || card.looks.every((look) => look.source._tag === "Direct"));
+  const lookThread: ScopedThreadRef = card.ownerThread ?? {
+    environmentId: card.environmentId,
+    threadId: ThreadId.make(`workflow:${card.runId}`),
+  };
+
+  return (
+    <section
+      aria-label={gt`Decision card: ${{ title: card.title }}`}
+      data-workflow-decision-card={card.runId}
+      data-click-only={card.clickOnly ? "true" : "false"}
+      className={cn(
+        "rounded-lg border bg-background",
+        card.clickOnly ? "border-warning/60" : "border-border",
+      )}
+    >
+      <div className="flex items-center gap-2 px-3 pt-2">
+        <p className="min-w-0 flex-1 truncate font-medium">{heading}</p>
+        {card.ownerThread ? (
+          <InlineButton
+            tone="muted"
+            onClick={() =>
+              void navigate({
+                to: "/$environmentId/$threadId",
+                params: buildThreadRouteParams(card.ownerThread!),
+              })
+            }
+          >
+            <T>Open thread</T>
+          </InlineButton>
+        ) : null}
+      </div>
+
+      {card.clickOnly ? (
+        <div className="mt-1.5 flex items-center gap-1.5 px-3 text-2xs font-medium text-warning-foreground">
+          <ShieldAlertIcon aria-hidden className="size-3.5 shrink-0" />
+          <T>One-way action · click to confirm in T3</T>
+        </div>
+      ) : null}
+
+      {card.rejectedAttempts > 0 ? (
+        <p className="mt-1 px-3 text-2xs text-destructive">
+          {gt`${plural(
+            { count: card.rejectedAttempts },
+            {
+              one: part`Blocked ${{ count: card.rejectedAttempts }} unauthorized agent answer attempt.`,
+              other: part`Blocked ${{ count: card.rejectedAttempts }} unauthorized agent answer attempts.`,
+            },
+          )}`}
+        </p>
+      ) : null}
+
+      {card.body ? (
+        <div className="px-3 pt-1.5 text-foreground/85">
+          <ChatMarkdown
+            text={card.body}
+            cwd={undefined}
+            threadRef={card.ownerThread ?? undefined}
+            className="text-xs"
+          />
+        </div>
+      ) : null}
+
+      {card.links.length > 0 ? (
+        <div className="mt-1.5 flex flex-wrap gap-2 px-3">
+          {card.links.map((link) => (
+            <a
+              key={link.url}
+              href={link.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground hover:underline"
+            >
+              {link.label}
+              <ExternalLinkIcon aria-hidden className="size-3" />
+            </a>
+          ))}
+        </div>
+      ) : null}
+
+      {canRenderPickALook && card.looks ? (
+        <PickALookChoices
+          looks={card.looks}
+          requestId={RuntimeRequestId.make(`workflow:${card.runId}:${card.waitName}`)}
+          questionId={card.waitName}
+          question={card.title}
+          thread={lookThread}
+          disabled={locked}
+          onChoose={(value) => {
+            const match = card.choices.find((choice) => choice.value === value);
+            if (match) void submit(match);
+          }}
+          onSendNotes={(notesText) => {
+            const revise = reviseChoiceForNotes(card.choices);
+            if (revise) {
+              void submit(revise, notesText);
+            } else {
+              setReason(notesText);
+            }
+          }}
+        />
+      ) : (
+        <div className="flex flex-col gap-1.5 px-3 pt-2 pb-2">
+          <div className="flex flex-wrap gap-1.5">
+            {card.choices.map((choice) => {
+              const isArmed = armedChoice?.value === choice.value;
+              const isPending = pendingChoice === choice.value;
+              // Never pre-highlight a recommended choice on one-way / click-only cards.
+              const showRecommended = !card.clickOnly && choice.recommended;
+              return (
+                <Button
+                  key={choice.value}
+                  size="xs"
+                  variant={isArmed ? "warning-outline" : showRecommended ? "default" : "outline"}
+                  aria-pressed={isArmed}
+                  disabled={locked}
+                  onClick={() => handleChoiceClick(choice)}
+                >
+                  {isPending ? <Spinner className="size-3" /> : null}
+                  <span>{choice.value}</span>
+                  {showRecommended ? (
+                    <Badge variant="info" size="sm">
+                      <T>Recommended</T>
+                    </Badge>
+                  ) : null}
+                </Button>
+              );
+            })}
+          </div>
+          {card.choices.some((c) => c.description !== null) ? (
+            <ul className="flex flex-col gap-0.5 text-2xs text-muted-foreground">
+              {card.choices
+                .filter((c) => c.description !== null)
+                .map((c) => (
+                  <li key={c.value}>
+                    <span className="font-medium text-foreground/80">{c.value}:</span>{" "}
+                    {c.description}
+                  </li>
+                ))}
+            </ul>
+          ) : null}
+        </div>
+      )}
+
+      {armedChoice !== null ? (
+        <div
+          role="group"
+          aria-label={gt`Confirm one-way choice`}
+          className="mx-3 mb-2 flex flex-wrap items-center gap-2 rounded-md border border-warning/60 bg-warning/10 px-2.5 py-2"
+        >
+          <span className="min-w-0 flex-1 text-xs font-medium text-foreground">
+            <T>
+              Confirm <Var>{armedChoice.value}</Var>?
+            </T>
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={locked}
+            onClick={() => setArmedChoice(null)}
+          >
+            <T>Cancel</T>
+          </Button>
+          <Button size="xs" disabled={locked} onClick={() => void submit(armedChoice)}>
+            <T>Confirm</T>
+          </Button>
+        </div>
+      ) : null}
+
+      <div className="px-3 pb-2">
+        <Textarea
+          size="sm"
+          rows={1}
+          value={reason}
+          placeholder={gt`Optional note`}
+          aria-label={gt`Note for ${{ title: card.title }}`}
+          disabled={locked}
+          onChange={(event) => setReason(event.currentTarget.value)}
+        />
+      </div>
+
+      {error !== null ? (
+        <p role="alert" className="px-3 pb-2 text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
