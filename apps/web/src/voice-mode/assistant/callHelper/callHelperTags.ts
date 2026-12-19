@@ -191,6 +191,8 @@ export interface HelperRead {
  * names a thread that exists, or one word of the name sounds like the user's. After the helper's
  * own "which one?", a bare name opens. `{back}` stands only when the words ask to go back.
  */
+const WORK_TAG_KINDS = new Set(["work-new", "work-in", "work-same", "resume", "stop"]);
+
 export function readReply(
   raw: string,
   utterance: string,
@@ -205,7 +207,9 @@ export function readReply(
   if (/^\W*(work (new|same|in)|new "|in "|same R\d|stop R\d|open ")/i.test(speech))
     return { tags: all, speech: "", guard: "tag spoken as words" };
   const wordLimit =
-    input.hasWaitingTask && isTaskReadoutAsk(utterance)
+    input.hasWaitingTask &&
+    !all.some((tag) => WORK_TAG_KINDS.has(tag.kind)) &&
+    isTaskReadoutAsk(utterance)
       ? TASK_READOUT_WORD_LIMIT
       : SPOKEN_WORD_LIMIT;
   if (speech.split(/\s+/).length > wordLimit) return { tags: all, speech, guard: "too long" };

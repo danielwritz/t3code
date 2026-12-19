@@ -2052,11 +2052,11 @@ describe("recent screens history and {back} navigation (#256)", () => {
 
 describe("eyes-free task details, readout word limit, and durable cards (#269)", () => {
   const sampleTaskDetails = [
-    "Context: Compared warm brass and brushed nickel porch sconces.",
+    'Context: "Compared warm brass and brushed nickel porch sconces."',
     'Visuals: rendered page "Porch lamp comparison" and 2 pictures',
     "Options:",
-    "- Warm brass (Recommended): Soft amber glow for cedar trim",
-    "- Brushed nickel: Cool silver finish for painted trim",
+    '- "Warm brass (Recommended)": "Soft amber glow for cedar trim"',
+    '- "Brushed nickel": "Cool silver finish for painted trim"',
     "Answer mode: Answerable by voice or click",
   ].join("\n");
 
@@ -2087,8 +2087,8 @@ describe("eyes-free task details, readout word limit, and durable cards (#269)",
               question: "Pick a fence stain",
               taskDetails: [
                 "Options:",
-                "- Cedar green (Recommended): Warm natural stain",
-                "- Slate grey: Cool weatherproof coat",
+                '- "Cedar green (Recommended)": "Warm natural stain"',
+                '- "Slate grey": "Cool weatherproof coat"',
                 "Answer mode: Answerable by voice or click",
               ].join("\n"),
             };
@@ -2102,10 +2102,10 @@ describe("eyes-free task details, readout word limit, and durable cards (#269)",
             ownerThreadId: "paint-1",
             ownerTitle: "Paint Shop",
             taskDetails: [
-              "Context: 4 gallons of cedar green stain ready to order.",
+              'Context: "4 gallons of cedar green stain ready to order."',
               "Options:",
-              "- Place order: Submits the order now",
-              "- Hold off: Keep in draft",
+              '- "Place order": "Submits the order now"',
+              '- "Hold off": "Keep in draft"',
               "Answer mode: Click-only in Tasks (needs your click on the card)",
             ].join("\n"),
           },
@@ -2127,11 +2127,11 @@ describe("eyes-free task details, readout word limit, and durable cards (#269)",
       'Visuals: rendered page "Porch lamp comparison" and 2 pictures',
     );
     expect(call.contexts[1]).toContain(
-      "- Warm brass (Recommended): Soft amber glow for cedar trim",
+      '- "Warm brass (Recommended)": "Soft amber glow for cedar trim"',
     );
     // Already-waiting board thread and active durable decision card also appear on <board>.
     expect(call.contexts[1]).toContain('waiting in Tasks: "Pick a fence stain"');
-    expect(call.contexts[1]).toContain("- Cedar green (Recommended): Warm natural stain");
+    expect(call.contexts[1]).toContain('- "Cedar green (Recommended)": "Warm natural stain"');
     expect(call.contexts[1]).toContain(
       'Waiting in Tasks:\n- "Approve paint order" (from "Paint Shop"):',
     );
@@ -2150,7 +2150,7 @@ describe("eyes-free task details, readout word limit, and durable cards (#269)",
     await call.say("Skip the porch lamp for now");
     await call.say("What are the porch lamp options again?");
     expect(call.contexts[4]).toContain(
-      "- Warm brass (Recommended): Soft amber glow for cedar trim",
+      '- "Warm brass (Recommended)": "Soft amber glow for cedar trim"',
     );
 
     // Answering clears taskDetails (liveReady false once answered on host).
@@ -2215,7 +2215,16 @@ describe("eyes-free task details, readout word limit, and durable cards (#269)",
       expect(capped.guard, normal).toBe("too long");
     }
 
-    // Negative 3: even a task readout past TASK_READOUT_WORD_LIMIT (150 words) is still guarded.
+    // Negative 3: replies with work tags stay capped at 60 words even while a task waits.
+    expect(
+      readReply(`{work new "garden fence"} ${readout90Words}`, "What are the options?", {
+        afterAsk: false,
+        names: ["Porch Lamp"],
+        hasWaitingTask: true,
+      }).guard,
+    ).toBe("too long");
+
+    // Negative 4: even a task readout past TASK_READOUT_WORD_LIMIT (150 words) is still guarded.
     const tooLong = `${readout90Words} ${"extra ".repeat(80)}`.trim();
     expect(
       readReply(tooLong, "What are the options?", {
@@ -2246,5 +2255,24 @@ describe("eyes-free task details, readout word limit, and durable cards (#269)",
 
     const normalTurn = await call.say("Thanks, sounds good");
     expect(normalTurn.speech).toBe("Sorry, I lost that. Could you say it again?");
+
+    // Background durable decision card alone never raises the 60-word limit for unrelated turns,
+    // but allows a full readout when the user asks about that card or Tasks.
+    const bgCall = setup([readout90Words, readout90Words], [], undefined, {
+      decisionCards: () => [
+        {
+          id: "wf-paint",
+          title: "Approve paint order",
+          ownerThreadId: "paint-1",
+          ownerTitle: "Paint Shop",
+          taskDetails:
+            'Options:\n- "Place order"\nAnswer mode: Click-only in Tasks (needs your click on the card)',
+        },
+      ],
+    });
+    expect((await bgCall.say("What does the garden need?")).speech).toBe(
+      "Sorry, I lost that. Could you say it again?",
+    );
+    expect((await bgCall.say("What does Paint Shop need?")).speech).toBe(readout90Words);
   });
 });

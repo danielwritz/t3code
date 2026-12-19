@@ -341,6 +341,16 @@ const MAX_TASK_CONTEXT_CHARS = 280;
 const MAX_SINGLE_OPTION_DESC_CHARS = 220;
 const MAX_QUESTION_LINE_CHARS = 180;
 const MAX_WORKFLOW_CARDS_ON_BOARD = 6;
+const CLICK_ONLY_ANSWER_MODE = "Answer mode: Click-only in Tasks (needs your click on the card)";
+const VOICE_OR_CLICK_ANSWER_MODE = "Answer mode: Answerable by voice or click";
+const RECOMMENDED_MARKER_RE = /\s*\(\s*recommended\s*\)\s*/gi;
+const DONE_ITEM_STATUSES = new Set([
+  "completed",
+  "cancelled",
+  "failed",
+  "interrupted",
+  "rolled_back",
+]);
 const MARKDOWN_IMAGE_RE = /!\[[^\]]*\]\(\s*(?:<[^>\n]+>|[^\s)]+)(?:\s+"[^"\n]*")?\s*\)/g;
 const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(\s*(?:<[^>\n]+>|[^\s)]+)(?:\s+"[^"\n]*")?\s*\)/g;
 const IMAGE_PATH_RE = /\.(?:png|jpe?g|gif|webp|avif)(?:[?#].*)?$/i;
@@ -360,6 +370,7 @@ interface PendingTurnRow {
     readonly delivery?: string | undefined;
     readonly status?: string | undefined;
     readonly requestId?: string | undefined;
+    readonly questionAnswer?: unknown;
     readonly toolName?: string | null | undefined;
     readonly output?: unknown;
     readonly questions?: ReadonlyArray<{
@@ -428,9 +439,17 @@ function formatVisualsNote(pageTitles: ReadonlyArray<string>, imageCount: number
   return `Visuals: ${parts.join(" and ")}`;
 }
 
+const stripRecommended = (text: string) =>
+  text.replace(RECOMMENDED_MARKER_RE, " ").replace(/\s+/g, " ").trim();
+
+const isPendingQuestionRow = (row: PendingTurnRow): boolean =>
+  row.item.type === "user_input_request" &&
+  row.item.questionAnswer === undefined &&
+  (row.item.status === undefined || !DONE_ITEM_STATUSES.has(row.item.status));
+
 /**
  * Formats bounded task details (`<= MAX_TASK_DETAILS_CHARS`) while preserving every option label
- * by trimming long descriptions first.
+ * by trimming long descriptions first. Click-only cards never carry `(Recommended)` markers.
  */
 function buildBoundedTaskDetails(input: {
   readonly context: string | null;
@@ -438,22 +457,29 @@ function buildBoundedTaskDetails(input: {
   readonly questions: ReadonlyArray<FormattedQuestionSpec>;
   readonly clickOnly: boolean;
 }): string {
-  const answerMode = input.clickOnly
-    ? "Answer mode: Click-only in Tasks (needs your click on the card)"
-    : "Answer mode: Answerable by voice or click";
-  const multiQuestion = input.questions.length > 1;
+  const answerMode = input.clickOnly ? CLICK_ONLY_ANSWER_MODE : VOICE_OR_CLICK_ANSWER_MODE;
+  const sanitizedQuestions = input.clickOnly
+    ? input.questions.map((q) => ({
+        ...q,
+        options: q.options.map((opt) => ({
+          label: stripRecommended(opt.label) || opt.label,
+          description: stripRecommended(opt.description),
+        })),
+      }))
+    : input.questions;
+  const multiQuestion = sanitizedQuestions.length > 1;
   const render = (contextLimit: number, descLimits: ReadonlyArray<number> | null): string => {
     const lines: string[] = [];
     if (input.context && contextLimit > 0) {
-      lines.push(`Context: ${trimAt(input.context, contextLimit)}`);
+      lines.push(`Context: "${trimAt(input.context, contextLimit)}"`);
     }
     if (input.visuals) lines.push(input.visuals);
     let descIndex = 0;
-    for (const [qIdx, q] of input.questions.entries()) {
+    for (const [qIdx, q] of sanitizedQuestions.entries()) {
       const multiNote = q.multiSelect ? " (pick one or more)" : "";
       if (multiQuestion) {
         lines.push(
-          `Question ${qIdx + 1}${multiNote}: ${trimAt(q.question, MAX_QUESTION_LINE_CHARS)}`,
+          `Question ${qIdx + 1}${multiNote}: "${trimAt(q.question, MAX_QUESTION_LINE_CHARS)}"`,
         );
       } else if (q.options.length > 0) {
         lines.push(`Options${multiNote}:`);
@@ -466,14 +492,14 @@ function buildBoundedTaskDetails(input: {
           if (cap >= 12) desc = trimAt(rawDesc, cap);
         }
         if (rawDesc) descIndex += 1;
-        lines.push(desc ? `- ${opt.label}: ${desc}` : `- ${opt.label}`);
+        lines.push(desc ? `- "${opt.label}": "${desc}"` : `- "${opt.label}"`);
       }
     }
     lines.push(answerMode);
     return plain(lines.join("\n"));
   };
 
-  const descriptions = input.questions.flatMap((q) =>
+  const descriptions = sanitizedQuestions.flatMap((q) =>
     q.options.map((opt) => trimAt(opt.description, MAX_SINGLE_OPTION_DESC_CHARS)).filter(Boolean),
   );
   const fullCaps = descriptions.map((d) => d.length);
@@ -485,11 +511,11 @@ function buildBoundedTaskDetails(input: {
   const contextLimit = scaffold.length > MAX_TASK_DETAILS_CHARS - 80 ? 120 : MAX_TASK_CONTEXT_CHARS;
   const baseScaffold = render(contextLimit, null);
   const descBudget = MAX_TASK_DETAILS_CHARS - baseScaffold.length;
-  if (descriptions.length > 0 && descBudget >= descriptions.length * 14) {
+  if (descriptions.length > 0 && descBudget >= descriptions.length * 16) {
     // Water-filling allocation: shorter descriptions keep full length, longer ones share the rest.
     const allocated = descriptions.map(() => 0);
     const remaining = new Set(descriptions.map((_, idx) => idx));
-    let budgetLeft = descBudget - descriptions.length * 2; // ": " per description
+    let budgetLeft = descBudget - descriptions.length * 4; // ': ""' per description
     while (remaining.size > 0) {
       const share = Math.floor(budgetLeft / remaining.size);
       let settledAny = false;
@@ -522,6 +548,8 @@ function buildBoundedTaskDetails(input: {
 /**
  * Pure extractor for a waiting `user_input_request` and its same-run context, visuals, options,
  * and click-only state. Strips `{}` so thread content can never parse as Call Helper tags.
+ * Never falls back to earlier answered questions when waiting on an approval or when `requestId`
+ * matches no pending `user_input_request`.
  */
 export function extractPendingQuestionDetails(
   rows: ReadonlyArray<PendingTurnRow>,
@@ -529,25 +557,27 @@ export function extractPendingQuestionDetails(
     readonly runId?: string | null;
     readonly requestId?: string | null;
     readonly clickOnly?: boolean;
+    readonly approval?: boolean;
     readonly textOf: (itemId: string) => string | null;
   },
 ): PendingQuestionSummary {
-  const { runId = null, requestId = null, clickOnly = false, textOf } = options;
+  const { runId = null, requestId = null, clickOnly = false, approval = false, textOf } = options;
+  if (approval) {
+    return { question: "", taskDetails: CLICK_ONLY_ANSWER_MODE };
+  }
   let askedIndex = -1;
   if (requestId) {
     askedIndex = rows.findLastIndex(
-      ({ item }) => item.type === "user_input_request" && item.requestId === requestId,
+      (row) => isPendingQuestionRow(row) && row.item.requestId === requestId,
     );
+  } else if (runId) {
+    askedIndex = rows.findLastIndex((row) => isPendingQuestionRow(row) && row.item.runId === runId);
+  } else {
+    askedIndex = rows.findLastIndex(isPendingQuestionRow);
   }
-  if (askedIndex < 0 && runId) {
-    askedIndex = rows.findLastIndex(
-      ({ item }) => item.type === "user_input_request" && item.runId === runId,
-    );
+  if (askedIndex < 0) {
+    return { question: "", taskDetails: clickOnly ? CLICK_ONLY_ANSWER_MODE : "" };
   }
-  if (askedIndex < 0 && runId === null) {
-    askedIndex = rows.findLastIndex(({ item }) => item.type === "user_input_request");
-  }
-  if (askedIndex < 0) return { question: "", taskDetails: "" };
   const asked = rows[askedIndex]!.item;
   const rawQuestions = asked.questions ?? [];
   const question = plain(rawQuestions[0]?.question?.trim() ?? "");
@@ -670,10 +700,16 @@ export function formatWorkflowDecisionCard(card: WorkflowDecisionCard): BoardDec
   };
 }
 
-const isClickOnlyShell = (shell: CardShell | null | undefined): boolean =>
+const isPendingApprovalShell = (shell: CardShell | null | undefined): boolean =>
   Boolean(
-    shell && (shell.hasPendingApprovals || shell.source.pendingRuntimeRequest?.userOnly === true),
+    shell &&
+    (shell.hasPendingApprovals ||
+      (shell.source.pendingRuntimeRequest != null &&
+        shell.source.pendingRuntimeRequest.kind !== "user_input")),
   );
+
+const isClickOnlyShell = (shell: CardShell | null | undefined): boolean =>
+  Boolean(isPendingApprovalShell(shell) || shell?.source.pendingRuntimeRequest?.userOnly === true);
 
 /** Reads turn items passively only when already loaded in `appAtomRegistry` (no new subscription). */
 function readLoadedTurnItems(ref: ScopedThreadRef) {
@@ -690,18 +726,25 @@ function readPendingQuestionDetails(
   runId: string | null,
   options: {
     readonly clickOnly?: boolean;
+    readonly approval?: boolean;
     readonly requestId?: string | null;
     readonly passive?: boolean;
   } = {},
 ): PendingQuestionSummary {
+  if (options.approval) {
+    return { question: "", taskDetails: CLICK_ONLY_ANSWER_MODE };
+  }
   const items = options.passive
     ? readLoadedTurnItems(ref)
     : appAtomRegistry.get(environmentThreadDetails.quietVisibleTurnItemsAtom(ref));
-  if (!items || !items.length) return { question: "", taskDetails: "" };
+  if (!items || !items.length) {
+    return { question: "", taskDetails: options.clickOnly ? CLICK_ONLY_ANSWER_MODE : "" };
+  }
   return extractPendingQuestionDetails(items as ReadonlyArray<PendingTurnRow>, {
     runId,
     requestId: options.requestId ?? null,
     clickOnly: options.clickOnly ?? false,
+    approval: false,
     textOf: (itemId) =>
       appAtomRegistry.get(environmentThreadDetails.assistantMessageTextAtom(ref, itemId)),
   });
@@ -884,10 +927,14 @@ export function watchTurnWith(
     const taskDetails = details?.taskDetails ? plain(details.taskDetails) : undefined;
     settled({ kind: "question", text, ...(taskDetails ? { taskDetails } : {}) });
   };
-  const finishApproval = (runId: string) => {
-    const details = deps.readQuestionDetails?.(runId);
-    const taskDetails = details?.taskDetails ? plain(details.taskDetails) : undefined;
-    finish({ kind: "approval", text: "", ...(taskDetails ? { taskDetails } : {}) });
+  const finishApproval = (runId: string, shell: CardShell) => {
+    if (!deps.readQuestionDetails) return finish({ kind: "approval", text: "" });
+    if (isPendingApprovalShell(shell)) {
+      return finish({ kind: "approval", text: "", taskDetails: CLICK_ONLY_ANSWER_MODE });
+    }
+    const details = deps.readQuestionDetails(runId);
+    const taskDetails = details.taskDetails ? plain(details.taskDetails) : CLICK_ONLY_ANSWER_MODE;
+    return finish({ kind: "approval", text: "", taskDetails });
   };
   const waitForText = (runId: string, failed: boolean, error: string) => {
     const check = () => {
@@ -919,7 +966,7 @@ export function watchTurnWith(
       }
       settled({ kind: "question-cleared", text: "working" });
       if (done) return;
-      if (shell.hasPendingApprovals) return finishApproval(runId);
+      if (shell.hasPendingApprovals) return finishApproval(runId, shell);
       if (waitKind(shell) === "question") {
         openQuestion = { cardId: shell.source.pendingRuntimeRequest?.id ?? null };
         waitCap = setTimeout(stop, TASK_WAIT_LIMIT_MS);
@@ -933,7 +980,7 @@ export function watchTurnWith(
     }
     if (shell.hasPendingApprovals || shell.hasPendingUserInput || stateOf(shell) === "waiting") {
       const kind = waitKind(shell);
-      if (kind === "approval") return finishApproval(runId);
+      if (kind === "approval") return finishApproval(runId, shell);
       if (isSnoozed(shell.snoozedUntil, now())) {
         waitCap ??= setTimeout(stop, TASK_WAIT_LIMIT_MS);
         return;
@@ -979,6 +1026,7 @@ function watchTurn(
       readQuestionDetails: (runId) => {
         const shell = readThreadShell(ref);
         return readPendingQuestionDetails(ref, runId, {
+          approval: isPendingApprovalShell(shell),
           clickOnly: isClickOnlyShell(shell),
           requestId: shell?.source.pendingRuntimeRequest?.id ?? null,
         });
@@ -1406,6 +1454,7 @@ export const appCallHelperHost =
           return null;
         }
         const summary = readPendingQuestionDetails(ref, shell.latestRun?.runId ?? null, {
+          approval: isPendingApprovalShell(shell),
           clickOnly: isClickOnlyShell(shell),
           requestId: shell.source.pendingRuntimeRequest?.id ?? null,
           passive: true,

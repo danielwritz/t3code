@@ -1277,18 +1277,18 @@ describe("pending task details and durable decision cards (#269)", () => {
     });
     expect(voiceSummary.question).toBe("Pick a porch lamp finish");
     expect(voiceSummary.taskDetails).toContain(
-      "Compared two finishes in Paint Shop for the porch.",
+      'Context: "Compared two finishes in Paint Shop for the porch. Side-by-side lamp pictures:"',
     );
     expect(voiceSummary.taskDetails).not.toContain("Stale earlier step");
     expect(voiceSummary.taskDetails).toContain(
       'Visuals: rendered page "Porch lamp comparison" and 2 pictures',
     );
-    expect(voiceSummary.taskDetails).toContain("Question 1: Pick a porch lamp finish");
+    expect(voiceSummary.taskDetails).toContain('Question 1: "Pick a porch lamp finish"');
     expect(voiceSummary.taskDetails).toContain(
-      "- Warm brass (Recommended): Matches cedar trim with a soft amber glow",
+      '- "Warm brass (Recommended)": "Matches cedar trim with a soft amber glow"',
     );
-    expect(voiceSummary.taskDetails).toContain("Question 2: Pick a mounting height");
-    expect(voiceSummary.taskDetails).toContain("- High mount: Clears tall storm doors");
+    expect(voiceSummary.taskDetails).toContain('Question 2: "Pick a mounting height"');
+    expect(voiceSummary.taskDetails).toContain('- "High mount": "Clears tall storm doors"');
     expect(voiceSummary.taskDetails).toContain("Answer mode: Answerable by voice or click");
 
     const clickOnlySummary = extractPendingQuestionDetails(rows, {
@@ -1297,9 +1297,127 @@ describe("pending task details and durable decision cards (#269)", () => {
       clickOnly: true,
       textOf: (id) => texts[id] ?? null,
     });
+    expect(clickOnlySummary.taskDetails).not.toContain("(Recommended)");
+    expect(clickOnlySummary.taskDetails).toContain(
+      '- "Warm brass": "Matches cedar trim with a soft amber glow"',
+    );
     expect(clickOnlySummary.taskDetails).toContain(
       "Answer mode: Click-only in Tasks (needs your click on the card)",
     );
+  });
+
+  it("never attaches stale options from an earlier answered question to a later approval", () => {
+    const rows = [
+      {
+        item: {
+          type: "user_input_request",
+          id: "q-answered",
+          runId: "run-9",
+          requestId: "req-question-1",
+          questionAnswer: { answers: { finish: "Warm brass" } },
+          questions: [
+            {
+              question: "Pick a porch lamp finish",
+              options: [
+                { label: "Warm brass (Recommended)", description: "Soft amber glow" },
+                { label: "Brushed nickel", description: "Cool silver finish" },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        item: {
+          type: "approval_request",
+          id: "app-1",
+          runId: "run-9",
+          requestId: "req-approval-2",
+        },
+      },
+    ];
+    // 1. Explicit approval wait returns only the click-only line, never stale options.
+    expect(
+      extractPendingQuestionDetails(rows, {
+        runId: "run-9",
+        requestId: "req-approval-2",
+        clickOnly: true,
+        approval: true,
+        textOf: () => null,
+      }),
+    ).toEqual({
+      question: "",
+      taskDetails: "Answer mode: Click-only in Tasks (needs your click on the card)",
+    });
+
+    // 2. Mismatched requestId (even without approval=true) never falls back to runId options.
+    expect(
+      extractPendingQuestionDetails(rows, {
+        runId: "run-9",
+        requestId: "req-approval-2",
+        clickOnly: true,
+        textOf: () => null,
+      }),
+    ).toEqual({
+      question: "",
+      taskDetails: "Answer mode: Click-only in Tasks (needs your click on the card)",
+    });
+
+    // 3. Even without requestId, an answered user_input_request is skipped (no stale options).
+    expect(
+      extractPendingQuestionDetails(rows, {
+        runId: "run-9",
+        textOf: () => null,
+      }),
+    ).toEqual({ question: "", taskDetails: "" });
+
+    // 4. watchTurnWith: answered question followed by a same-run approval emits only Click-only.
+    let current = shell("Porch Lamp", "2026-03-02T10:00:00Z", {
+      latestRun: { runId: "run-9", status: "waiting" } as EnvironmentThreadShell["latestRun"],
+      hasPendingUserInput: true,
+      source: {
+        pendingRuntimeRequest: { id: "req-question-1", kind: "user_input", blocking: true },
+      } as unknown as EnvironmentThreadShell["source"],
+    });
+    const listeners = new Set<(s: EnvironmentThreadShell | null) => void>();
+    const outcomes: ThreadSettled[] = [];
+    const readQuestionDetails = vi.fn(() => ({
+      question: "Pick a porch lamp finish",
+      taskDetails:
+        'Options:\n- "Warm brass": "Soft amber glow"\nAnswer mode: Answerable by voice or click',
+    }));
+    const handle = watchTurnWith(
+      {
+        readShell: () => current,
+        subscribeShell: (onChange) => {
+          listeners.add(onChange);
+          return () => listeners.delete(onChange);
+        },
+        readReply: () => null,
+        readQuestion: () => "Pick a porch lamp finish",
+        readQuestionDetails,
+        subscribeItems: () => () => {},
+      },
+      null,
+      (outcome) => outcomes.push(outcome),
+    );
+    // Question clears, then same run hits a tool approval.
+    current = shell("Porch Lamp", "2026-03-02T10:01:00Z", {
+      latestRun: { runId: "run-9", status: "waiting" } as EnvironmentThreadShell["latestRun"],
+      hasPendingApprovals: true,
+      hasPendingUserInput: false,
+      source: {
+        pendingRuntimeRequest: { id: "req-approval-2", kind: "approval", blocking: true },
+      } as unknown as EnvironmentThreadShell["source"],
+    });
+    for (const listener of listeners) listener(current);
+    handle.stop();
+
+    expect(readQuestionDetails).toHaveBeenCalledTimes(1);
+    expect(outcomes.at(-1)).toEqual({
+      kind: "approval",
+      text: "",
+      taskDetails: "Answer mode: Click-only in Tasks (needs your click on the card)",
+    });
   });
 
   it("bounds long descriptions while preserving every option label and stripping curly braces", () => {
@@ -1348,7 +1466,7 @@ describe("pending task details and durable decision cards (#269)", () => {
       "Charcoal black",
       "Garden white",
     ]) {
-      expect(summary.taskDetails).toContain(`- ${label}`);
+      expect(summary.taskDetails).toContain(`- "${label}"`);
     }
   });
 
@@ -1399,9 +1517,12 @@ describe("pending task details and durable decision cards (#269)", () => {
           request: {
             kind: "one-way",
             title: "Place paint order",
-            choices: ["Place order now", "Hold off"],
+            choices: ["Place order now (Recommended)", "Hold off"],
             choiceDetails: [
-              { value: "Place order now", description: "Submits the purchase" },
+              {
+                value: "Place order now (Recommended)",
+                description: "Submits the purchase (Recommended)",
+              },
               { value: "Hold off", description: "Keep in draft" },
             ],
             data: {
@@ -1409,7 +1530,7 @@ describe("pending task details and durable decision cards (#269)", () => {
               clickOnly: true,
               ownerThreadId: "paint-1",
               ownerThreadTitle: "Paint Shop",
-              choiceMeta: [{ value: "Place order now", recommended: true }],
+              choiceMeta: [{ value: "Place order now (Recommended)", recommended: true }],
             },
           },
         },
@@ -1421,9 +1542,11 @@ describe("pending task details and durable decision cards (#269)", () => {
       ownerThreadId: "porch-1",
       ownerTitle: "Porch Lamp",
     });
-    expect(pickCard?.taskDetails).toContain("Two outdoor sconces matched the cedar trim.");
+    expect(pickCard?.taskDetails).toContain(
+      'Context: "Two outdoor sconces matched the cedar trim."',
+    );
     expect(pickCard?.taskDetails).toContain("Visuals: 2 pictures");
-    expect(pickCard?.taskDetails).toContain("- Warm brass (Recommended): Soft amber glow");
+    expect(pickCard?.taskDetails).toContain('- "Warm brass (Recommended)": "Soft amber glow"');
     expect(pickCard?.taskDetails).toContain("Answer mode: Answerable by voice or click");
 
     expect(oneWayCard).toMatchObject({
@@ -1432,6 +1555,7 @@ describe("pending task details and durable decision cards (#269)", () => {
       ownerTitle: "Paint Shop",
     });
     expect(oneWayCard?.taskDetails).not.toContain("(Recommended)");
+    expect(oneWayCard?.taskDetails).toContain('- "Place order now": "Submits the purchase"');
     expect(oneWayCard?.taskDetails).toContain(
       "Answer mode: Click-only in Tasks (needs your click on the card)",
     );

@@ -304,6 +304,75 @@ const endSentence = (s: string) => {
   const trimmed = s.trim();
   return !trimmed ? "" : /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 };
+const unquote = (s: string) => {
+  const trimmed = s.trim();
+  return trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+    ? trimmed.slice(1, -1).trim()
+    : trimmed;
+};
+const unquoteOptionLine = (line: string) => {
+  const match = /^"([^"]+)"\s*:\s*"(.*)"$/.exec(line);
+  if (match) return `${match[1]}: ${match[2]}`;
+  return unquote(line);
+};
+
+const EXPLICIT_WAITING_READOUT_RE =
+  /\b(?:tasks?|cards?|waiting|read\s+(?:it|that|this|them|the\s+(?:task|card|question|options?|choices?))|walk\s+me\s+through|give\s+me\s+the\s+details)\b/i;
+const READOUT_STOP_WORDS = new Set([
+  "what",
+  "that",
+  "this",
+  "they",
+  "them",
+  "with",
+  "from",
+  "have",
+  "need",
+  "needs",
+  "does",
+  "about",
+  "there",
+  "waiting",
+  "options",
+  "option",
+  "choices",
+  "choice",
+  "visuals",
+  "visual",
+  "pictures",
+  "picture",
+  "pick",
+  "choose",
+  "approve",
+]);
+
+/**
+ * True when an open waiting task matches the user's words: always when a request on this call
+ * waits, or when a background waiting thread/decision card is explicitly asked about or named.
+ */
+function waitingTaskMatchesUtterance(currentBoard: BoardInput, utterance: string): boolean {
+  if (
+    currentBoard.requests.some((r) => r.state === "question") ||
+    Boolean(currentBoard.callTaskDetails)
+  ) {
+    return true;
+  }
+  const background = [
+    ...currentBoard.known
+      .filter((t) => Boolean(t.taskDetails))
+      .map((t) => `${t.name} ${t.waitingQuestion ?? ""}`),
+    ...(currentBoard.waitingCards ?? []).map((c) => `${c.title} ${c.ownerTitle ?? ""}`),
+  ];
+  if (!background.length) return false;
+  if (EXPLICIT_WAITING_READOUT_RE.test(utterance)) return true;
+  const said = new Set(
+    wordsOf(utterance).filter((w) => w.length >= 4 && !READOUT_STOP_WORDS.has(w)),
+  );
+  if (!said.size) return false;
+  return background.some((text) =>
+    wordsOf(text).some((w) => w.length >= 4 && !READOUT_STOP_WORDS.has(w) && said.has(w)),
+  );
+}
 
 /** Converts bounded `<board>` task details into crisp spoken prose for `{read R#}`. */
 function spokenTaskReadout(question: string | undefined, taskDetails: string | undefined): string {
@@ -330,18 +399,23 @@ function spokenTaskReadout(question: string | undefined, taskDetails: string | u
     const trimmed = line.trim();
     if (!trimmed) continue;
     if (trimmed.startsWith("- ")) {
-      optionBuffer.push(trimmed.slice(2).trim());
+      optionBuffer.push(unquoteOptionLine(trimmed.slice(2).trim()));
       continue;
     }
     flushOptions();
     if (trimmed.startsWith("Context:")) {
-      const ctx = trimmed.slice("Context:".length).trim();
+      const ctx = unquote(trimmed.slice("Context:".length));
       if (ctx) parts.push(endSentence(ctx));
     } else if (trimmed.startsWith("Visuals:")) {
       parts.push(endSentence(trimmed));
     } else if (/^Question\s+\d+/i.test(trimmed)) {
       hasMultiQuestion = true;
-      parts.push(endSentence(trimmed));
+      const colon = trimmed.indexOf(":");
+      const formatted =
+        colon >= 0
+          ? `${trimmed.slice(0, colon + 1)} ${unquote(trimmed.slice(colon + 1))}`
+          : trimmed;
+      parts.push(endSentence(formatted));
     } else if (/^Options/i.test(trimmed)) {
       if (!hasMultiQuestion && !pendingQuestionInserted && q) {
         parts.push(endSentence(q));
@@ -1059,11 +1133,8 @@ export function createCallHelper(deps: CallHelperDeps) {
     const offered = ownAsk?.start && SAYS_YES.test(words.trim()) ? ownAsk.start : null;
     if (ownAsk?.start) ownAsk = { text: ownAsk.text };
     const currentBoard = board();
-    const hasWaitingTask =
-      currentBoard.requests.some((r) => r.state === "question") ||
-      currentBoard.known.some((t) => Boolean(t.taskDetails)) ||
-      Boolean(currentBoard.callTaskDetails) ||
-      Boolean(currentBoard.waitingCards?.length);
+    const checkWords = lastQuiet ? `${lastQuiet} ${words}` : words;
+    const hasWaitingTask = waitingTaskMatchesUtterance(currentBoard, checkWords);
     const notes =
       (ownAsk
         ? `\n\nYour last turn asked the user: "${ownAsk.text}". If these words answer it, act on that answer too, also when they hold other jobs.`
@@ -1084,7 +1155,6 @@ export function createCallHelper(deps: CallHelperDeps) {
       return handOff(words);
     }
     onConversed();
-    const checkWords = lastQuiet ? `${lastQuiet} ${words}` : words;
     let read = readReply(raw, checkWords, {
       afterAsk: Boolean(ownAsk),
       names: openable(),
