@@ -796,14 +796,20 @@ const sorted = [
       );
     }),
   ),
-  /** Asks with choices that say what they do, one of them only with a reason, and a link. */
+  /** Asks with choices that say what they do, one of them only with a reason, and links. */
   workflow(
     "described",
-    { version: 1, payload: Schema.Struct({}), returns: Schema.Json },
-    Effect.fn(function* () {
+    {
+      version: 1,
+      payload: Schema.Struct({
+        links: Schema.Array(Schema.Struct({ label: Schema.String, url: Schema.String })),
+      }),
+      returns: Schema.Json,
+    },
+    Effect.fn(function* ({ links }) {
       const answer = yield* ask("wanted", {
         title: "Build this?",
-        links: [{ label: "The request", url: "https://example.com/issues/1" }],
+        links,
         choices: [
           "Later",
           { value: "Yes", description: "Work starts on it" },
@@ -3272,8 +3278,15 @@ it.effect(
       yield* boot(
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
-          const { runId } = yield* workflows.start("described", {}, { idempotencyKey: "d" });
-          yield* workflows.waitFor(runId, status("waiting"));
+          const links = [
+            { label: "Porch Lamp", url: "http://example.com/porch-lamp" },
+            { label: "Garden Fence", url: "https://example.com/garden-fence" },
+            { label: "Porch Lamp", url: "file:///D:/Porch%20Lamp/review.html#lamp" },
+            { label: "Garden Fence", url: "file:///home/garden-fence/review.pdf" },
+          ];
+          const { runId } = yield* workflows.start("described", { links }, { idempotencyKey: "d" });
+          const run = yield* workflows.waitFor(runId, status("waiting", "paused"));
+          assert.equal(run.status, "waiting");
           const [question] = yield* workflows.questions;
           assert.deepStrictEqual(question?.request, {
             title: "Build this?",
@@ -3282,7 +3295,7 @@ it.effect(
               { value: "Yes", description: "Work starts on it" },
               { value: "No", requireReason: true },
             ],
-            links: [{ label: "The request", url: "https://example.com/issues/1" }],
+            links,
           });
           for (const reason of [undefined, "  "]) {
             const refused = yield* workflows
@@ -3320,6 +3333,44 @@ it.effect(
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("ask refuses unsafe links before opening a question", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        for (const url of [
+          "javascript:alert('Porch Lamp')",
+          "data:text/plain,Garden%20Fence",
+          "vbscript:msgbox(1)",
+          "file:",
+          "file:///",
+          "file:porch-lamp.html",
+          "file:../garden-fence.html",
+          "file://evil.example/share/porch-lamp.html",
+          "file:////evil.example/share/garden-fence.html",
+          "file:///%5Cevil.example/share/porch-lamp.html",
+          "file:///%2Fevil.example/share/garden-fence.html",
+          "file:///D:porch-lamp.html",
+          "file:///D:/porch-lamp.EXE?review.html",
+          "file:///home/garden-fence%2ebat#review.html",
+          "file:///D:/garden-fence.cmd%20",
+          "file:///D:/porch-lamp.ps1%00.html",
+          "file:///D:/porch-lamp.exe:review.html",
+          "file:///D:/porch-lamp.lnk",
+          "file:///home/garden-fence.sh",
+        ]) {
+          const links = [{ label: "Porch Lamp", url }];
+          const { runId } = yield* workflows.start("described", { links }, { idempotencyKey: url });
+          const run = yield* workflows.waitFor(runId, status("paused", "waiting"));
+          assert.include(run.detail ?? "", 'ask("wanted")\'s links', url);
+        }
+        assert.deepStrictEqual(yield* workflows.questions, []);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 /** What the run's `merge` question was answered with. */

@@ -1,4 +1,5 @@
 // The steps that involve someone else: an agent that returns data, and a person who answers.
+import { isNetworkPath, stripSlashPrefixedWindowsDrive } from "@t3tools/shared/path";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -7,6 +8,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Activity, DurableDeferred } from "effect/workflow";
+import * as NodeURL from "node:url";
 
 import { checkOptions } from "./options.ts";
 import { stepReferences } from "./runReferences.ts";
@@ -576,16 +578,47 @@ const readChoice = (name: string, choice: unknown): AskChoice => {
   };
 };
 
+const PROGRAM_OR_SHORTCUT =
+  /\.(exe|com|bat|cmd|msi|msp|msix|scr|pif|cpl|dll|lnk|url|scf|hta|reg|msc|inf|appref-ms|jar|app|desktop)$/i;
+const SCRIPT_FILE =
+  /\.(ps1|psm1|ps1xml|vbs|vbe|js|jse|mjs|cjs|wsf|wsh|sh|bash|zsh|command|py|pyw|pl|rb)$/i;
+
+const isLocalAskFile = (url: string, parsed: URL): boolean => {
+  // Require file:/ or file:/// before parsing can turn a relative path into an absolute one.
+  if (!/^file:\/(?:\/\/)?[^/\\]/i.test(url.trim()) || parsed.hostname !== "") return false;
+  let path: string;
+  try {
+    // Read both drive and POSIX paths the same way on every server. Reject encoded separators.
+    path = stripSlashPrefixedWindowsDrive(NodeURL.fileURLToPath(parsed, { windows: false }));
+  } catch {
+    return false;
+  }
+  if (isNetworkPath(path) || path.endsWith("/") || /[\\\p{Cc}]/u.test(path)) {
+    return false;
+  }
+  // Exclude drive-relative paths, alternate data streams and Windows trailing-dot/space aliases.
+  if (path.replace(/^[a-z]:\//i, "").includes(":") || /[. ]$/.test(path)) return false;
+  return !PROGRAM_OR_SHORTCUT.test(path) && !SCRIPT_FILE.test(path);
+};
+
 const readLink = (name: string, link: unknown): AskLink => {
   if (typeof link === "object" && link !== null) {
     checkOptions(`ask("${name}")'s link`, link, ASK_LINK_OPTIONS);
     const { label, url } = link as Record<string, unknown>;
     if (typeof label === "string" && label.trim() !== "" && typeof url === "string") {
-      const protocol = URL.parse(url)?.protocol;
-      if (protocol === "https:" || protocol === "http:") return { label, url };
+      const parsed = URL.parse(url);
+      if (
+        parsed?.protocol === "https:" ||
+        parsed?.protocol === "http:" ||
+        (parsed?.protocol === "file:" && isLocalAskFile(url, parsed))
+      ) {
+        return { label, url };
+      }
     }
   }
-  throw new Error(`ask("${name}")'s links are \`{ label, url }\`, each with an http or https url.`);
+  throw new Error(
+    `ask("${name}")'s links need a label and an HTTP, HTTPS or absolute local file URL. Programs and shortcuts are not allowed.`,
+  );
 };
 
 /**
