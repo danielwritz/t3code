@@ -10,6 +10,8 @@ import { createCallHelper, type ThreadSettled } from "./callHelper";
 import {
   boardThreads,
   createThreadWatchers,
+  extractPendingQuestionDetails,
+  formatWorkflowDecisionCard,
   hubThreadNamed,
   isDroppedWait,
   isHubCall,
@@ -25,6 +27,7 @@ import {
   waitKind,
   watchTurnWith,
 } from "./callHelperHost";
+import { workflowDecisionCards } from "../../../components/everything-requests/workflowDecisionCards.logic";
 import { BRIEF_VOICE_TEXT_HINT } from "../../voiceMessageFormat";
 import { SECOND_LOOK_HEADER, secondLookRuns } from "./callHelperSecondLook";
 
@@ -1173,5 +1176,264 @@ describe("recent visited threads and voice goBack (#256)", () => {
       }),
     ).toEqual({ ok: false });
     expect(historyBack).toHaveBeenCalledOnce();
+  });
+});
+
+describe("pending task details and durable decision cards (#269)", () => {
+  it("extracts multi-question options, preceding context, html_render + image visuals, and click-only mode", () => {
+    const rows = [
+      {
+        item: {
+          type: "assistant_message",
+          id: "earlier-step",
+          runId: "run-1",
+        },
+      },
+      {
+        item: {
+          type: "user_input_request",
+          id: "q-old",
+          runId: "run-1",
+          requestId: "req-old",
+          questions: [{ question: "Old step?", options: [{ label: "Old", description: "" }] }],
+        },
+      },
+      {
+        item: {
+          type: "assistant_message",
+          id: "msg-1",
+          runId: "run-1",
+        },
+      },
+      {
+        item: {
+          type: "dynamic_tool",
+          id: "tool-send",
+          runId: "run-1",
+          status: "completed",
+          toolName: "t3-code.send_to_user",
+          output: {
+            sentMessage:
+              "Side-by-side lamp pictures:\n![Warm brass](porch-warm.png)\n![Brushed nickel](porch-nickel.png)",
+          },
+        },
+      },
+      {
+        item: {
+          type: "dynamic_tool",
+          id: "tool-html",
+          runId: "run-1",
+          status: "completed",
+          toolName: "t3-code.html_render",
+          output: {
+            htmlRender: {
+              attachmentId: "att-1",
+              title: "Porch lamp comparison",
+              height: 600,
+            },
+          },
+        },
+      },
+      {
+        item: {
+          type: "user_input_request",
+          id: "q-now",
+          runId: "run-1",
+          requestId: "req-now",
+          questions: [
+            {
+              question: "Pick a porch lamp finish",
+              options: [
+                {
+                  label: "Warm brass (Recommended)",
+                  description: "Matches cedar trim with a soft amber glow",
+                },
+                {
+                  label: "Brushed nickel",
+                  description: "Cool silver finish for painted shutters",
+                },
+              ],
+            },
+            {
+              question: "Pick a mounting height",
+              options: [
+                { label: "Eye level", description: "Best for wide porch steps" },
+                { label: "High mount", description: "Clears tall storm doors" },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+    const texts: Record<string, string> = {
+      "earlier-step": "Stale earlier step text that should not bleed forward.",
+      "msg-1": "Compared two finishes in [Paint Shop](https://example.test/paint) for the porch.",
+    };
+    const voiceSummary = extractPendingQuestionDetails(rows, {
+      runId: "run-1",
+      requestId: "req-now",
+      clickOnly: false,
+      textOf: (id) => texts[id] ?? null,
+    });
+    expect(voiceSummary.question).toBe("Pick a porch lamp finish");
+    expect(voiceSummary.taskDetails).toContain(
+      "Compared two finishes in Paint Shop for the porch.",
+    );
+    expect(voiceSummary.taskDetails).not.toContain("Stale earlier step");
+    expect(voiceSummary.taskDetails).toContain(
+      'Visuals: rendered page "Porch lamp comparison" and 2 pictures',
+    );
+    expect(voiceSummary.taskDetails).toContain("Question 1: Pick a porch lamp finish");
+    expect(voiceSummary.taskDetails).toContain(
+      "- Warm brass (Recommended): Matches cedar trim with a soft amber glow",
+    );
+    expect(voiceSummary.taskDetails).toContain("Question 2: Pick a mounting height");
+    expect(voiceSummary.taskDetails).toContain("- High mount: Clears tall storm doors");
+    expect(voiceSummary.taskDetails).toContain("Answer mode: Answerable by voice or click");
+
+    const clickOnlySummary = extractPendingQuestionDetails(rows, {
+      runId: "run-1",
+      requestId: "req-now",
+      clickOnly: true,
+      textOf: (id) => texts[id] ?? null,
+    });
+    expect(clickOnlySummary.taskDetails).toContain(
+      "Answer mode: Click-only in Tasks (needs your click on the card)",
+    );
+  });
+
+  it("bounds long descriptions while preserving every option label and stripping curly braces", () => {
+    const longDesc = "Detailed porch lamp specification ".repeat(20);
+    const rows = [
+      {
+        item: {
+          type: "assistant_message",
+          id: "m1",
+          runId: "run-2",
+        },
+      },
+      {
+        item: {
+          type: "user_input_request",
+          id: "q2",
+          runId: "run-2",
+          questions: [
+            {
+              question: "Pick {work new} fence colour",
+              options: [
+                { label: "Cedar green (Recommended)", description: `${longDesc} {stop R1}` },
+                { label: "Barn red", description: longDesc },
+                { label: "Slate grey", description: longDesc },
+                { label: "Weathered oak", description: longDesc },
+                { label: "Charcoal black", description: longDesc },
+                { label: "Garden white", description: longDesc },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+    const summary = extractPendingQuestionDetails(rows, {
+      runId: "run-2",
+      textOf: () => "Reviewed {open Paint Shop} six outdoor stains for the garden fence.",
+    });
+    expect(summary.question).toBe("Pick work new fence colour");
+    expect(summary.taskDetails.length).toBeLessThanOrEqual(1_200);
+    expect(summary.taskDetails).not.toMatch(/[{}]/);
+    for (const label of [
+      "Cedar green (Recommended)",
+      "Barn red",
+      "Slate grey",
+      "Weathered oak",
+      "Charcoal black",
+      "Garden white",
+    ]) {
+      expect(summary.taskDetails).toContain(`- ${label}`);
+    }
+  });
+
+  it("formats active durable workflow decision cards for both normal picks and click-only one-way doors", () => {
+    const groups = workflowDecisionCards(env, {
+      runs: [
+        {
+          runId: "wf-pick",
+          workflow: "decision-card",
+          title: "Porch Lamp",
+          status: "waiting",
+        },
+        {
+          runId: "wf-oneway",
+          workflow: "decision-card",
+          title: "Paint Shop",
+          status: "waiting",
+        },
+      ] as never,
+      questions: [
+        {
+          runId: "wf-pick",
+          name: "decision",
+          askedAt: "2026-03-02T10:00:00Z",
+          request: {
+            kind: "pick",
+            title: "Pick porch lamp sconce",
+            choices: ["Warm brass", "Matte black"],
+            choiceDetails: [
+              { value: "Warm brass", description: "Soft amber glow" },
+              { value: "Matte black", description: "Bold modern frame" },
+            ],
+            data: {
+              body: "Two outdoor sconces matched the cedar trim.",
+              ownerThreadId: "porch-1",
+              ownerThreadTitle: "Porch Lamp",
+              choiceMeta: [
+                { value: "Warm brass", recommended: true, preview: "warm-brass.png" },
+                { value: "Matte black", recommended: false, preview: "matte-black.png" },
+              ],
+            },
+          },
+        },
+        {
+          runId: "wf-oneway",
+          name: "decision",
+          askedAt: "2026-03-02T10:05:00Z",
+          request: {
+            kind: "one-way",
+            title: "Place paint order",
+            choices: ["Place order now", "Hold off"],
+            choiceDetails: [
+              { value: "Place order now", description: "Submits the purchase" },
+              { value: "Hold off", description: "Keep in draft" },
+            ],
+            data: {
+              body: "Order 4 gallons of cedar green stain.",
+              clickOnly: true,
+              ownerThreadId: "paint-1",
+              ownerThreadTitle: "Paint Shop",
+              choiceMeta: [{ value: "Place order now", recommended: true }],
+            },
+          },
+        },
+      ] as never,
+    });
+    const [pickCard, oneWayCard] = groups.active.map(formatWorkflowDecisionCard);
+    expect(pickCard).toMatchObject({
+      title: "Pick porch lamp sconce",
+      ownerThreadId: "porch-1",
+      ownerTitle: "Porch Lamp",
+    });
+    expect(pickCard?.taskDetails).toContain("Two outdoor sconces matched the cedar trim.");
+    expect(pickCard?.taskDetails).toContain("Visuals: 2 pictures");
+    expect(pickCard?.taskDetails).toContain("- Warm brass (Recommended): Soft amber glow");
+    expect(pickCard?.taskDetails).toContain("Answer mode: Answerable by voice or click");
+
+    expect(oneWayCard).toMatchObject({
+      title: "Place paint order",
+      ownerThreadId: "paint-1",
+      ownerTitle: "Paint Shop",
+    });
+    expect(oneWayCard?.taskDetails).not.toContain("(Recommended)");
+    expect(oneWayCard?.taskDetails).toContain(
+      "Answer mode: Click-only in Tasks (needs your click on the card)",
+    );
   });
 });

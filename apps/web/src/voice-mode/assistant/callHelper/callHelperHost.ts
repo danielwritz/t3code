@@ -22,9 +22,13 @@ import {
   type RuntimeMode,
   type ScopedThreadRef,
   ThreadId,
+  type WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
 
 import { newMessageId, newThreadId } from "../../../lib/utils";
 import { useComposerDraftStore } from "../../../composerDraftStore";
@@ -40,11 +44,17 @@ import {
 } from "../../../state/entities";
 import { readThreadVisits } from "../../../components/recentThreads/recentThreadVisitsStore";
 import { readEnvironment, readEnvironmentProviders } from "../../../state/environments";
+import { serverEnvironment } from "../../../state/server";
 import {
   environmentThreadDetails,
   environmentThreadShells,
+  environmentThreadStateAtom,
   threadEnvironment,
 } from "../../../state/threads";
+import {
+  workflowDecisionCards,
+  type WorkflowDecisionCard,
+} from "../../../components/everything-requests/workflowDecisionCards.logic";
 import {
   type ScreenThreadState,
   useScreenThreadStore,
@@ -59,10 +69,11 @@ import { matchThreadName, readVoiceEverythingRef } from "../../voiceCallIntents"
 import type {
   CallHelperGoBackResult,
   CallHelperThread,
+  LiveTaskDetails,
   LookSettled,
   ThreadSettled,
 } from "./callHelper";
-import type { ScreenNow, TypedLine } from "./callHelperBoard";
+import type { BoardDecisionCard, ScreenNow, TypedLine } from "./callHelperBoard";
 import type { Steer } from "./callHelperTags";
 import {
   changesWork,
@@ -325,13 +336,391 @@ function readReply(ref: ScopedThreadRef, runId: string): string | null {
   return appAtomRegistry.get(environmentThreadDetails.assistantMessageTextAtom(ref, reply.item.id));
 }
 
-/** The pending question's first prompt text for `runId`, or "". */
-function readPendingQuestion(ref: ScopedThreadRef, runId: string): string {
-  const asked = appAtomRegistry
-    .get(environmentThreadDetails.quietVisibleTurnItemsAtom(ref))
-    .findLast(({ item }) => item.type === "user_input_request" && item.runId === runId);
-  if (!asked || asked.item.type !== "user_input_request") return "";
-  return asked.item.questions[0]?.question?.trim() ?? "";
+const MAX_TASK_DETAILS_CHARS = 1_200;
+const MAX_TASK_CONTEXT_CHARS = 280;
+const MAX_SINGLE_OPTION_DESC_CHARS = 220;
+const MAX_QUESTION_LINE_CHARS = 180;
+const MAX_WORKFLOW_CARDS_ON_BOARD = 6;
+const MARKDOWN_IMAGE_RE = /!\[[^\]]*\]\(\s*(?:<[^>\n]+>|[^\s)]+)(?:\s+"[^"\n]*")?\s*\)/g;
+const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(\s*(?:<[^>\n]+>|[^\s)]+)(?:\s+"[^"\n]*")?\s*\)/g;
+const IMAGE_PATH_RE = /\.(?:png|jpe?g|gif|webp|avif)(?:[?#].*)?$/i;
+
+export interface PendingQuestionSummary {
+  /** Concise first question title (keeps `<news>`, `qa`, and `answerThread` crisp). */
+  readonly question: string;
+  /** Bounded plain-text details for `<board>` (context, visuals, options, answer mode). */
+  readonly taskDetails: string;
+}
+
+interface PendingTurnRow {
+  readonly item: {
+    readonly type: string;
+    readonly id: string;
+    readonly runId: string | null;
+    readonly delivery?: string | undefined;
+    readonly status?: string | undefined;
+    readonly requestId?: string | undefined;
+    readonly toolName?: string | null | undefined;
+    readonly output?: unknown;
+    readonly questions?: ReadonlyArray<{
+      readonly question: string;
+      readonly header?: string | undefined;
+      readonly multiSelect?: boolean | undefined;
+      readonly options: ReadonlyArray<{
+        readonly label: string;
+        readonly description?: string | undefined;
+        readonly preview?: string | undefined;
+      }>;
+    }>;
+  };
+}
+
+interface FormattedQuestionSpec {
+  readonly question: string;
+  readonly multiSelect?: boolean;
+  readonly options: ReadonlyArray<{
+    readonly label: string;
+    readonly description: string;
+  }>;
+}
+
+const trimAt = (text: string, max: number) =>
+  text.length > max ? `${text.slice(0, Math.max(1, max - 1)).trimEnd()}…` : text;
+
+const countMarkdownImages = (text: string) => {
+  let count = 0;
+  for (const _ of text.matchAll(MARKDOWN_IMAGE_RE)) count += 1;
+  return count;
+};
+
+/** Plain one-line summary text with markdown links/images/formatting and `{}` braces removed. */
+function cleanPlain(text: string): string {
+  return plain(text)
+    .replace(MARKDOWN_IMAGE_RE, " ")
+    .replace(MARKDOWN_LINK_RE, "$1")
+    .replace(/```[^\n]*\n?/g, " ")
+    .replace(/^[ \t]*(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, "")
+    .replace(/[*_`~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function formatVisualsNote(pageTitles: ReadonlyArray<string>, imageCount: number): string | null {
+  const pages = [...new Set(pageTitles.map((t) => cleanPlain(t)).filter(Boolean))];
+  const parts: string[] = [];
+  if (pages.length === 1) {
+    parts.push(`rendered page "${trimAt(pages[0]!, 80)}"`);
+  } else if (pages.length > 1) {
+    parts.push(
+      `rendered pages ${pages
+        .slice(0, 3)
+        .map((t) => `"${trimAt(t, 60)}"`)
+        .join(", ")}`,
+    );
+  }
+  if (imageCount === 1) {
+    parts.push("1 picture");
+  } else if (imageCount > 1) {
+    parts.push(`${imageCount} pictures`);
+  }
+  if (!parts.length) return null;
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  return `Visuals: ${parts.join(" and ")}`;
+}
+
+/**
+ * Formats bounded task details (`<= MAX_TASK_DETAILS_CHARS`) while preserving every option label
+ * by trimming long descriptions first.
+ */
+function buildBoundedTaskDetails(input: {
+  readonly context: string | null;
+  readonly visuals: string | null;
+  readonly questions: ReadonlyArray<FormattedQuestionSpec>;
+  readonly clickOnly: boolean;
+}): string {
+  const answerMode = input.clickOnly
+    ? "Answer mode: Click-only in Tasks (needs your click on the card)"
+    : "Answer mode: Answerable by voice or click";
+  const multiQuestion = input.questions.length > 1;
+  const render = (contextLimit: number, descLimits: ReadonlyArray<number> | null): string => {
+    const lines: string[] = [];
+    if (input.context && contextLimit > 0) {
+      lines.push(`Context: ${trimAt(input.context, contextLimit)}`);
+    }
+    if (input.visuals) lines.push(input.visuals);
+    let descIndex = 0;
+    for (const [qIdx, q] of input.questions.entries()) {
+      const multiNote = q.multiSelect ? " (pick one or more)" : "";
+      if (multiQuestion) {
+        lines.push(
+          `Question ${qIdx + 1}${multiNote}: ${trimAt(q.question, MAX_QUESTION_LINE_CHARS)}`,
+        );
+      } else if (q.options.length > 0) {
+        lines.push(`Options${multiNote}:`);
+      }
+      for (const opt of q.options) {
+        const rawDesc = opt.description;
+        let desc = "";
+        if (rawDesc && descLimits !== null) {
+          const cap = descLimits[descIndex] ?? 0;
+          if (cap >= 12) desc = trimAt(rawDesc, cap);
+        }
+        if (rawDesc) descIndex += 1;
+        lines.push(desc ? `- ${opt.label}: ${desc}` : `- ${opt.label}`);
+      }
+    }
+    lines.push(answerMode);
+    return plain(lines.join("\n"));
+  };
+
+  const descriptions = input.questions.flatMap((q) =>
+    q.options.map((opt) => trimAt(opt.description, MAX_SINGLE_OPTION_DESC_CHARS)).filter(Boolean),
+  );
+  const fullCaps = descriptions.map((d) => d.length);
+  const full = render(MAX_TASK_CONTEXT_CHARS, fullCaps);
+  if (full.length <= MAX_TASK_DETAILS_CHARS) return full;
+
+  // Trim long descriptions first so every option label stays intact.
+  const scaffold = render(MAX_TASK_CONTEXT_CHARS, null);
+  const contextLimit = scaffold.length > MAX_TASK_DETAILS_CHARS - 80 ? 120 : MAX_TASK_CONTEXT_CHARS;
+  const baseScaffold = render(contextLimit, null);
+  const descBudget = MAX_TASK_DETAILS_CHARS - baseScaffold.length;
+  if (descriptions.length > 0 && descBudget >= descriptions.length * 14) {
+    // Water-filling allocation: shorter descriptions keep full length, longer ones share the rest.
+    const allocated = descriptions.map(() => 0);
+    const remaining = new Set(descriptions.map((_, idx) => idx));
+    let budgetLeft = descBudget - descriptions.length * 2; // ": " per description
+    while (remaining.size > 0) {
+      const share = Math.floor(budgetLeft / remaining.size);
+      let settledAny = false;
+      for (const idx of remaining) {
+        const len = descriptions[idx]!.length;
+        if (len <= share) {
+          allocated[idx] = len;
+          budgetLeft -= len;
+          remaining.delete(idx);
+          settledAny = true;
+        }
+      }
+      if (!settledAny) {
+        for (const idx of remaining) allocated[idx] = Math.max(0, share);
+        break;
+      }
+    }
+    const candidate = render(contextLimit, allocated);
+    if (candidate.length <= MAX_TASK_DETAILS_CHARS) return candidate;
+  }
+
+  // Descriptions omitted; preserve every option label cleanly.
+  if (baseScaffold.length <= MAX_TASK_DETAILS_CHARS) return baseScaffold;
+  const minimal = render(0, null);
+  return minimal.length <= MAX_TASK_DETAILS_CHARS
+    ? minimal
+    : trimAt(minimal, MAX_TASK_DETAILS_CHARS);
+}
+
+/**
+ * Pure extractor for a waiting `user_input_request` and its same-run context, visuals, options,
+ * and click-only state. Strips `{}` so thread content can never parse as Call Helper tags.
+ */
+export function extractPendingQuestionDetails(
+  rows: ReadonlyArray<PendingTurnRow>,
+  options: {
+    readonly runId?: string | null;
+    readonly requestId?: string | null;
+    readonly clickOnly?: boolean;
+    readonly textOf: (itemId: string) => string | null;
+  },
+): PendingQuestionSummary {
+  const { runId = null, requestId = null, clickOnly = false, textOf } = options;
+  let askedIndex = -1;
+  if (requestId) {
+    askedIndex = rows.findLastIndex(
+      ({ item }) => item.type === "user_input_request" && item.requestId === requestId,
+    );
+  }
+  if (askedIndex < 0 && runId) {
+    askedIndex = rows.findLastIndex(
+      ({ item }) => item.type === "user_input_request" && item.runId === runId,
+    );
+  }
+  if (askedIndex < 0 && runId === null) {
+    askedIndex = rows.findLastIndex(({ item }) => item.type === "user_input_request");
+  }
+  if (askedIndex < 0) return { question: "", taskDetails: "" };
+  const asked = rows[askedIndex]!.item;
+  const rawQuestions = asked.questions ?? [];
+  const question = plain(rawQuestions[0]?.question?.trim() ?? "");
+  const targetRunId = asked.runId;
+
+  const precedingTexts: string[] = [];
+  let pageTitles: string[] = [];
+  let imageCount = 0;
+
+  if (targetRunId !== null) {
+    for (const { item } of rows.slice(0, askedIndex)) {
+      if (item.runId !== targetRunId) continue;
+      if (item.type === "user_input_request") {
+        // Earlier answered question in the same run: start fresh for this step.
+        precedingTexts.length = 0;
+        pageTitles = [];
+        imageCount = 0;
+        continue;
+      }
+      if (item.type === "assistant_message" && item.delivery !== "async") {
+        const text = textOf(item.id);
+        if (text) {
+          imageCount += countMarkdownImages(text);
+          const cleaned = cleanPlain(text);
+          if (cleaned) precedingTexts.push(cleaned);
+        }
+        continue;
+      }
+      if (item.type === "dynamic_tool" && item.status === "completed") {
+        const tool = { toolName: item.toolName, output: item.output };
+        const sent = sentMessageFromToolItem(tool);
+        if (sent !== undefined) {
+          imageCount += countMarkdownImages(sent);
+          const cleaned = cleanPlain(sent);
+          if (cleaned) precedingTexts.push(cleaned);
+          continue;
+        }
+        const page = htmlRenderFromToolItem(tool);
+        if (page !== undefined) {
+          // Match Design Area: a newer rendered page in the same step replaces the earlier one.
+          pageTitles = page.title.trim() ? [page.title.trim()] : [];
+        }
+      }
+    }
+  }
+
+  const formattedQuestions: FormattedQuestionSpec[] = rawQuestions.map((q) => ({
+    question: cleanPlain(q.question),
+    ...(q.multiSelect ? { multiSelect: true } : {}),
+    options: q.options.map((opt) => {
+      if (opt.preview) imageCount += countMarkdownImages(opt.preview);
+      return {
+        label: cleanPlain(opt.label),
+        description: cleanPlain(opt.description ?? ""),
+      };
+    }),
+  }));
+
+  const rawContext = precedingTexts.join(" ").trim();
+  const context =
+    rawContext && rawContext.toLowerCase() !== question.toLowerCase() ? rawContext : null;
+  const visuals = formatVisualsNote(pageTitles, imageCount);
+  const hasDetails =
+    Boolean(context) ||
+    Boolean(visuals) ||
+    formattedQuestions.length > 1 ||
+    formattedQuestions.some((q) => q.options.length > 0) ||
+    clickOnly;
+  const taskDetails = hasDetails
+    ? buildBoundedTaskDetails({
+        context,
+        visuals,
+        questions: formattedQuestions,
+        clickOnly,
+      })
+    : "";
+  return { question, taskDetails };
+}
+
+/** Formats a live durable workflow decision card for Call Helper's `<board>`. */
+export function formatWorkflowDecisionCard(card: WorkflowDecisionCard): BoardDecisionCard {
+  const title = cleanPlain(card.title);
+  const body = card.body ?? "";
+  const bodyImages = countMarkdownImages(body);
+  const previewImages =
+    card.looks !== null
+      ? card.looks.length
+      : card.choices.reduce((sum, choice) => {
+          if (!choice.preview) return sum;
+          const md = countMarkdownImages(choice.preview);
+          if (md > 0) return sum + md;
+          return IMAGE_PATH_RE.test(choice.preview.trim()) ? sum + 1 : sum;
+        }, 0);
+  const cleanedBody = cleanPlain(body);
+  const context =
+    cleanedBody && cleanedBody.toLowerCase() !== title.toLowerCase() ? cleanedBody : null;
+  const visuals = formatVisualsNote([], bodyImages + previewImages);
+  const options = card.choices.map((choice) => {
+    const baseLabel = cleanPlain(choice.value);
+    const recommended =
+      !card.clickOnly && choice.recommended && !/\(recommended\)\s*$/i.test(baseLabel);
+    return {
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+      label: recommended ? `${baseLabel} (Recommended)` : baseLabel,
+      description: cleanPlain(choice.description ?? ""),
+    };
+  });
+  const taskDetails = buildBoundedTaskDetails({
+    context,
+    visuals,
+    questions: [{ question: title, options }],
+    clickOnly: card.clickOnly,
+  });
+  return {
+    id: card.key,
+    title,
+    ownerThreadId: card.ownerThread?.threadId ?? null,
+    ownerTitle: card.ownerTitle ? cleanPlain(card.ownerTitle) : null,
+    taskDetails,
+  };
+}
+
+const isClickOnlyShell = (shell: CardShell | null | undefined): boolean =>
+  Boolean(
+    shell && (shell.hasPendingApprovals || shell.source.pendingRuntimeRequest?.userOnly === true),
+  );
+
+/** Reads turn items passively only when already loaded in `appAtomRegistry` (no new subscription). */
+function readLoadedTurnItems(ref: ScopedThreadRef) {
+  const nodes = appAtomRegistry.getNodes();
+  const itemsAtom = environmentThreadDetails.quietVisibleTurnItemsAtom(ref);
+  const stateAtom = environmentThreadStateAtom(ref.environmentId, ref.threadId);
+  if (!nodes.has(itemsAtom) && !nodes.has(stateAtom)) return null;
+  return appAtomRegistry.get(itemsAtom);
+}
+
+/** Reads the pending question's title and bounded details for `runId` (or latest pending card). */
+function readPendingQuestionDetails(
+  ref: ScopedThreadRef,
+  runId: string | null,
+  options: {
+    readonly clickOnly?: boolean;
+    readonly requestId?: string | null;
+    readonly passive?: boolean;
+  } = {},
+): PendingQuestionSummary {
+  const items = options.passive
+    ? readLoadedTurnItems(ref)
+    : appAtomRegistry.get(environmentThreadDetails.quietVisibleTurnItemsAtom(ref));
+  if (!items || !items.length) return { question: "", taskDetails: "" };
+  return extractPendingQuestionDetails(items as ReadonlyArray<PendingTurnRow>, {
+    runId,
+    requestId: options.requestId ?? null,
+    clickOnly: options.clickOnly ?? false,
+    textOf: (itemId) =>
+      appAtomRegistry.get(environmentThreadDetails.assistantMessageTextAtom(ref, itemId)),
+  });
+}
+
+/** Reads active durable workflow decision cards passively from `appAtomRegistry` (no new polling). */
+function readLoadedWorkflowDecisionCards(environmentId: EnvironmentId): BoardDecisionCard[] {
+  const atom = serverEnvironment.workflowsLive({ environmentId, input: {} });
+  const node = appAtomRegistry.getNodes().get(atom);
+  if (!node) return [];
+  const result = Option.getOrUndefined(node.valueOption());
+  if (!result) return [];
+  const snapshot: WorkflowRunsSnapshot | undefined = Option.getOrUndefined(
+    AsyncResult.value(result),
+  );
+  if (!snapshot) return [];
+  return workflowDecisionCards(environmentId, snapshot)
+    .active.slice(0, MAX_WORKFLOW_CARDS_ON_BOARD)
+    .map(formatWorkflowDecisionCard);
 }
 
 type QuestionStepShell = Pick<
@@ -377,6 +766,7 @@ export interface WatchTurnDeps {
   readonly subscribeShell: (onChange: (shell: EnvironmentThreadShell | null) => void) => () => void;
   readonly readReply: (runId: string) => string | null;
   readonly readQuestion: (runId: string) => string;
+  readonly readQuestionDetails?: (runId: string) => PendingQuestionSummary;
   readonly subscribeItems: (onChange: () => void) => () => void;
   readonly now?: () => number;
   readonly onStop?: () => void;
@@ -482,7 +872,22 @@ export function watchTurnWith(
   const finish = (outcome: ThreadSettled) => {
     if (done) return;
     stop();
-    settled({ ...outcome, text: plain(outcome.text) });
+    settled({
+      ...outcome,
+      text: plain(outcome.text),
+      ...(outcome.taskDetails ? { taskDetails: plain(outcome.taskDetails) } : {}),
+    });
+  };
+  const emitQuestion = (runId: string) => {
+    const details = deps.readQuestionDetails?.(runId);
+    const text = plain(details?.question || deps.readQuestion(runId));
+    const taskDetails = details?.taskDetails ? plain(details.taskDetails) : undefined;
+    settled({ kind: "question", text, ...(taskDetails ? { taskDetails } : {}) });
+  };
+  const finishApproval = (runId: string) => {
+    const details = deps.readQuestionDetails?.(runId);
+    const taskDetails = details?.taskDetails ? plain(details.taskDetails) : undefined;
+    finish({ kind: "approval", text: "", ...(taskDetails ? { taskDetails } : {}) });
   };
   const waitForText = (runId: string, failed: boolean, error: string) => {
     const check = () => {
@@ -514,11 +919,11 @@ export function watchTurnWith(
       }
       settled({ kind: "question-cleared", text: "working" });
       if (done) return;
-      if (shell.hasPendingApprovals) return finish({ kind: "approval", text: "" });
+      if (shell.hasPendingApprovals) return finishApproval(runId);
       if (waitKind(shell) === "question") {
         openQuestion = { cardId: shell.source.pendingRuntimeRequest?.id ?? null };
         waitCap = setTimeout(stop, TASK_WAIT_LIMIT_MS);
-        settled({ kind: "question", text: plain(deps.readQuestion(runId)) });
+        emitQuestion(runId);
         return;
       }
       if (step === "working") return;
@@ -528,7 +933,7 @@ export function watchTurnWith(
     }
     if (shell.hasPendingApprovals || shell.hasPendingUserInput || stateOf(shell) === "waiting") {
       const kind = waitKind(shell);
-      if (kind === "approval") return finish({ kind: "approval", text: "" });
+      if (kind === "approval") return finishApproval(runId);
       if (isSnoozed(shell.snoozedUntil, now())) {
         waitCap ??= setTimeout(stop, TASK_WAIT_LIMIT_MS);
         return;
@@ -536,7 +941,7 @@ export function watchTurnWith(
       clearWaitCap();
       openQuestion = { cardId: shell.source.pendingRuntimeRequest?.id ?? null };
       waitCap = setTimeout(stop, TASK_WAIT_LIMIT_MS);
-      settled({ kind: "question", text: plain(deps.readQuestion(runId)) });
+      emitQuestion(runId);
       return;
     }
     clearWaitCap();
@@ -570,7 +975,14 @@ function watchTurn(
           onChange(shell ?? null),
         ),
       readReply: (runId) => readReply(ref, runId),
-      readQuestion: (runId) => readPendingQuestion(ref, runId),
+      readQuestion: (runId) => readPendingQuestionDetails(ref, runId).question,
+      readQuestionDetails: (runId) => {
+        const shell = readThreadShell(ref);
+        return readPendingQuestionDetails(ref, runId, {
+          clickOnly: isClickOnlyShell(shell),
+          requestId: shell?.source.pendingRuntimeRequest?.id ?? null,
+        });
+      },
       subscribeItems: (onChange) =>
         appAtomRegistry.subscribe(
           environmentThreadDetails.quietVisibleTurnItemsAtom(ref),
@@ -984,6 +1396,27 @@ export const appCallHelperHost =
           readVisibleThreadShells(),
           SCREEN_HISTORY_LIMIT,
         ).map((entry) => entry.title),
+      taskDetails(threadId): LiveTaskDetails | null {
+        const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
+        const shell = readThreadShell(ref);
+        if (
+          !shell ||
+          (!shell.hasPendingUserInput && !shell.hasPendingApprovals && stateOf(shell) !== "waiting")
+        ) {
+          return null;
+        }
+        const summary = readPendingQuestionDetails(ref, shell.latestRun?.runId ?? null, {
+          clickOnly: isClickOnlyShell(shell),
+          requestId: shell.source.pendingRuntimeRequest?.id ?? null,
+          passive: true,
+        });
+        if (!summary.taskDetails) return null;
+        return {
+          ...(summary.question ? { question: summary.question } : {}),
+          taskDetails: summary.taskDetails,
+        };
+      },
+      decisionCards: () => readLoadedWorkflowDecisionCards(environmentId),
       ...(goBack ? { goBack } : {}),
       close() {
         watchers.close();

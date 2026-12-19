@@ -22,6 +22,8 @@ export interface BoardRequest extends JobWords {
   readonly question?: string | undefined;
   /** True when the open prompt is a Task card waiting in Tasks (not a plain spoken question). */
   readonly task?: boolean;
+  /** Bounded plain-text details for a waiting task/question (context, visuals, options, mode). */
+  readonly taskDetails?: string | undefined;
   readonly qa: ReadonlyArray<{ readonly q: string; readonly a: string }>;
   readonly next?: string | undefined;
 }
@@ -29,6 +31,19 @@ export interface BoardRequest extends JobWords {
 export interface BoardThread {
   readonly name: string;
   readonly about: string;
+  /** Prompt text when an already-waiting board thread has a loaded pending question. */
+  readonly waitingQuestion?: string | undefined;
+  /** Bounded plain-text details for an already-waiting board thread with a loaded task/question. */
+  readonly taskDetails?: string | undefined;
+}
+
+/** An active durable decision card loaded in the environment's workflow store. */
+export interface BoardDecisionCard {
+  readonly id: string;
+  readonly title: string;
+  readonly ownerThreadId?: string | null;
+  readonly ownerTitle?: string | null;
+  readonly taskDetails: string;
 }
 
 /** What the user sees. `front` is null when only the helper's last `{open}` is known. */
@@ -56,11 +71,17 @@ export interface BoardInput {
   readonly known: ReadonlyArray<BoardThread>;
   /** The call thread's own latest reply, so its news is on the board too. */
   readonly callLatest: string | null;
+  /** Prompt text when the call thread itself has a loaded waiting task/question without a request. */
+  readonly callWaitingQuestion?: string | undefined;
+  /** Bounded plain-text details when the call thread itself is waiting without a request. */
+  readonly callTaskDetails?: string | undefined;
   /** What the user typed into the call's own thread during the call, oldest first. */
   readonly typed?: ReadonlyArray<TypedLine>;
   /** The Everything call: the user can name any open thread, even one not on the board. */
   readonly hub?: boolean;
   readonly requests: ReadonlyArray<BoardRequest>;
+  /** Active durable workflow decision cards waiting in Tasks. */
+  readonly waitingCards?: ReadonlyArray<BoardDecisionCard>;
   readonly talk: ReadonlyArray<TalkLine>;
   readonly nowMs: number;
   /** Turns a time from the call's clock into a spoken clock time. */
@@ -255,6 +276,8 @@ export function boardText(input: BoardInput): string {
       about: `the call itself. Work goes here when the user names this thread, or for an ask with no clear owner${
         input.callLatest ? callLatestLabel(input.callLatest, input.title, input.talk) : ""
       }`,
+      ...(input.callWaitingQuestion ? { waitingQuestion: input.callWaitingQuestion } : {}),
+      ...(input.callTaskDetails ? { taskDetails: input.callTaskDetails } : {}),
     },
     ...known,
     ...startedHere,
@@ -263,11 +286,43 @@ export function boardText(input: BoardInput): string {
   out.push("Threads:");
   for (const t of threads) {
     out.push(`- "${t.name}"${t.about ? `: ${t.about}` : ""}`);
-    for (const r of requests.filter((q) => threadOf(input, q) === t.name)) {
+    const threadReqs = requests.filter((q) => threadOf(input, q) === t.name);
+    for (const r of threadReqs) {
       const parent = r.parent ? ` | part of ${r.parent}` : "";
       out.push(
         `  - ${r.id} "${r.topic}"${parent} | ${stateWords(r)} | ${age(r.startedAtMs, nowMs)} | told: ${r.told}`,
       );
+      if (r.state === "question" && r.taskDetails) {
+        for (const detailLine of r.taskDetails.split("\n")) {
+          if (detailLine.trim()) out.push(`    ${detailLine}`);
+        }
+      }
+    }
+    if (!threadReqs.some((q) => q.state === "question") && t.taskDetails) {
+      if (t.waitingQuestion) {
+        out.push(`  - waiting in Tasks: "${t.waitingQuestion}"`);
+      }
+      for (const detailLine of t.taskDetails.split("\n")) {
+        if (detailLine.trim()) out.push(`    ${detailLine}`);
+      }
+    }
+  }
+  const coveredCardTitles = new Set(
+    requests
+      .filter((r) => r.state === "question" && r.taskDetails && r.question)
+      .map((r) => r.question!.trim().toLowerCase()),
+  );
+  const cards = (input.waitingCards ?? []).filter(
+    (card) => !coveredCardTitles.has(card.title.trim().toLowerCase()),
+  );
+  if (cards.length) {
+    out.push("Waiting in Tasks:");
+    for (const card of cards) {
+      const owner = card.ownerTitle?.trim() ? ` (from "${card.ownerTitle.trim()}")` : "";
+      out.push(`- "${card.title}"${owner}:`);
+      for (const detailLine of card.taskDetails.split("\n")) {
+        if (detailLine.trim()) out.push(`  ${detailLine}`);
+      }
     }
   }
   const typed = (input.typed ?? []).slice(-3);

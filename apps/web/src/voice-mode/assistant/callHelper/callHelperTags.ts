@@ -112,6 +112,22 @@ export const spokenPart = (raw: string) =>
 
 /** Past this many words a reply is not speech: it keeps its tags and says its first sentence. */
 export const SPOKEN_WORD_LIMIT = 60;
+/** Higher limit when the user asks for an eyes-free readout of a waiting task or its options. */
+export const TASK_READOUT_WORD_LIMIT = 150;
+
+const TASK_READOUT_ASK =
+  /\b(?:options?|choices?|alternatives?|visuals?|pictures?|images?|screenshots?|mockups?|rendered\s+pages?|what(?:'s|\s+is|\s+are|\s+does|\s+do)\s+(?:it|that|this|they|the\s+(?:task|card|thread|question|one)|[a-z]+(?:\s+[a-z]+){0,2})\s+(?:asking|need(?:ing)?|want(?:ing)?|saying|waiting\s+(?:on|for))|what(?:'s|\s+is)\s+(?:waiting|in\s+tasks|the\s+(?:task|question|card|choice|decision))|read\s+(?:it|that|this|them|the\s+(?:task|card|question|options?|choices?))(?:\s+(?:out|aloud|to\s+me))?|walk\s+me\s+through|tell\s+me\s+(?:about\s+the\s+(?:task|card|question)|what\s+it(?:'s|\s+is)\s+asking|what\s+it\s+needs)|give\s+me\s+the\s+details|explain\s+the\s+(?:task|card|question|options?|choices?)|any\s+(?:visuals?|pictures?|images?|screenshots?|mockups?)|does\s+it\s+have\s+(?:any\s+)?(?:visuals?|pictures?|images?|screenshots?|mockups?|a\s+page|pages?))\b/i;
+
+/** True when the user's words ask what a waiting task needs, what its options/visuals are, or to read it out. */
+export function isTaskReadoutAsk(utterance: string): boolean {
+  const normalized = utterance
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/[^a-z0-9' ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return normalized.length > 0 && TASK_READOUT_ASK.test(normalized);
+}
 
 const ASK_TO_SEE =
   /\b(open|show|take (?:me|us)|bring (?:me|us|up)|pull up|go (?:back )?to|switch to|jump to|let me see|can i see|look at)\b/i;
@@ -178,14 +194,21 @@ export interface HelperRead {
 export function readReply(
   raw: string,
   utterance: string,
-  input: { readonly afterAsk: boolean; readonly names: ReadonlyArray<string> },
+  input: {
+    readonly afterAsk: boolean;
+    readonly names: ReadonlyArray<string>;
+    readonly hasWaitingTask?: boolean;
+  },
 ): HelperRead {
   const all = readTags(raw);
   const speech = spokenPart(raw);
   if (/^\W*(work (new|same|in)|new "|in "|same R\d|stop R\d|open ")/i.test(speech))
     return { tags: all, speech: "", guard: "tag spoken as words" };
-  if (speech.split(/\s+/).length > SPOKEN_WORD_LIMIT)
-    return { tags: all, speech, guard: "too long" };
+  const wordLimit =
+    input.hasWaitingTask && isTaskReadoutAsk(utterance)
+      ? TASK_READOUT_WORD_LIMIT
+      : SPOKEN_WORD_LIMIT;
+  if (speech.split(/\s+/).length > wordLimit) return { tags: all, speech, guard: "too long" };
   const asked = (name: string) =>
     input.afterAsk ||
     (ASK_TO_SEE.test(utterance) &&
