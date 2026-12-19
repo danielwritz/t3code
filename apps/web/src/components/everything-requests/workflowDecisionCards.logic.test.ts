@@ -7,8 +7,11 @@ import {
   cardHeading,
   clearsOnAskBack,
   formatAskBackMessage,
+  pruneWorkflowCardOverrides,
   reviseChoiceForNotes,
+  WORKFLOW_CARD_AWAKE,
   workflowDecisionCards,
+  type WorkflowWakeContext,
 } from "./workflowDecisionCards.logic";
 
 const env = EnvironmentId.make("local");
@@ -140,7 +143,7 @@ describe("workflowDecisionCards", () => {
               quietHours: true,
               duringVoiceCall: false,
               urgent: false,
-              queuedUntil: "2026-12-18T13:00:00.000Z",
+              queuedUntil: "2099-12-18T13:00:00.000Z",
             },
           },
         }),
@@ -294,5 +297,100 @@ describe("Ask back helpers", () => {
     expect(formatAskBackMessage("Pick a paint color", "Any satin finish?", false)).toBe(
       'Question about the open card "Pick a paint color" (not an answer to it):\n\nAny satin finish?',
     );
+  });
+});
+
+const parked = (batching: Schema.Json) => ({
+  runs: [makeRun("r-lamp", "Porch Lamp")],
+  questions: [
+    makeQuestion("r-lamp", "2026-12-18T03:00:00.000Z", {
+      title: "Warm or cool porch lamp?",
+      kind: "pick",
+      choices: ["Warm", "Cool"],
+      data: { kind: "pick", batching },
+    }),
+  ],
+});
+const at = (iso: string, rest: Partial<WorkflowWakeContext> = {}): WorkflowWakeContext => ({
+  nowMs: Date.parse(iso),
+  voiceCallActive: false,
+  ...rest,
+});
+const lampKey = `${env}\u0000r-lamp\u0000decision`;
+
+describe("workflowDecisionCards wake", () => {
+  const overnight = parked({
+    quietHours: true,
+    duringVoiceCall: false,
+    urgent: false,
+    queuedUntil: "2026-12-18T13:00:00.000Z",
+  });
+  const midCall = parked({ quietHours: false, duringVoiceCall: true, urgent: false });
+
+  it("keeps a quiet-hours card snoozed until queuedUntil, then wakes it into Needs you", () => {
+    const before = workflowDecisionCards(env, overnight, at("2026-12-18T12:59:00.000Z"));
+    expect(before.active).toEqual([]);
+    expect(before.batched[0]!.hold).toEqual({ until: "2026-12-18T13:00:00.000Z" });
+
+    const after = workflowDecisionCards(env, overnight, at("2026-12-18T13:00:00.000Z"));
+    expect(after.batched).toEqual([]);
+    expect(after.active[0]!.hold).toBeNull();
+    // A passed queuedUntil wakes the card even while a call is on.
+    const onCall = at("2026-12-18T14:00:00.000Z", { voiceCallActive: true });
+    expect(workflowDecisionCards(env, overnight, onCall).active).toHaveLength(1);
+  });
+
+  it("holds a call-only card while a call is on and wakes it once no call is active", () => {
+    const during = workflowDecisionCards(
+      env,
+      midCall,
+      at("2026-12-18T03:05:00.000Z", { voiceCallActive: true }),
+    );
+    expect(during.batched[0]!.hold).toEqual({ until: null });
+    const ended = workflowDecisionCards(env, midCall, at("2026-12-18T03:05:00.000Z"));
+    expect(ended.active).toHaveLength(1);
+    // A call card asked in quiet hours still waits for the morning after the call ends.
+    const quietCall = parked({
+      quietHours: true,
+      duringVoiceCall: true,
+      urgent: false,
+      queuedUntil: "2026-12-18T13:00:00.000Z",
+    });
+    const morning = workflowDecisionCards(env, quietCall, at("2026-12-18T03:05:00.000Z"));
+    expect(morning.batched).toHaveLength(1);
+  });
+
+  it("Bring back now and Snooze override the card's own batching", () => {
+    const night = "2026-12-18T04:00:00.000Z";
+    const woken = workflowDecisionCards(
+      env,
+      overnight,
+      at(night, { overrides: { [lampKey]: WORKFLOW_CARD_AWAKE } }),
+    );
+    expect(woken.active.map((card) => card.runId)).toEqual(["r-lamp"]);
+
+    const snoozed = { overrides: { [lampKey]: "2026-12-18T05:00:00.000Z" } };
+    const held = workflowDecisionCards(env, midCall, at(night, snoozed));
+    expect(held.batched[0]!.hold).toEqual({ until: "2026-12-18T05:00:00.000Z" });
+    // When the user's snooze runs out the card comes back, even mid-call.
+    const later = at("2026-12-18T05:00:00.000Z", { ...snoozed, voiceCallActive: true });
+    expect(workflowDecisionCards(env, midCall, later).active).toHaveLength(1);
+
+    const forever = { overrides: { [lampKey]: "9999-12-31T23:59:59.000Z" } };
+    const summer = at("2027-06-01T00:00:00.000Z", forever);
+    const indefinite = workflowDecisionCards(env, midCall, summer).batched[0]!;
+    expect(indefinite.hold).toEqual({ until: "9999-12-31T23:59:59.000Z" });
+  });
+
+  it("prunes overrides only for this environment's cards that left workflowsLive", () => {
+    const other = `${EnvironmentId.make("remote")}\u0000r-fence\u0000decision`;
+    const stale = `${env}\u0000r-paint\u0000decision`;
+    const overrides = { [lampKey]: WORKFLOW_CARD_AWAKE, [other]: "awake", [stale]: "x" };
+    expect(pruneWorkflowCardOverrides(overrides, env, new Set([lampKey]))).toEqual({
+      [lampKey]: WORKFLOW_CARD_AWAKE,
+      [other]: "awake",
+    });
+    const clean = { [lampKey]: WORKFLOW_CARD_AWAKE };
+    expect(pruneWorkflowCardOverrides(clean, env, new Set([lampKey]))).toBe(clean);
   });
 });

@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { minuteTick, toServerClock } from "@t3tools/client-runtime/clock";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import {
@@ -39,7 +39,6 @@ import { use, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { cn } from "~/lib/utils";
 import { useThreadActions } from "~/hooks/useThreadActions";
-import { useClientSettings } from "~/hooks/useSettings";
 import { useDuetWorkspace } from "~/duetWorkspace";
 import {
   answerContextRecords,
@@ -75,13 +74,10 @@ import { rememberDismissedQuestion } from "~/restoredQuestions/restoredQuestions
 import { useRestoredQuestionAnswer } from "~/restoredQuestions/useRestoredQuestion";
 import { matchesEverything, useEverythingThread } from "../chat/duetEverything";
 import { PushHooksApprovalDetails } from "../chat/PushHooksApprovalDetails";
-import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { ApprovalDesignArea, QuestionDesignArea } from "../design-area/DesignArea";
 import { PickALookChoices } from "../pick-a-look/PickALook";
 import { questionLooks } from "../pick-a-look/pickALook.logic";
-import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { Button, InlineButton } from "../ui/button";
-import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { toastManager } from "../ui/toast";
 import { Textarea } from "../ui/textarea";
 import {
@@ -99,19 +95,16 @@ import {
   type SnoozedNeed,
 } from "./everythingRequests.logic";
 import { opensFromBody, type DesignHandle } from "./cardDesign";
+import { nowMinuteAtom } from "./nowMinute";
+import { SnoozePresetMenu } from "./SnoozePresetMenu";
 import {
+  SnoozedWorkflowCardRow,
+  useWorkflowCardSnooze,
   useWorkflowDecisionCards,
-  WorkflowBatchedDecisions,
   WorkflowDecisionCardList,
 } from "./WorkflowDecisionCards";
 
 const EMPTY_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
-
-// The shared minute tick, so every reader ages a helper's question by the same "now".
-const nowMinuteAtom = Atom.make((get) => {
-  get.addFinalizer(minuteTick.subscribe(() => get.setSelf(minuteTick.getSnapshot())));
-  return minuteTick.getSnapshot();
-});
 
 const serverNowAt = (minute: string) => (environmentId: EnvironmentId) =>
   toServerClock(environmentId, Date.parse(`${minute}Z`));
@@ -185,41 +178,47 @@ export function useEverythingNeeds(everything: ScopedThreadRef | null) {
 }
 
 /** Needs the user snoozed: one quiet line in Tasks, each with when it comes back. */
-export function EverythingSnoozed({ needs }: { needs: ReturnType<typeof useEverythingNeeds> }) {
+export function EverythingSnoozed({
+  needs,
+}: {
+  needs: Pick<ReturnType<typeof useEverythingNeeds>, "snoozed" | "workflowDecisions">;
+}) {
   const [open, setOpen] = useState(false);
+  const { wake } = useWorkflowCardSnooze();
+  const cards = needs.workflowDecisions.batched;
+  const count = needs.snoozed.length + cards.length;
+  if (count === 0) return null;
   return (
-    <>
-      <WorkflowBatchedDecisions cards={needs.workflowDecisions.batched} />
-      {needs.snoozed.length > 0 ? (
-        <div className="px-2 pt-1 text-xs" data-everything-snoozed>
-          <button
-            type="button"
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-            className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset"
-          >
-            <ClockIcon aria-hidden className="size-3.5" />
-            <T>Snoozed</T>
-            <span aria-hidden>·</span>
-            <span className="tabular-nums">{needs.snoozed.length}</span>
-            <ChevronRightIcon
-              aria-hidden
-              className={cn(
-                "size-3.5 transition-transform motion-reduce:transition-none",
-                open && "rotate-90",
-              )}
-            />
-          </button>
-          {open ? (
-            <ul className="flex flex-col gap-1 pb-1">
-              {needs.snoozed.map((need) => (
-                <SnoozedRow key={threadKey(need.thread)} need={need} />
-              ))}
-            </ul>
-          ) : null}
-        </div>
+    <div className="px-2 pt-1 text-xs" data-everything-snoozed>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset"
+      >
+        <ClockIcon aria-hidden className="size-3.5" />
+        <T>Snoozed</T>
+        <span aria-hidden>·</span>
+        <span className="tabular-nums">{count}</span>
+        <ChevronRightIcon
+          aria-hidden
+          className={cn(
+            "size-3.5 transition-transform motion-reduce:transition-none",
+            open && "rotate-90",
+          )}
+        />
+      </button>
+      {open ? (
+        <ul className="flex flex-col gap-1 pb-1">
+          {cards.map((card) => (
+            <SnoozedWorkflowCardRow key={card.key} card={card} onWake={() => wake(card.key)} />
+          ))}
+          {needs.snoozed.map((need) => (
+            <SnoozedRow key={threadKey(need.thread)} need={need} />
+          ))}
+        </ul>
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -262,11 +261,13 @@ function SnoozedRow({ need }: { need: SnoozedNeed }) {
 export function EverythingNeeds({ needs }: { needs: ReturnType<typeof useEverythingNeeds> }) {
   // One card at a time opens big in the chat space; opening another switches to it.
   const [open, setOpen] = useState<{ key: string; from: HTMLElement } | null>(null);
+  const { snooze } = useWorkflowCardSnooze();
   return (
     <BackgroundThreadContext value>
       <div className="flex flex-col gap-2 text-xs" data-everything-needs>
         <WorkflowDecisionCardList
           cards={needs.workflowDecisions.active}
+          onSnooze={(card, until) => snooze(card.key, until)}
           design={(key) => ({
             open: open?.key === key ? open.from : null,
             onOpen: (from) => setOpen({ key, from }),
@@ -465,12 +466,10 @@ function SnoozeMenu({ thread }: { thread: ScopedThreadRef }) {
   const now = `${useAtomValue(nowMinuteAtom)}:00.000Z`;
   // Snooze is triage, as in T3's thread menu: allowed unless operate is denied.
   const denied = useEnvironmentScopeDenied(thread.environmentId, AuthOrchestrationOperateScope);
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { snoozeThread } = useThreadActions();
-  const [presets, setPresets] = useState<readonly SnoozePreset[]>([]);
   if (!shell || denied || !canSnooze(shell, { now })) return null;
-  const snooze = async (choice: Pick<SnoozePreset, "snoozedUntil">) => {
-    const result = await snoozeThread(thread, choice.snoozedUntil);
+  const snooze = async (snoozedUntil: string) => {
+    const result = await snoozeThread(thread, snoozedUntil);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const detail = thrownErrorMessage(squashAtomCommandFailure(result), m);
       toastManager.add({
@@ -481,46 +480,10 @@ function SnoozeMenu({ thread }: { thread: ScopedThreadRef }) {
     }
   };
   return (
-    <Menu
-      onOpenChange={(open) => {
-        if (open) {
-          setPresets(resolveSnoozePresets(new Date(), timestampFormat, thread.environmentId, m));
-        }
-      }}
-    >
-      <MenuTrigger render={<InlineButton tone="muted" />}>
-        <T>Snooze</T>
-      </MenuTrigger>
-      <MenuPopup align="end">
-        {presets.map((preset) => (
-          <MenuItem
-            key={preset.id}
-            onClick={() => {
-              const choice = pickSnoozePreset(
-                presets,
-                preset.id,
-                timestampFormat,
-                thread.environmentId,
-                m,
-              );
-              if (choice) void snooze(choice);
-            }}
-          >
-            {preset.label}
-            <MenuItemDetail>{preset.whenLabel}</MenuItemDetail>
-          </MenuItem>
-        ))}
-        {presets.length ? <MenuSeparator /> : null}
-        <MenuItem
-          onClick={async () => {
-            const choice = await requestCustomSnooze();
-            if (choice) void snooze(choice);
-          }}
-        >
-          <T>Custom…</T>
-        </MenuItem>
-      </MenuPopup>
-    </Menu>
+    <SnoozePresetMenu
+      environmentId={thread.environmentId}
+      onSnooze={(until) => void snooze(until)}
+    />
   );
 }
 
