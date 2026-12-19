@@ -500,6 +500,34 @@ const experienced = (report: string) =>
   report.slice(report.indexOf("## What the user experienced"), report.indexOf("## Problems"));
 
 describe("call report, as the user lived it", () => {
+  it("keeps millisecond stages outside a turn and labels stream progress as estimated", () => {
+    const stage = {
+      lineId: "vn-1",
+      stage: "player_started",
+      atMs: 3201,
+      priorityLane: "worker_summary",
+      queueDepth: 2,
+      backend: "elevenlabs",
+      fallbackReason: "kokoro_timeout",
+    };
+    const report = reportOf([
+      line(100, 1, "thread", "Garden Fence"),
+      [200, "voice-play", { work: 1 }],
+      [201, "rt-narration", { work: 1, text: json(stage) }],
+      [202, "rt-narration", { work: 1, text: json({ ...stage, queueDepth: -1 }) }],
+      [203, "rt-narration", { work: 1, text: "{" }],
+      [600, "voice-stopped", { work: 1, text: json({ playedChars: 6 }) }],
+      line(610, 2, "helper", "Porch Lamp"),
+      [3110, "voice-failed", { work: 2 }],
+    ]);
+    expect(report).toContain(
+      "201 ms · call 1 · line 1 (vn-1) · player_started · elevenlabs · worker_summary · queue 2 · kokoro_timeout",
+    );
+    expect(report.match(/player_started/g)).toHaveLength(1);
+    expect(experienced(report)).toContain("heard about");
+    expect(experienced(report)).toContain("failed before it played");
+  });
+
   it("times a system-voice turn from its play start and keeps the other first-sound cases", () => {
     const report = reportOf([
       // Turn 1: system voice, no sound mark; the line starts playing 6.2 s after the last word.

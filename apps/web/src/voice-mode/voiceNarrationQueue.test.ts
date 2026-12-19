@@ -3,6 +3,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, SpeechSynthesisCatalog, ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { NARRATION_STAGES, type NarrationStage } from "./recording/types";
 import { DEFAULT_ELEVENLABS_VOICE_ID, useVoiceModeStore } from "./voiceModeStore";
 import {
   KOKORO_REPROBE_MS,
@@ -37,6 +38,284 @@ async function flushQueue(check: () => void): Promise<void> {
 describe("VoiceNarrationQueue", () => {
   beforeEach(() => {
     useVoiceModeStore.getState().resetAllForTests();
+  });
+
+  describe("narration lanes and native players", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    function call() {
+      const store = useVoiceModeStore.getState();
+      const threadKey = store.joinThread({ threadRef: refA, title: "Porch Lamp" });
+      store.updateSettings({ ttsProvider: "system" });
+      return { threadKey, threadTitle: "Porch Lamp", environmentId: envId };
+    }
+
+    it("holds for the mic, sorts by lane and preserves order within a lane", async () => {
+      const voice = call();
+      const store = useVoiceModeStore.getState();
+      store.setMicState({ micPhase: "speech-detected" });
+      const played: string[] = [];
+      const queue = new VoiceNarrationQueue({
+        resolveConnection: () => null,
+        createSystemPlayer: (text) => ({
+          kind: "system",
+          play: async () => {
+            played.push(text);
+          },
+          stop: () => {},
+        }),
+      });
+      queue.enqueue({ ...voice, text: "Garden Fence" });
+      queue.enqueue({ ...voice, text: "Garden Fence 2", priority: "normal" });
+      queue.enqueue({ ...voice, text: "Garden Fence 3", priority: "worker_summary" });
+      queue.enqueue({ ...voice, text: "Garden Fence?", priority: "high" });
+      queue.enqueue({ ...voice, text: "Porch Lamp 2", priority: "requested_readout" });
+      queue.enqueue({ ...voice, text: "Porch Lamp", speaker: "helper" });
+      queue.enqueue({ ...voice, text: "Porch Lamp 1", priority: "user_hold" });
+      expect(queue.enqueue({ ...voice, text: "Porch Lamp 3", kind: "whisper" })).toBe(false);
+      await Promise.resolve();
+      expect(played).toEqual([]);
+      store.setMicState({ micPhase: "listening" });
+      await flushQueue(() => expect(played).toHaveLength(7));
+      expect(played).toEqual([
+        "Porch Lamp 1",
+        "Porch Lamp",
+        "Porch Lamp 2",
+        "Garden Fence?",
+        "Garden Fence 3",
+        "Garden Fence",
+        "Garden Fence 2",
+      ]);
+    });
+
+    it("keeps peers waiting and removes the spoken title before reporting a cutoff", async () => {
+      const voice = call();
+      useVoiceModeStore.getState().joinThread({ threadRef: refB, title: "Garden Fence" });
+      const stops: string[] = [];
+      const ends: NarrationLineEnd[] = [];
+      const queue = new VoiceNarrationQueue({
+        resolveConnection: () => null,
+        playChime: () => {},
+        createSystemPlayer: (text) => ({
+          kind: "system",
+          play: () => new Promise<void>(() => {}),
+          playedChars: () => "In Porch Lamp: Garden".length,
+          stop: () => {
+            stops.push(text);
+          },
+        }),
+      });
+      queue.onLineEnd((end) => ends.push(end));
+      queue.enqueue({
+        ...voice,
+        text: "Garden Fence",
+        priority: "worker_summary",
+        announceSpeaker: true,
+      });
+      await flushQueue(() => expect(queue.isSpeaking()).toBe(true));
+      queue.enqueue({ ...voice, text: "Garden Fence 2", priority: "worker_summary" });
+      queue.enqueue({ ...voice, text: "Garden Fence 3" });
+      expect(stops).toEqual([]);
+      queue.enqueue({ ...voice, text: "Porch Lamp", priority: "helper_reply" });
+      expect(stops).toEqual(["In Porch Lamp: Garden Fence"]);
+      expect(ends).toMatchObject([{ text: "Garden Fence", playedChars: 6, interrupted: true }]);
+      await flushQueue(() => expect(queue.isSpeaking()).toBe(true));
+      queue.stopAll();
+      expect(ends.map((line) => line.text)).toEqual(["Garden Fence", "Porch Lamp"]);
+    });
+
+    it("lets an answer pass pending synthesis without dropping or replaying the other line", async () => {
+      const voice = call();
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "elevenlabs" });
+      const pending = Promise.withResolvers<{ url: string }>();
+      const played: string[] = [];
+      const queue = new VoiceNarrationQueue({
+        resolveConnection: () => fakeConnection,
+        startStreamSynthesis: async (_connection, _provider, payload) =>
+          payload.text === "Garden Fence" ? pending.promise : { url: payload.text },
+        createStreamPlayer: (url) => ({
+          kind: "stream",
+          play: async () => {
+            played.push(url);
+          },
+          stop: () => {},
+        }),
+      });
+      queue.enqueue({ ...voice, text: "Garden Fence" });
+      queue.enqueue({ ...voice, text: "Porch Lamp", speaker: "helper" });
+      await flushQueue(() => expect(played).toEqual(["Porch Lamp"]));
+      pending.resolve({ url: "Garden Fence" });
+      await flushQueue(() => expect(played).toEqual(["Porch Lamp", "Garden Fence"]));
+    });
+
+    it("preempts a stream once, saves its prefix before teardown and emits all stages", async () => {
+      const voice = call();
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "auto" });
+      const clips: AudioStub[] = [];
+      class AudioStub {
+        currentTime = 0;
+        duration = 4;
+        onplaying?: () => void;
+        ontimeupdate?: () => void;
+        play() {
+          clips.push(this);
+          return Promise.resolve();
+        }
+        pause() {}
+        removeAttribute() {}
+        load() {
+          this.currentTime = 0;
+        }
+      }
+      vi.stubGlobal("Audio", AudioStub);
+      const queue = new VoiceNarrationQueue({
+        resolveConnection: () => null,
+        synthesizeLocalKokoro: async () => ({ url: "blob:lamp" }),
+      });
+      queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
+      const stages: NarrationStage[] = [];
+      const ends: NarrationLineEnd[] = [];
+      queue.onLineEnd((line) => ends.push(line));
+      queue.onStage(() => {
+        throw new Error("Garden Fence");
+      });
+      const off = queue.onStage((stage) => stages.push(stage));
+      queue.enqueue({ ...voice, text: "Garden Fence" });
+      await flushQueue(() => expect(clips).toHaveLength(1));
+      expect(stages.at(-1)?.stage).toBe("player_requested");
+      const clip = clips[0]!;
+      clip.onplaying?.();
+      clip.currentTime = 2;
+      clip.ontimeupdate?.();
+      clip.onplaying?.();
+      clip.ontimeupdate?.();
+      queue.enqueue({ ...voice, text: "Porch Lamp", speaker: "helper" });
+      await flushQueue(() => expect(clips).toHaveLength(2));
+      expect(ends).toHaveLength(1);
+      expect(ends[0]).toMatchObject({ interrupted: true, playedChars: 6, text: "Garden Fence" });
+      const first = stages.filter((s) => s.lineId === "vn-1");
+      expect(first.map((s) => s.stage)).toEqual(NARRATION_STAGES);
+      expect(first[0]).toMatchObject({
+        priorityLane: "unsolicited_update",
+        backend: "local-kokoro",
+        queueDepth: 1,
+        fallbackReason: null,
+      });
+      expect(first.every((s) => Number.isFinite(s.atMs))).toBe(true);
+      off();
+      queue.stopAll();
+      expect(ends).toHaveLength(1);
+    });
+
+    it.each(["system", "elevenlabs"] as const)(
+      "frees %s on missing start and stalled completion",
+      async (provider) => {
+        vi.useFakeTimers();
+        const voice = call();
+        useVoiceModeStore.getState().updateSettings({ ttsProvider: provider });
+        const players: {
+          onstart?: () => void;
+          onboundary?: (event: { charIndex: number }) => void;
+          onplaying?: () => void;
+          onend?: () => void;
+          onended?: () => void;
+        }[] = [];
+        const stopped = vi.fn();
+        vi.stubGlobal("window", {
+          speechSynthesis: {
+            speak: (u: (typeof players)[number]) => players.push(u),
+            resume() {},
+            getVoices: () => [],
+            cancel: stopped,
+          },
+          setInterval,
+          clearInterval,
+        });
+        vi.stubGlobal(
+          "SpeechSynthesisUtterance",
+          class {
+            onboundary?: (event: { charIndex: number }) => void;
+          },
+        );
+        vi.stubGlobal(
+          "Audio",
+          class {
+            onplaying?: () => void;
+            play() {
+              players.push(this);
+              return Promise.resolve();
+            }
+            pause = stopped;
+            removeAttribute() {}
+            load() {}
+          },
+        );
+        const queue = new VoiceNarrationQueue({
+          playbackStartMs: 25,
+          playbackCompletionMs: 100,
+          resolveConnection: () => fakeConnection,
+          startStreamSynthesis: async () => ({ url: "blob:lamp" }),
+        });
+        queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
+        const stages: NarrationStage[] = [];
+        const ends: NarrationLineEnd[] = [];
+        queue.onStage((stage) => stages.push(stage));
+        queue.onLineEnd((end) => ends.push(end));
+        for (const text of ["Porch Lamp", "Garden Fence", "Porch Lamp 2"])
+          queue.enqueue({ ...voice, text });
+        await vi.advanceTimersByTimeAsync(24);
+        expect(players).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(players).toHaveLength(2);
+        expect(ends).toEqual([]);
+        players[1]!.onstart?.();
+        players[1]!.onboundary?.({ charIndex: 6 });
+        players[1]!.onplaying?.();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(players).toHaveLength(3);
+        expect(stopped).toHaveBeenCalledTimes(2);
+        expect(ends).toMatchObject([{ text: "Garden Fence", interrupted: true }]);
+        if (provider === "system") expect(ends[0]?.playedChars).toBe(6);
+        players[2]!.onstart?.();
+        players[2]!.onplaying?.();
+        players[2]!.onend?.();
+        players[2]!.onended?.();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(queue.isSpeaking()).toBe(false);
+        expect(
+          stages.filter((s) => s.stage === "player_ended").map((s) => s.fallbackReason),
+        ).toEqual(["playback_start_timeout", "playback_stalled", null]);
+        expect(vi.getTimerCount()).toBe(0);
+      },
+    );
+
+    it("falls back after four seconds when Kokoro never delivers the body", async () => {
+      vi.useFakeTimers();
+      const voice = call();
+      useVoiceModeStore.getState().updateSettings({ ttsProvider: "auto" });
+      vi.stubGlobal("fetch", async () => new Response(new ReadableStream()));
+      const stages: NarrationStage[] = [];
+      const queue = new VoiceNarrationQueue({
+        resolveConnection: () => null,
+        createSystemPlayer: () => ({ kind: "system", play: async () => {}, stop: () => {} }),
+      });
+      queue.setEnvironmentCapabilities({ localKokoroAvailable: true });
+      queue.onStage((stage) => stages.push(stage));
+      queue.enqueue({ ...voice, text: "Garden Fence" });
+      await vi.advanceTimersByTimeAsync(3999);
+      expect(stages.at(-1)?.stage).toBe("synthesis_requested");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stages.at(-1)).toMatchObject({
+        stage: "player_ended",
+        backend: "system",
+        fallbackReason: "kokoro_timeout",
+      });
+      useVoiceModeStore.getState().leaveThread(voice.threadKey);
+      queue.stopThread(voice.threadKey);
+    });
   });
 
   it("prefetches sentence N+1 while sentence N plays and serializes multi-thread speaker switches", async () => {
@@ -474,7 +753,19 @@ describe("VoiceNarrationQueue", () => {
       expect(h.probes).toEqual([1, 2]);
     });
 
-    it("asks once more in 60 s when Kokoro is off as Voice Mode starts, and stops once it is back", async () => {
+    it("lets a ready startup probe win the first line", async () => {
+      const key = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Porch Lamp" });
+      const h = createKokoroQueue({ probeAnswers: [true] });
+      say(h.queue, key, "Porch Lamp");
+      await flushQueue(() => expect(h.plays).toHaveLength(1));
+      expect(h.probes).toEqual([1]);
+      expect(h.systemSpoken).toEqual([]);
+      expect(h.kokoroCalls).toHaveLength(1);
+      h.plays[0]!.finish();
+      expect(KOKORO_REPROBE_MS).toBeLessThan(60_000);
+    });
+
+    it("asks once more promptly when Kokoro is off as Voice Mode starts, and stops once it is back", async () => {
       vi.useFakeTimers();
       const keyA = useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Hub" });
       useVoiceModeStore.getState().updateSettings({ ttsProvider: "auto" });
