@@ -45,6 +45,9 @@ function makeProjection(input: {
     readonly id: string;
     readonly role: string;
     readonly text: string;
+    readonly createdBy?: string;
+    readonly senderThreadId?: string;
+    readonly scheduledTaskId?: string;
   }>;
 }) {
   return {
@@ -532,6 +535,51 @@ describe("VoiceModeRuntime regressions", () => {
       runId: "run-2",
     });
     expect(harness.enqueueSpy.mock.calls.map(([item]) => item.text)).toEqual(["The lamps are on."]);
+  });
+
+  it("holds routine replies to agent messages and scheduled tasks, and speaks asks and trouble", async () => {
+    using harness = createTestHarness();
+    harness.setProjection(makeProjection({ turnItems: [] }));
+    useVoiceModeStore.getState().joinThread({ threadRef: refA, title: "Thread A" });
+    await using screen = await render(<VoiceModeRuntime drivers={harness.drivers} />);
+    const messages = [
+      { id: "m-agent", role: "user", text: "Status", createdBy: "agent", senderThreadId: "porch" },
+      { id: "m-task", role: "user", text: "Daily check", scheduledTaskId: "rain-daily" },
+      { id: "m-user", role: "user", text: "Is the fence done?", createdBy: "user" },
+    ];
+    const runs = [
+      { id: "run-agent", userMessageId: "m-agent", status: "running" },
+      { id: "run-task", userMessageId: "m-task", status: "running" },
+      { id: "run-user", userMessageId: "m-user", status: "running" },
+    ];
+    const reply = (id: string, runId: string, ordinal: number, text: string, streaming: boolean) =>
+      ({ id, type: "assistant_message", ordinal, text, streaming, runId }) as const;
+    const show = async (
+      ...turnItems: Parameters<typeof makeProjection>[0]["turnItems"][number][]
+    ) => {
+      harness.setProjection(makeProjection({ turnItems, runs, messages }));
+      await screen.rerender(<VoiceModeRuntime drivers={harness.drivers} />);
+    };
+    const spoken = () => harness.enqueueSpy.mock.calls.map(([item]) => item.text);
+
+    // Its first sentence is complete, but nothing plays while the gate waits for the rest.
+    await show(reply("a1", "run-agent", 2, "Filed the porch lamp checklist. Tests are", true));
+    expect(spoken()).toEqual([]);
+    await show(
+      reply("a1", "run-agent", 2, "Filed the porch lamp checklist. Tests are running.", false),
+    );
+    await show(reply("t1", "run-task", 3, "Nightly rain chart backup finished.", false));
+    expect(spoken()).toEqual([]);
+
+    await show(reply("t2", "run-task", 4, "The rain chart export fails on the last step.", false));
+    await show(reply("a2", "run-agent", 5, "Cedar posts are out. Switch to redwood?", false));
+    await show(reply("u1", "run-user", 6, "Yes, the fence is done.", false));
+    expect(spoken()).toEqual([
+      "The rain chart export fails on the last step.",
+      "Cedar posts are out.",
+      "Switch to redwood?",
+      "Yes, the fence is done.",
+    ]);
   });
 
   it("stops narration when the user starts talking, even without the barge-in flag (#22)", async () => {

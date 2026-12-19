@@ -13,11 +13,15 @@ import {
 } from "./assistant/callHelper/callHelperWords";
 import type { VoiceReplyStyle } from "./voiceModeStore";
 
+/** Bump on any wording change to the notes below, and keep the old notes in the legacy lists. */
+export const VOICE_FORMAT_CONTRACT_VERSION = "voice-format@2.0.0";
+
 // Each note is a standing note: it tells the agent the thread stays on a call for every turn that
 // follows, agent messages and reports from other threads included, until a user message arrives
 // without it. Agent-sent turns are built on T3's server, so the web cannot add a note to them.
+// Which other replies stay silent on a call is decided by `voiceReadoutGate`.
 const CALL_STATE =
-  "This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally.";
+  "This thread is on a live voice call: replies to the user, questions for the user, and anything not routine are read aloud. This holds until a user message arrives without this note; then the call is over; write normally.";
 const NEWS_IN_OWN_WORDS =
   "Tell news in your own words: what changed for the user, then what's next. Unless asked, never quote a report or say task titles, issue numbers, branch names, or commit ids.";
 const ACK_BEFORE_TOOLS =
@@ -43,6 +47,9 @@ export const DIRECT_AUDIO_PLAIN_PROMPT = "Listen to the attached voice clip and 
  * written out in full, never built from the constants above, so a wording change cannot drop one.
  */
 const LEGACY_VOICE_TEXT_HINTS: ReadonlyArray<string> = [
+  // Sent from the "own words" line until Dec 19, 2026, when only user-addressed replies became audible.
+  '[Voice call: This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. Tell news in your own words: what changed for the user, then what\'s next. Unless asked, never quote a report or say task titles, issue numbers, branch names, or commit ids. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Then answer in 1–3 short spoken sentences (under ~45 words), with no tables, bullet lists, bold, code, file paths, or recaps unless asked.]',
+  '[Voice call: This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. Tell news in your own words: what changed for the user, then what\'s next. Unless asked, never quote a report or say task titles, issue numbers, branch names, or commit ids. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Keep every reply concise, clear, and natural to hear spoken aloud, with no tables or code dumps unless asked.]',
   // Sent from #56 (Dec 15, 2026) until the "own words" line was added.
   '[Voice call: This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Then answer in 1–3 short spoken sentences (under ~45 words), with no tables, bullet lists, bold, code, file paths, or recaps unless asked.]',
   '[Voice call: This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Keep every reply concise, clear, and natural to hear spoken aloud, with no tables or code dumps unless asked.]',
@@ -51,6 +58,9 @@ const LEGACY_VOICE_TEXT_HINTS: ReadonlyArray<string> = [
   "[Voice call: keep your reply concise, clear, and natural to hear spoken aloud.]",
 ];
 const LEGACY_DIRECT_AUDIO_PROMPTS: ReadonlyArray<string> = [
+  // Sent from the "own words" line until Dec 19, 2026, when only user-addressed replies became audible.
+  'Listen to the attached voice clip. This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. Tell news in your own words: what changed for the user, then what\'s next. Unless asked, never quote a report or say task titles, issue numbers, branch names, or commit ids. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Then answer in 1–3 short spoken sentences (under ~45 words), with no tables, bullet lists, bold, code, file paths, or recaps unless asked.',
+  'Listen to the attached voice clip. This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. Tell news in your own words: what changed for the user, then what\'s next. Unless asked, never quote a report or say task titles, issue numbers, branch names, or commit ids. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Keep every reply concise, clear, and natural to hear spoken aloud, with no tables or code dumps unless asked.',
   // Sent from #56 (Dec 15, 2026) until the "own words" line was added.
   'Listen to the attached voice clip. This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Then answer in 1–3 short spoken sentences (under ~45 words), with no tables, bullet lists, bold, code, file paths, or recaps unless asked.',
   'Listen to the attached voice clip. This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Keep every reply concise, clear, and natural to hear spoken aloud, with no tables or code dumps unless asked.',
