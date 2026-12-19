@@ -1,14 +1,18 @@
 import { useAtomValue } from "@effect/atom-react";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { isIndefiniteSnooze, snoozeWakeLabel } from "@t3tools/client-runtime/state/thread-settled";
 import { RuntimeRequestId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, Var, msg, part, plural, useGT, useMessages } from "gt-react";
-import { ArrowLeftIcon, ChevronRightIcon, ClockIcon, ShieldAlertIcon } from "lucide-react";
-import { useRef, useState, type MouseEvent } from "react";
+import * as Schema from "effect/Schema";
+import { ArrowLeftIcon, ShieldAlertIcon } from "lucide-react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { cn, newMessageId } from "~/lib/utils";
 import { readThreadShell } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
@@ -17,6 +21,7 @@ import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
+import { useVoiceModeStore } from "~/voice-mode/voiceModeStore";
 import ChatMarkdown from "../ChatMarkdown";
 import { CardLinks } from "../design-area/CardLinks";
 import { WorkflowCardDesignArea } from "../design-area/WorkflowCardDesignArea";
@@ -27,20 +32,28 @@ import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { INTERACTIVE, opensFromBody, type DesignHandle } from "./cardDesign";
+import { nowMinuteAtom } from "./nowMinute";
+import { SnoozePresetMenu } from "./SnoozePresetMenu";
 import {
   ASK_BACK_CANCEL_REASON,
   cardDesignQuestion,
   cardHeading,
   clearsOnAskBack,
   formatAskBackMessage,
+  pruneWorkflowCardOverrides,
   reviseChoiceForNotes,
+  WORKFLOW_CARD_AWAKE,
   workflowDecisionCards,
+  type WorkflowCardOverrides,
   type WorkflowDecisionCard,
   type WorkflowDecisionChoice,
   type WorkflowDecisionGroups,
 } from "./workflowDecisionCards.logic";
 
 const EMPTY_GROUPS: WorkflowDecisionGroups = { active: [], batched: [], all: [] };
+const EMPTY_OVERRIDES: WorkflowCardOverrides = {};
+const OVERRIDES_KEY = "t3code:workflow-card-snooze:v1";
+const OverridesSchema = Schema.Record(Schema.String, Schema.String);
 // The confirm row and the note box keep their own jobs, plain text in them included.
 const CARD_CONTROLS = `${INTERACTIVE}, [data-card-controls]`;
 
@@ -106,6 +119,25 @@ function useAskOwnerThread(): WorkflowAskBackHandler {
   };
 }
 
+/**
+ * The user's own Snooze and Bring back now for decision cards, kept on this device by card key.
+ * Neither answers nor cancels the workflow run: the card only moves between Needs you and Snoozed.
+ */
+export function useWorkflowCardSnooze() {
+  const [overrides, setOverrides] = useLocalStorage(
+    OVERRIDES_KEY,
+    EMPTY_OVERRIDES,
+    OverridesSchema,
+  );
+  return {
+    overrides,
+    setOverrides,
+    wake: (key: string) => setOverrides((current) => ({ ...current, [key]: WORKFLOW_CARD_AWAKE })),
+    snooze: (key: string, snoozedUntil: string) =>
+      setOverrides((current) => ({ ...current, [key]: snoozedUntil })),
+  };
+}
+
 /** Live durable workflow decision cards for the active workflow-enabled environment. */
 export function useWorkflowDecisionCards(
   everything: ScopedThreadRef | null,
@@ -118,7 +150,27 @@ export function useWorkflowDecisionCards(
   const live = useEnvironmentQuery(
     targetEnvId ? serverEnvironment.workflowsLive({ environmentId: targetEnvId, input: {} }) : null,
   );
-  return targetEnvId ? workflowDecisionCards(targetEnvId, live.data) : EMPTY_GROUPS;
+  const minute = useAtomValue(nowMinuteAtom);
+  const voiceCallActive = useVoiceModeStore((state) => state.sessionOrder.length > 0);
+  const { overrides, setOverrides } = useWorkflowCardSnooze();
+  const groups = targetEnvId
+    ? workflowDecisionCards(targetEnvId, live.data, {
+        nowMs: toServerClock(targetEnvId, Date.parse(`${minute}Z`)),
+        voiceCallActive,
+        overrides,
+      })
+    : EMPTY_GROUPS;
+  const kept =
+    // Only a settled snapshot proves a card left; a reconnect gap must not drop stored choices.
+    targetEnvId !== null && live.data && live.isSuccess && !live.isPending
+      ? pruneWorkflowCardOverrides(overrides, targetEnvId, new Set(groups.all.map((c) => c.key)))
+      : overrides;
+  const stale = kept !== overrides;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes back to localStorage once a card leaves workflowsLive
+  useEffect(() => {
+    if (stale) setOverrides(kept);
+  }, [stale, kept, setOverrides]);
+  return groups;
 }
 
 /** Active durable decision cards shown in Needs you. */
@@ -129,6 +181,7 @@ export function WorkflowDecisionCardList({
   onAnswer,
   onAskBack,
   onCancelCard,
+  onSnooze,
   design,
 }: {
   readonly cards: ReadonlyArray<WorkflowDecisionCard>;
@@ -137,6 +190,8 @@ export function WorkflowDecisionCardList({
   readonly onAnswer?: WorkflowAnswerHandler;
   readonly onAskBack?: WorkflowAskBackHandler;
   readonly onCancelCard?: WorkflowCancelCardHandler;
+  /** Moves the card into Snoozed until `snoozedUntil`; the run keeps waiting. */
+  readonly onSnooze?: (card: WorkflowDecisionCard, snoozedUntil: string) => void;
   /** Shares one open Design Area with the other Needs you cards. */
   readonly design?: (key: string) => DesignHandle;
 }) {
@@ -144,7 +199,10 @@ export function WorkflowDecisionCardList({
   return (
     <>
       {cards.map((card) => {
-        const handle = design ? { design: design(card.key) } : {};
+        const handle = {
+          ...(design ? { design: design(card.key) } : {}),
+          ...(onSnooze ? { onSnooze: (until: string) => onSnooze(card, until) } : {}),
+        };
         return onAnswer ? (
           <WorkflowDecisionCardSurface
             key={card.key}
@@ -164,64 +222,50 @@ export function WorkflowDecisionCardList({
   );
 }
 
-/** Quiet-hours / voice-call Focus Shield tray: calm collapsible group right below Needs you. */
-export function WorkflowBatchedDecisions({
-  cards,
-  canAnswer,
-  canCancel,
-  onAnswer,
-  onAskBack,
-  onCancelCard,
+/** A decision card waiting in Snoozed: when it comes back, Bring back now, and the card on open. */
+export function SnoozedWorkflowCardRow({
+  card,
+  onWake,
 }: {
-  readonly cards: ReadonlyArray<WorkflowDecisionCard>;
-  readonly canAnswer?: boolean;
-  readonly canCancel?: boolean;
-  readonly onAnswer?: WorkflowAnswerHandler;
-  readonly onAskBack?: WorkflowAskBackHandler;
-  readonly onCancelCard?: WorkflowCancelCardHandler;
+  readonly card: WorkflowDecisionCard;
+  readonly onWake: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
+  const now = `${useAtomValue(nowMinuteAtom)}:00.000Z`;
   const [open, setOpen] = useState(false);
-  if (cards.length === 0) return null;
+  const heading = cardHeading(card);
+  const until = card.hold?.until ?? null;
+  const back =
+    until === null
+      ? gt`After this call`
+      : isIndefiniteSnooze(until)
+        ? gt`Until you bring it back`
+        : gt`Back in ${snoozeWakeLabel(until, { now }, m)}`;
   return (
-    <div className="px-2 pt-1 text-xs" data-workflow-batched-decisions>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset"
-      >
-        <ClockIcon aria-hidden className="size-3.5" />
-        <T>Saved for later</T>
-        <span aria-hidden>·</span>
-        <span className="tabular-nums">{cards.length}</span>
-        <ChevronRightIcon
-          aria-hidden
-          className={cn(
-            "size-3.5 transition-transform motion-reduce:transition-none",
-            open && "rotate-90",
-          )}
-        />
-      </button>
+    <li className="flex flex-col rounded-md px-1 py-1" data-snoozed-workflow-card={card.runId}>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="min-w-0 flex-1 cursor-pointer rounded-sm text-start outline-none focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset"
+        >
+          <span className="block truncate text-foreground/85 hover:underline">
+            {heading.owner ? `${heading.owner} · ${heading.title}` : heading.title}
+          </span>
+          <span className="block text-muted-foreground">{back}</span>
+        </button>
+        <InlineButton tone="muted" onClick={onWake}>
+          <T>Bring back now</T>
+        </InlineButton>
+      </div>
       {open ? (
-        <div className="flex flex-col gap-2 pt-1 pb-1">
-          {cards.map((card) =>
-            onAnswer ? (
-              <WorkflowDecisionCardSurface
-                key={card.key}
-                card={card}
-                canAnswer={canAnswer ?? true}
-                {...(canCancel === undefined ? {} : { canCancel })}
-                onAnswer={onAnswer}
-                {...(onAskBack ? { onAskBack } : {})}
-                {...(onCancelCard ? { onCancelCard } : {})}
-              />
-            ) : (
-              <WorkflowDecisionCardView key={card.key} card={card} />
-            ),
-          )}
+        <div className="pt-1">
+          <WorkflowDecisionCardView card={card} />
         </div>
       ) : null}
-    </div>
+    </li>
   );
 }
 
@@ -229,9 +273,11 @@ export function WorkflowBatchedDecisions({
 export function WorkflowDecisionCardView({
   card,
   design,
+  onSnooze,
 }: {
   readonly card: WorkflowDecisionCard;
   readonly design?: DesignHandle;
+  readonly onSnooze?: (snoozedUntil: string) => void;
 }) {
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(card.environmentId),
@@ -262,6 +308,7 @@ export function WorkflowDecisionCardView({
         return null;
       }}
       {...(design ? { design } : {})}
+      {...(onSnooze ? { onSnooze } : {})}
       onAnswer={async (input) => {
         const result = await answer({ environmentId: card.environmentId, input });
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -281,6 +328,7 @@ export function WorkflowDecisionCardSurface({
   onAnswer,
   onAskBack,
   onCancelCard,
+  onSnooze,
   design: shared,
 }: {
   readonly card: WorkflowDecisionCard;
@@ -289,6 +337,7 @@ export function WorkflowDecisionCardSurface({
   readonly onAnswer: WorkflowAnswerHandler;
   readonly onAskBack?: WorkflowAskBackHandler;
   readonly onCancelCard?: WorkflowCancelCardHandler;
+  readonly onSnooze?: (snoozedUntil: string) => void;
   readonly design?: DesignHandle;
 }) {
   const gt = useGT();
@@ -300,7 +349,7 @@ export function WorkflowDecisionCardSurface({
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
-  // Outside Needs you, such as Saved for later, the card keeps its own open state.
+  // Outside Needs you, such as in Snoozed, the card keeps its own open state.
   const [ownOpen, setOwnOpen] = useState<HTMLElement | null>(null);
   const [showFullWhileOpen, setShowFullWhileOpen] = useState(false);
   const titleButton = useRef<HTMLButtonElement>(null);
@@ -465,6 +514,15 @@ export function WorkflowDecisionCardSurface({
             <p className="font-medium break-words">{heading.title}</p>
           )}
         </div>
+        {onSnooze && !sidebarCollapsed ? (
+          <SnoozePresetMenu
+            environmentId={card.environmentId}
+            onSnooze={(until) => {
+              if (isDesignOpen) closeDesign();
+              onSnooze(until);
+            }}
+          />
+        ) : null}
         {card.ownerThread && !sidebarCollapsed ? (
           <InlineButton
             tone="muted"

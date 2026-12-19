@@ -45,8 +45,20 @@ export interface WorkflowDecisionCard {
   readonly links: ReadonlyArray<{ readonly label: string; readonly url: string }>;
   readonly looks: ReadonlyArray<Look> | null;
   readonly batching: WorkflowDecisionBatching | null;
-  readonly isBatched: boolean;
+  /** Why the card waits in Snoozed: until an ISO time (maybe indefinite), or `null`: this call. */
+  readonly hold: { readonly until: string | null } | null;
   readonly rejectedAttempts: number;
+}
+
+/** The user's own choice per card key: brought back (`"awake"`) or snoozed until an ISO time. */
+export type WorkflowCardOverrides = Readonly<Record<string, string>>;
+
+export const WORKFLOW_CARD_AWAKE = "awake";
+
+export interface WorkflowWakeContext {
+  readonly nowMs: number;
+  readonly voiceCallActive: boolean;
+  readonly overrides?: WorkflowCardOverrides;
 }
 
 export interface WorkflowDecisionGroups {
@@ -111,22 +123,67 @@ function resolveLooks(
   return looks;
 }
 
-/** Converts live workflow questions into normalized decision cards, oldest first. */
+/**
+ * Whether a card waits in Snoozed right now. The user's own choice wins; otherwise a quiet-hours
+ * card waits until its `queuedUntil`, and a card held for a call waits while a call is on.
+ */
+function workflowCardHold(
+  key: string,
+  batching: WorkflowDecisionBatching | null,
+  { nowMs, voiceCallActive, overrides }: WorkflowWakeContext,
+): WorkflowDecisionCard["hold"] {
+  const override = overrides?.[key];
+  if (override !== undefined) {
+    return override !== WORKFLOW_CARD_AWAKE && Date.parse(override) > nowMs
+      ? { until: override }
+      : null;
+  }
+  if (batching === null || batching.urgent || !(batching.quietHours || batching.duringVoiceCall)) {
+    return null;
+  }
+  if (batching.queuedUntil !== null) {
+    const wakeMs = Date.parse(batching.queuedUntil);
+    if (Number.isFinite(wakeMs)) return wakeMs > nowMs ? { until: batching.queuedUntil } : null;
+  }
+  return batching.duringVoiceCall && voiceCallActive ? { until: null } : null;
+}
+
+/** Keeps overrides only for cards still live in this environment; the same map if none left. */
+export function pruneWorkflowCardOverrides(
+  overrides: WorkflowCardOverrides,
+  environmentId: EnvironmentId,
+  liveKeys: ReadonlySet<string>,
+): WorkflowCardOverrides {
+  const prefix = `${environmentId}\u0000`;
+  const stale = Object.keys(overrides).filter(
+    (key) => key.startsWith(prefix) && !liveKeys.has(key),
+  );
+  if (stale.length === 0) return overrides;
+  const kept = { ...overrides };
+  for (const key of stale) delete kept[key];
+  return kept;
+}
+
+/**
+ * Converts live workflow questions into normalized decision cards, oldest first. Without a wake
+ * context (Call Helper's board, which only runs during a call) the clock is now and a call is on.
+ */
 export function workflowDecisionCards(
   environmentId: EnvironmentId,
   snapshot: Pick<WorkflowRunsSnapshot, "runs" | "questions"> | null | undefined,
+  wake: WorkflowWakeContext = { nowMs: Date.now(), voiceCallActive: true },
 ): WorkflowDecisionGroups {
   if (!snapshot || snapshot.questions.length === 0) {
     return { active: [], batched: [], all: [] };
   }
   const runById = new Map<string, WorkflowRun>(snapshot.runs.map((run) => [run.runId, run]));
   const all = snapshot.questions
-    .map((question): WorkflowDecisionCard => toCard(environmentId, question, runById))
+    .map((question): WorkflowDecisionCard => toCard(environmentId, question, runById, wake))
     .toSorted((a, b) => a.askedAt.localeCompare(b.askedAt));
   const active: WorkflowDecisionCard[] = [];
   const batched: WorkflowDecisionCard[] = [];
   for (const card of all) {
-    if (card.isBatched) batched.push(card);
+    if (card.hold !== null) batched.push(card);
     else active.push(card);
   }
   return { active, batched, all };
@@ -148,6 +205,7 @@ function toCard(
   environmentId: EnvironmentId,
   question: WorkflowQuestion,
   runById: ReadonlyMap<string, WorkflowRun>,
+  wake: WorkflowWakeContext,
 ): WorkflowDecisionCard {
   const view = readWorkflowQuestion(question);
   const run = runById.get(question.runId);
@@ -198,13 +256,12 @@ function toCard(
     (run && run.title !== view.title ? nonEmptyString(run.title) : null);
 
   const batching = parseBatching(recordField(data, "batching"));
-  const isBatched =
-    batching !== null && !batching.urgent && (batching.quietHours || batching.duringVoiceCall);
+  const key = `${environmentId}\u0000${question.runId}\u0000${question.name}`;
   const rawRejected = recordField(data, "rejectedAttempts");
   const rejectedAttempts = Array.isArray(rawRejected) ? rawRejected.length : 0;
 
   return {
-    key: `${environmentId}\u0000${question.runId}\u0000${question.name}`,
+    key,
     environmentId,
     runId: question.runId,
     waitName: question.name,
@@ -221,7 +278,7 @@ function toCard(
     links: parseCardLinks(recordField(question.request, "links")),
     looks: resolveLooks(choices, clickOnly),
     batching,
-    isBatched,
+    hold: workflowCardHold(key, batching, wake),
     rejectedAttempts,
   };
 }
