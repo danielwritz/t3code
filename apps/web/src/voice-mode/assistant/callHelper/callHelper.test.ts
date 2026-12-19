@@ -213,6 +213,189 @@ describe("call helper", () => {
     expect(call.opened).toEqual(["kites"]);
   });
 
+  it("opens an unlisted waiting card owner by its short spoken title", async () => {
+    const ownerTitle = "💡 Porch Lamp Lead (Build)";
+    const call = setup(['{open "Porch Lamp Lead"} Here it is.'], [], [], {
+      decisionCards: () => [
+        {
+          id: "finish",
+          title: "Choose a finish",
+          taskDetails: "Brass or copper?",
+          ownerThreadId: "lamp",
+          ownerTitle,
+        },
+      ],
+    });
+    const reply = await call.say("Take me to whatever's blocking that fix");
+    expect(call.contexts[0]).toContain(ownerTitle);
+    expect(reply.speech).toBe("Here it is.");
+    expect(call.opened).toEqual(["lamp"]);
+  });
+
+  it("opens a thread only the hub can find without a spoken title", async () => {
+    const fence = { threadId: "fence", title: "Garden Fence" };
+    const call = setup(['{open "Garden Fence"} Here it is.'], [], [], {
+      findThread: (name) => (name === fence.title ? fence : undefined),
+    });
+    await call.say("Take me there");
+    expect(call.opened).toEqual(["fence"]);
+  });
+
+  it("opens a unique decorated title and asks before choosing between two", async () => {
+    const listed = [{ threadId: "lamp", title: "💡 Porch-Lamp Lead (Build)" }];
+    const open = '{open "porch lamp lead"} Here it is.';
+    const pick = '{open "Porch Lamp Lead (Paint Shop)"} Here it is.';
+    const call = setup([open, open, pick], [], listed);
+    await call.say("Open that thread");
+    expect(call.opened).toEqual(["lamp"]);
+
+    listed.push({ threadId: "paint", title: "Porch Lamp Lead (Paint Shop)" });
+    expect(threadNamed(listed, "Porch Lamp Lead")).toBe("unclear");
+    expect((await call.say("Show me that one")).speech).toContain("Which one");
+    expect(call.opened).toEqual(["lamp"]);
+    await call.say("The paint shop one");
+    expect(call.opened).toEqual(["lamp", "paint"]);
+  });
+
+  it.each([
+    "Paint Shop",
+    "first",
+    "second",
+    "other",
+    "the second one",
+    "The paint shop one, please",
+    "Paint shop please",
+    "Uh, the paint shop one",
+    "Paint Shop, yeah",
+    "Go with paint shop",
+    "That one please",
+    "That's the one",
+    "Number two",
+    "Um, okay, I mean the paint shop one, please",
+  ])("accepts the choice '%s' only after the helper asks", (words) => {
+    const title = "Porch Lamp Lead (Paint Shop)";
+    const open = `{open "${title}"} Here it is.`;
+    const names = ["Porch Lamp Lead (Build)", title];
+    expect(readReply(open, words, { afterAsk: true, names }).tags).toHaveLength(1);
+    expect(readReply(open, words, { afterAsk: false, names }).tags).toEqual([]);
+  });
+
+  it("keeps a choice across a pause without opening on the unfinished words", async () => {
+    const paint = { threadId: "paint", title: "Porch Lamp Lead (Paint Shop)" };
+    const call = setup(
+      ["{ask} Which one?", "{quiet}", `{open "${paint.title}"} Here it is.`],
+      [],
+      [paint],
+    );
+    await call.say("Take me there");
+    await call.say("Uh, the");
+    expect(call.opened).toEqual([]);
+    await call.say("paint shop one, please");
+    expect(call.opened).toEqual(["paint"]);
+  });
+
+  it("rejects questions, refusals and filler alone even after an offer", () => {
+    const names = ["Porch Lamp Lead (Build)", "Porch Lamp Lead (Paint Shop)"];
+    const open = '{open "Porch Lamp Lead (Paint Shop)"} Here it is.';
+    for (const words of [
+      "Not Paint Shop",
+      "Paint Shop?",
+      "Which one is Paint Shop",
+      "No",
+      "Not that one",
+      "Wait",
+      "Yes, but don't open it",
+      "The second one is broken",
+      "Do it?",
+      "Um, yeah?",
+      "Uh, um",
+      "Just",
+    ]) {
+      expect(readReply(open, words, { afterAsk: true, names }).tags, words).toEqual([]);
+    }
+    expect(readReply(open, "Yes", { afterAsk: true, names: [] }).tags).toEqual([]);
+  });
+
+  it.each([
+    "Yes",
+    "Yeah, do it",
+    "Do it",
+    "Go for it",
+    "Yeah sure",
+    "Please do",
+    "Please do it",
+    "Absolutely",
+  ])("opens a hub thread after the caller answers '%s' to an offer", async (answer) => {
+    const fence = { threadId: "fence", title: "Garden Fence" };
+    const ask = "{ask} Should I open Garden Fence?";
+    const call = setup([ask, '{open "Garden Fence"} Here it is.'], [], [], {
+      findThread: (name) => (name === fence.title ? fence : undefined),
+    });
+    await call.say("Where are we on Garden Fence?");
+    expect(call.opened).toEqual([]);
+    await call.say(answer);
+    expect(call.opened).toEqual(["fence"]);
+  });
+
+  it("looks up the full screen and history titles when only those resolve", async () => {
+    const lamp = { threadId: "lamp", title: "💡 Porch Lamp" };
+    const paint = { threadId: "paint", title: "Paint Shop (Build)" };
+    const call = setup(['{open "Porch Lamp"} Here.', '{open "Paint Shop"} Here.'], [], [], {
+      screen: () => ({ title: lamp.title, front: true }),
+      screenHistory: () => [paint.title],
+      findThread: (name) => [lamp, paint].find((t) => t.title === name),
+    });
+    await call.say("Show me that one");
+    await call.say("Open it");
+    expect(call.opened).toEqual(["lamp", "paint"]);
+  });
+
+  it("refuses unsolicited, negated and invented opens even after a question", () => {
+    const input = { afterAsk: true, names: ["Porch Lamp"] };
+    const open = '{open "Porch Lamp"} Here it is.';
+    for (const words of [
+      "Don't take me there",
+      "Don’t open Porch Lamp",
+      "Never switch to Porch Lamp",
+      "Do not open it",
+      "Don't go there",
+      "Never pull that one up",
+      "What's happening there?",
+      "There we go, thanks",
+      "Where are we on Porch Lamp?",
+    ]) {
+      const reply = readReply(open, words, input);
+      expect(reply.tags, words).toEqual([]);
+      expect(reply.openDropped, words).toBeDefined();
+    }
+    expect(readReply(open, "Porch Lamp", input).tags).toHaveLength(1);
+    const long = open + " More.".repeat(SPOKEN_WORD_LIMIT);
+    expect(readReply(long, "Don't open it", input).tags).toEqual([]);
+    const unknown = readReply('{open "Nonexistent Thread"} Here it is.', "Take me there", input);
+    expect(unknown.openDropped?.name).toBe("Nonexistent Thread");
+  });
+
+  it("accepts contextual directions for a known title without repeating its decorations", () => {
+    const input = { afterAsk: false, names: ["💡 Porch-Lamp Lead (Build)"] };
+    const open = '{open "Porch Lamp Lead"} Here it is.';
+    for (const words of [
+      "Navigate to it",
+      "Head to it",
+      "Send us to it",
+      "Put me on it",
+      "Go there",
+      "Can you go there?",
+      "Let's go there",
+      "Bring it up",
+      "Pull that one up",
+      "Switch over to it",
+      "Jump over to that thread",
+      "Why not open it?",
+    ]) {
+      expect(readReply(open, words, input).tags, words).toHaveLength(1);
+    }
+  });
+
   it("sends to and opens a busy thread in another project by its name", async () => {
     const listed: CallHelperThread[] = [
       { threadId: "garden", title: "Garden plan" },

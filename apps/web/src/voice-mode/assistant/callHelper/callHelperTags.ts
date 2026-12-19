@@ -1,5 +1,6 @@
 // Fork-only: reads the call helper's curly tags, as the Call Lab does. The server hands back the
 // model's own text, so a later change to these rules needs no new server.
+import { isQuestion } from "./callHelperWords";
 
 /** "hard": stop the thread now, then send. "soft": send; it reads the words at its next chance. */
 export type Steer = "hard" | "soft";
@@ -130,8 +131,20 @@ export function isTaskReadoutAsk(utterance: string): boolean {
 }
 
 const ASK_TO_SEE =
-  /\b(open|show|take (?:me|us)|bring (?:me|us|up)|pull up|go (?:back )?to|switch to|jump to|let me see|can i see|look at)\b/i;
-const OPEN_WORDS = /\b(open|show|take me|go to|switch to|bring up|pull up|look at)\b/i;
+  /\b(?:open|show|take (?:me|us)|bring (?:me|us)|(?:bring|pull) (?:(?:it|that(?: one)?) )?up|go (?:back to|(?:over )?there)|(?:go|switch|jump) (?:over )?to|let me see|can i see|look at|navigate to|head to|send (?:me|us) to|put (?:me|us) (?:on|in))\b/i;
+const NEGATED_OPEN_GUARD = new RegExp(
+  String.raw`\b(?:don['’]?t|never|(?<!why )not)(?: (?:please|just|ever|want to))? ${ASK_TO_SEE.source}`,
+  "i",
+);
+/** A plain yes to an offer, with nothing else asked. */
+const YES_WORD = String.raw`(yes|yeah|yep|sure|ok(ay)?|please|do it|go ahead|go for it|start it|i want (it|that))`;
+export const SAYS_YES = new RegExp(String.raw`^\W*${YES_WORD}(\W+${YES_WORD})*[\s.!,]*$`, "i");
+const OPEN_YES = new RegExp(String.raw`\b(?:please do(?: it)?|absolutely|${YES_WORD})\b`);
+const OPEN_FILLER = `(?:uh|um|so|just|${OPEN_YES.source})`;
+const OPEN_PREFIX = new RegExp(`^(?:${OPEN_FILLER}(?: |$))+`);
+const OPEN_SUFFIX = new RegExp(`(?: ${OPEN_FILLER})+$`);
+const OPEN_CHOICE =
+  /^(?:(?:the )?(?:first|second|third|other|last)(?: one)?|that one|that s the one|number (?:one|two|three|[1-3]))$/;
 const BACK_TO_EVERYTHING_GUARD = /\b(?:back|return)\s+to\s+everything\b/i;
 const NEGATED_BACK_GUARD =
   /\b(?:don't|dont|do\s+not|never|not)\s+(?:go|take\s+(?:me|us)|bring\s+(?:me|us)|put\s+(?:me|us)|switch|jump|flip|head|return)\s+back\b/i;
@@ -168,12 +181,37 @@ const near = (a: string, b: string) => {
   );
 };
 const soundsNamed = (name: string, utterance: string) => {
-  if (!OPEN_WORDS.test(utterance)) return false;
   const said = wordsOf(utterance);
   return wordsOf(name)
     .filter((w) => w !== "thread")
     .some((w) => said.some((u) => near(w, u)));
 };
+
+const titleWords = (s: string) => (s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(" ");
+
+/** A spoken title may omit decorations and a trailing project label. */
+export function matchesOpenTitle(title: string, name: string): boolean {
+  if (title.toLowerCase() === name.toLowerCase()) return true;
+  const key = titleWords(name);
+  return (
+    key !== "" &&
+    (titleWords(title) === key || titleWords(title.replace(/\s*\([^()]*\)\s*$/, "")) === key)
+  );
+}
+
+/** A choice can be just the project label, as in "the paint shop one". */
+function answersOpen(name: string, words: string): boolean {
+  if (words.includes("?") || /\b(?:no|nope|never|not|don['’]?t)\b/i.test(words)) return false;
+  const spoken = titleWords(words);
+  const answer = spoken.replace(OPEN_PREFIX, "").replace(OPEN_SUFFIX, "");
+  // The question detector treats a leading "do" as a question, even in "Do it".
+  if (!answer) return OPEN_YES.test(spoken);
+  if (isQuestion(words)) return false;
+  const choice = answer.replace(/^(?:go with|i mean) /, "");
+  if (OPEN_CHOICE.test(choice) || matchesOpenTitle(name, choice)) return true;
+  const part = choice.replace(/^the /, "").replace(/ one$/, "");
+  return part !== "" && ` ${titleWords(name)} `.includes(` ${part} `);
+}
 
 export interface HelperRead {
   readonly tags: HelperTag[];
@@ -189,7 +227,8 @@ export interface HelperRead {
 /**
  * The reply as the call uses it. An open stands only when the words ask to see something and it
  * names a thread that exists, or one word of the name sounds like the user's. After the helper's
- * own "which one?", a bare name opens. `{back}` stands only when the words ask to go back.
+ * own question, a short name, choice or confirmation can open a known thread.
+ * `{back}` stands only when the words ask to go back.
  */
 const WORK_TAG_KINDS = new Set(["work-new", "work-in", "work-same", "resume", "stop"]);
 
@@ -199,6 +238,7 @@ export function readReply(
   input: {
     readonly afterAsk: boolean;
     readonly names: ReadonlyArray<string>;
+    readonly canOpen?: (name: string) => boolean;
     readonly hasWaitingTask?: boolean;
   },
 ): HelperRead {
@@ -212,12 +252,17 @@ export function readReply(
     isTaskReadoutAsk(utterance)
       ? TASK_READOUT_WORD_LIMIT
       : SPOKEN_WORD_LIMIT;
-  if (speech.split(/\s+/).length > wordLimit) return { tags: all, speech, guard: "too long" };
-  const asked = (name: string) =>
-    input.afterAsk ||
-    (ASK_TO_SEE.test(utterance) &&
-      (input.names.some((n) => n.toLowerCase() === name.toLowerCase()) ||
-        soundsNamed(name, utterance)));
+  const words = utterance.replace(/\s+/g, " ").trim();
+  const asked = (name: string) => {
+    if (!name || NEGATED_OPEN_GUARD.test(words)) return false;
+    const explicit = ASK_TO_SEE.test(words);
+    if (!explicit && !(input.afterAsk && answersOpen(name, words))) return false;
+    return (
+      input.names.some((title) => matchesOpenTitle(title, name)) ||
+      input.canOpen?.(name) ||
+      (explicit && soundsNamed(name, words))
+    );
+  };
   const wantsBack = askedToGoBack(utterance);
   const tags = all.filter(
     (tag) => (tag.kind !== "open" || asked(tag.ref)) && (tag.kind !== "back" || wantsBack),
@@ -238,5 +283,6 @@ export function readReply(
       backDropped: { claimed: speech },
     };
   }
+  if (speech.split(/\s+/).length > wordLimit) return { tags, speech, guard: "too long" };
   return { tags, speech };
 }
