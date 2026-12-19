@@ -1,0 +1,40 @@
+{
+  "image": "desktop-needs.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "tabs": {
+      "x": 896,
+      "y": 8,
+      "w": 262.03,
+      "h": 28
+    },
+    "needs": {
+      "x": 939.36,
+      "y": 8,
+      "w": 119.44,
+      "h": 28
+    },
+    "cards": {
+      "x": 896,
+      "y": 57,
+      "w": 368,
+      "h": 116
+    }
+  },
+  "visibleText": "Porch Lamp\nAll\nNeeds you\n·\n2\nScheduled\nGarden Fence\nSnooze\nOpen thread\nA plan is ready for you to approve.\nPaint Shop\nSnooze\nOpen thread\nPick the fence stain colour before the shop closes."
+}

@@ -1,0 +1,40 @@
+{
+  "image": "mobile.png",
+  "side": "after",
+  "viewport": "390x844",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "tabs": {
+      "x": 16,
+      "y": 6,
+      "w": 287.45,
+      "h": 32
+    },
+    "needs": {
+      "x": 61.84,
+      "y": 6,
+      "w": 131.92,
+      "h": 32
+    },
+    "cards": {
+      "x": 16,
+      "y": 57,
+      "w": 358,
+      "h": 116
+    }
+  },
+  "visibleText": "All\nNeeds you\n·\n2\nScheduled\nGarden Fence\nSnooze\nOpen thread\nA plan is ready for you to approve.\nPaint Shop\nSnooze\nOpen thread\nPick the fence stain colour before the shop closes."
+}
