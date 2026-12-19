@@ -13,6 +13,7 @@ import {
   VOICE_REPLY_MAX_WORDS,
   VOICE_SILENT_REPLY,
 } from "./voiceInstructions";
+import { isHoldOrUnfinished } from "./voiceEndpointing";
 import type { VoiceJobReceipt, VoiceJobView, VoiceSubject } from "./voiceInstructionsContext";
 
 function normalize(text: string): string {
@@ -26,32 +27,6 @@ function normalize(text: string): string {
 
 export function isSilentReply(reply: string): boolean {
   return reply.trim() === VOICE_SILENT_REPLY;
-}
-
-const HOLD_PHRASE =
-  /^(?:(?:um|uh|ok|okay|so|and) )*(?:hold on|hang on|wait|(?:wait|hang on|hold on) a (?:sec|second|moment|minute)|one sec|one second|just a (?:sec|second|moment)|give me a (?:sec|second|moment|minute)|let me think|let me see|let me finish|let me (?:read|look)(?: (?:through|at|over) (?:this|that|it))?(?: (?:a|for a) (?:sec|second|moment|minute))?|hmm+)$/;
-const TRAILING_HOLD = /\b(?:actually|no|um|uh|ok|okay) (?:wait|hold on|hang on)$/;
-const DANGLING_END =
-  /\b(?:and|but|so|or|because|um|uh|like|the|a|an|to|with|then|if|about|of|for|is|my|in|on|at|from|into|unless|until|than|actually)$|\b(?:actually|i) (?:meant|mean)$/;
-// Relative clauses like "the thread I was looking at" or "the one I was on" are complete.
-const COMPLETE_RELATIVE_END =
-  /\b(?:thread|screen|chat|view|page|one|what) (?:i|we) (?:was|were)(?: just)? (?:looking at|on)$/;
-// Asking for quiet or time, anywhere in a short turn: "stay quiet for now", "don't respond yet".
-const QUIET =
-  /^(?:(?:please|ok|okay|um|uh) )*(?:just )?(?:listen|stay quiet|be quiet|keep quiet|don't (?:respond|reply|answer|talk|say anything)|do not (?:respond|reply|answer))\b|\bi need a (?:sec|second|moment|minute)\b|^(?:hold on|hang on|wait)\b.*\b(?:while|still|i'm|i am)\b|\bi'm still (?:reading|thinking|looking|working)\b/;
-
-/** True when the user asked for time or stopped mid-sentence: the reply is silence. */
-export function isHoldOrUnfinished(utterance: string): boolean {
-  const raw = utterance.trim();
-  if (raw.length === 0) return true;
-  if (/(?:\.\.\.|…|-|—)$/.test(raw)) return true;
-  const text = normalize(raw);
-  return (
-    HOLD_PHRASE.test(text) ||
-    TRAILING_HOLD.test(text) ||
-    QUIET.test(text) ||
-    (!raw.endsWith("?") && DANGLING_END.test(text) && !COMPLETE_RELATIVE_END.test(text))
-  );
 }
 
 const ACTIVE_STATES = new Set<VoiceJobView["state"]>(["accepted", "running", "waiting"]);

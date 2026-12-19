@@ -1,6 +1,8 @@
 // Opt-in end-of-thought decisions from local transcript text. Off by default: the existing
 // silence plus stitch-hold path stays in charge, and no silence threshold is shortened here.
-import { isHoldOrUnfinished } from "./voiceInstructionsPolicy";
+
+/** Bump on any change to the hold, quiet or end-of-thought rules in this file. */
+export const ENDPOINTING_POLICY_VERSION = "endpointing@1.0.0";
 
 /** One utterance as the mic coordinator sees it. Every hint and commit is bound to all three. */
 export interface VoiceUtteranceRef {
@@ -94,8 +96,36 @@ const TRAILING_WORD = new RegExp(
     "um|uh|er|like|actually|i mean|i meant",
   ].join("|")})$`,
 );
-// Requests for quiet or time, anywhere in the clip; #44's `isHoldOrUnfinished` covers bare phrases.
-const QUIET = [
+// The one table of hold and quiet rules. `isHoldOrUnfinished` silences a helper reply;
+// `classifyThought` only holds the endpoint, so it adds the wider `QUIET_IN_CLIP` rules on top.
+const HOLD_PHRASE =
+  /^(?:(?:um|uh|ok|okay|so|and) )*(?:hold on|hang on|wait|(?:wait|hang on|hold on) a (?:sec|second|moment|minute)|one sec|one second|just a (?:sec|second|moment)|give me a (?:sec|second|moment|minute)|let me think|let me see|let me finish|let me (?:read|look)(?: (?:through|at|over) (?:this|that|it))?(?: (?:a|for a) (?:sec|second|moment|minute))?|hmm+)$/;
+const TRAILING_HOLD = /\b(?:actually|no|um|uh|ok|okay) (?:wait|hold on|hang on)$/;
+const DANGLING_END =
+  /\b(?:and|but|so|or|because|um|uh|like|the|a|an|to|with|then|if|about|of|for|is|my|in|on|at|from|into|unless|until|than|actually)$|\b(?:actually|i) (?:meant|mean)$/;
+// Relative clauses like "the thread I was looking at" or "the one I was on" are complete.
+const COMPLETE_RELATIVE_END =
+  /\b(?:thread|screen|chat|view|page|one|what) (?:i|we) (?:was|were)(?: just)? (?:looking at|on)$/;
+// Asking for quiet or time, anywhere in a short turn: "stay quiet for now", "don't respond yet".
+const QUIET_TURN =
+  /^(?:(?:please|ok|okay|um|uh) )*(?:just )?(?:listen|stay quiet|be quiet|keep quiet|don't (?:respond|reply|answer|talk|say anything)|do not (?:respond|reply|answer))\b|\bi need a (?:sec|second|moment|minute)\b|^(?:hold on|hang on|wait)\b.*\b(?:while|still|i'm|i am)\b|\bi'm still (?:reading|thinking|looking|working)\b/;
+
+/** True when the user asked for time or stopped mid-sentence: the reply is silence. */
+export function isHoldOrUnfinished(utterance: string): boolean {
+  const raw = utterance.trim();
+  if (raw.length === 0) return true;
+  if (/(?:\.\.\.|…|-|—)$/.test(raw)) return true;
+  const text = normalize(raw);
+  return (
+    HOLD_PHRASE.test(text) ||
+    TRAILING_HOLD.test(text) ||
+    QUIET_TURN.test(text) ||
+    (!raw.endsWith("?") && DANGLING_END.test(text) && !COMPLETE_RELATIVE_END.test(text))
+  );
+}
+
+// Requests for quiet or time, anywhere in the clip: wider than `QUIET_TURN`, endpoint only.
+const QUIET_IN_CLIP = [
   /^(?:(?:um|uh|ok|okay|so|and) )*(?:hold on|hang on|one sec|one second|just a (?:sec|second|moment))\b/,
   /^(?:(?:um|uh|ok|okay|so) )*wait\b.*\b(?:still|a (?:sec|second|moment|minute)|until|for me)\b/,
   /\b(?:don't|dont|do not) (?:respond|reply|answer|talk|speak|say anything|interrupt)\b/,
@@ -116,7 +146,8 @@ export function classifyThought(text: string): VoiceThoughtShape {
   const words = normalize(raw);
   if (words.length === 0 || TRAILING_MARK.test(raw) || TRAILING_WORD.test(words))
     return "unfinished";
-  if (QUIET.some((pattern) => pattern.test(words)) || isHoldOrUnfinished(raw)) return "pause";
+  if (QUIET_IN_CLIP.some((pattern) => pattern.test(words)) || isHoldOrUnfinished(raw))
+    return "pause";
   if (CORRECTION.test(words)) return "correction";
   return "complete";
 }
