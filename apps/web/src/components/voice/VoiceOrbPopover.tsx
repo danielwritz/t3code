@@ -16,7 +16,7 @@ import {
   VolumeXIcon,
   XIcon,
 } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -29,6 +29,12 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
 import { RecordingCardLine } from "./VoiceRecordingMark";
 import { AssistantDebuggerPanel } from "./AssistantDebuggerPanel";
+import {
+  assistantDebuggerPopoutSupported,
+  openAssistantDebuggerWindow,
+  setAssistantDebuggerInline,
+  useAssistantDebuggerStore,
+} from "./assistantDebuggerWindow";
 import { VoiceSettingsPopover } from "./VoiceSettingsPopover";
 import { VoiceSpeakerDot } from "./VoiceSpeakerDot";
 import type {
@@ -148,7 +154,8 @@ export function ThreadVoiceCard(props: {
   readonly screenSightDebug?: () => Promise<ScreenSightV2DebugResponse | null>;
 }) {
   const gt = useGT();
-  const [debuggerOpen, setDebuggerOpen] = useState(false);
+  const debuggerInline = useAssistantDebuggerStore((s) => s.inline);
+  const debuggerWindowed = useAssistantDebuggerStore((s) => s.popout !== null);
   const debuggerTriggerRef = useRef<HTMLButtonElement>(null);
   const session = useVoiceModeStore((s) => s.sessions[props.threadKey]);
   const sessionCount = useVoiceModeStore((s) => s.sessionOrder.length);
@@ -177,6 +184,18 @@ export function ThreadVoiceCard(props: {
   const liveWords = isMicTarget && Boolean(liveTranscript.trim() || liveTranscriptTentative.trim());
   const capturing = isMicTarget && (micPhase === "speech-detected" || pttActive);
   const errorText = (isMicTarget ? micError : null) || session.lastError;
+  const popOutDebugger = () => openAssistantDebuggerWindow(gt`Assistant debugger`);
+  // Its own window first, so it stays out of the way; inside the card when no window can open.
+  const pressDebugger = () => {
+    if (debuggerWindowed) void popOutDebugger();
+    else if (debuggerInline) setAssistantDebuggerInline(false);
+    else if (!assistantDebuggerPopoutSupported()) setAssistantDebuggerInline(true);
+    else {
+      void popOutDebugger().then((opened) => {
+        if (!opened) setAssistantDebuggerInline(true);
+      });
+    }
+  };
 
   return (
     <>
@@ -342,11 +361,13 @@ export function ThreadVoiceCard(props: {
                 ref={debuggerTriggerRef}
                 type="button"
                 size="icon-xs"
-                variant={debuggerOpen ? "secondary" : "ghost"}
-                data-assistant-debugger-trigger
-                aria-expanded={debuggerOpen}
+                variant={debuggerInline || debuggerWindowed ? "secondary" : "ghost"}
+                data-assistant-debugger-trigger={
+                  debuggerWindowed ? "window" : debuggerInline ? "inline" : "closed"
+                }
+                aria-expanded={debuggerInline}
                 aria-label={gt`Assistant debugger`}
-                onClick={() => setDebuggerOpen((open) => !open)}
+                onClick={pressDebugger}
               />
             }
             label={gt`Assistant debugger`}
@@ -383,12 +404,13 @@ export function ThreadVoiceCard(props: {
           ) : null}
         </span>
       </div>
-      {debuggerOpen ? (
+      {debuggerInline && !debuggerWindowed ? (
         <AssistantDebuggerPanel
           onClose={() => {
-            setDebuggerOpen(false);
+            setAssistantDebuggerInline(false);
             debuggerTriggerRef.current?.focus();
           }}
+          {...(assistantDebuggerPopoutSupported() ? { onPopOut: () => void popOutDebugger() } : {})}
           {...(props.screenSightDebug ? { fetchDebug: props.screenSightDebug } : {})}
           {...(props.screenSightControl ? { sendControl: props.screenSightControl } : {})}
         />
