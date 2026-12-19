@@ -1,4 +1,4 @@
-// Fork-only: Screen sight's rules for one turn (v1 Claude-only snapshot + v2 text-only helperLine
+// Fork-only: Screen sight's rules for one turn (v1 Claude/Codex snapshot + v2 text-only helperLine
 // and destination-guarded working-thread ref/keyframes). Everything takes its bridge, target and
 // clock as inputs, so tests use made-up windows.
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
@@ -28,28 +28,23 @@ import {
 } from "./screenSightBridge";
 
 /** Providers blocked regardless of flags (matches daemon `ALWAYS_BLOCKED_PROVIDERS`). */
-const ALWAYS_BLOCKED_PROVIDERS = [
-  "codex",
-  "jev",
-  "openai",
-  "openrouter",
-  "xai",
-  "cursor",
-  "opencode",
-];
+const ALWAYS_BLOCKED_PROVIDERS = ["jev", "openai", "openrouter", "xai", "cursor", "opencode"];
 
-/** Same list the v1 overlay refuses: a model name alone never makes a thread Claude. */
-const NOT_CLAUDE = ["antigravity", "gemini", ...ALWAYS_BLOCKED_PROVIDERS];
+/** Same list the v1 overlay refuses: a model name alone never makes a thread Claude or Codex. */
+const NOT_V1 = ["antigravity", "gemini", ...ALWAYS_BLOCKED_PROVIDERS];
+
+/** Driver kinds always allowed; a name match elsewhere never counts. */
+const ALLOWED_DRIVERS = new Set(["claudeagent", "codex"]);
 
 /** Local Gemini/Antigravity driver kinds permitted only when `allowLocalGemini` is true. */
 const LOCAL_GEMINI_DRIVERS = new Set(["antigravity", "gemini"]);
 
-/** Where a turn would go, and whether a v1 Claude-only picture may go with it. */
+/** Where a turn would go, and whether a v1 Claude/Codex picture may go with it. */
 export function screenSightDestination(
   modelSelection: Pick<ModelSelection, "instanceId" | "model"> | null | undefined,
   providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver">> | undefined,
-): { readonly destination: ScreenSightDestination | null; readonly claude: boolean } {
-  if (!modelSelection) return { destination: null, claude: false };
+): { readonly destination: ScreenSightDestination | null; readonly allowed: boolean } {
+  if (!modelSelection) return { destination: null, allowed: false };
   const provider = providers?.find((entry) => entry.instanceId === modelSelection.instanceId);
   const destination: ScreenSightDestination = {
     driverKind: provider ? String(provider.driver) : "",
@@ -59,12 +54,12 @@ export function screenSightDestination(
   const names = [destination.driverKind, destination.providerInstanceId, destination.modelId].map(
     (name) => name.toLowerCase(),
   );
-  const blocked = names.some((name) => NOT_CLAUDE.some((word) => name.includes(word)));
-  return { destination, claude: !blocked && destination.driverKind === "claudeAgent" };
+  const blocked = names.some((name) => NOT_V1.some((word) => name.includes(word)));
+  return { destination, allowed: !blocked && ALLOWED_DRIVERS.has(names[0] ?? "") };
 }
 
 /**
- * Flag-driven v2 destination guard (fail-closed): local Claude is always allowed, local
+ * Flag-driven v2 destination guard (fail-closed): Claude and Codex are always allowed, local
  * Antigravity/Gemini is allowed only when `allowLocalGemini` is true, and all else is blocked.
  */
 export function isScreenSightDestinationAllowed(
@@ -88,7 +83,7 @@ export function isScreenSightDestinationAllowed(
   if (mentionsGeminiFamily) {
     return allowLocalGemini && isLocalGeminiDriver;
   }
-  return drv === "claudeagent";
+  return ALLOWED_DRIVERS.has(drv);
 }
 
 const SCREEN_ASK =
@@ -203,13 +198,13 @@ export function keyframeAttachments(
   return accepted;
 }
 
-/** Spoken when the picture would have gone to a thread that is not Claude. */
-export const SCREEN_SIGHT_NOT_CLAUDE_LINE =
-  "No picture went to that thread. Screen sight only sends pictures to Claude threads, so ask in a Claude thread.";
+/** Spoken when the picture would have gone to a thread that is not Claude or Codex. */
+export const SCREEN_SIGHT_NOT_CLAUDE_OR_CODEX_LINE =
+  "No picture went to that thread. Screen sight only sends pictures to Claude or Codex threads, so ask in one of those.";
 
 /** Spoken when v2 blocks a destination while Gemini is also allowed. */
 export const SCREEN_SIGHT_NOT_ALLOWED_LINE =
-  "No clip went to that thread. Screen sight only sends clips to Claude or Gemini threads.";
+  "No clip went to that thread. Screen sight only sends clips to Claude, Codex, or Gemini threads.";
 
 const SCREEN_SIGHT_REF_BRACKET = /\[Screen\s+Sight\s+ref\b[^\]]*\]/gi;
 
@@ -241,8 +236,8 @@ function withoutScreenSightRef<T extends ScreenSightTurn>(turn: T): T {
   };
 }
 
-const SENT_TO_CLAUDE =
-  "It goes with the next job you send to a Claude thread. You never see the picture.";
+const SENT_TO_THREAD =
+  "It goes with the next job you send to a Claude or Codex thread. You never see the picture.";
 
 /** Sanitizes a v2 text-only helperLine: guarantees compact text and zero image/data-URL bytes. */
 export function sanitizeV2HelperLine(raw: string | null | undefined): string | null {
@@ -268,13 +263,13 @@ export function screenSightHelperLine(input: {
     return "[Screen sight is off on the screen marker. If the user wants their screen seen, tell them to press Alt+Shift+M or tap the right-edge tab.]";
   }
   if (asked) {
-    return `[Screen sight: the user asks you to look at their screen. A picture of their window is taken when you send the job. ${SENT_TO_CLAUDE}]`;
+    return `[Screen sight: the user asks you to look at their screen. A picture of their window is taken when you send the job. ${SENT_TO_THREAD}]`;
   }
   if (status.pendingCount > 0) {
     const ready = status.helperLine
       ? plainName(status.helperLine, 200)
       : `Screen snapshot ready: ${status.pendingCount} waiting`;
-    return `[${ready.replace(/^\[|\]$/g, "")}. ${SENT_TO_CLAUDE}]`;
+    return `[${ready.replace(/^\[|\]$/g, "")}. ${SENT_TO_THREAD}]`;
   }
   return null;
 }
@@ -551,7 +546,9 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
     if (!allowed || !destination) {
       const wanted = pending !== null || asked(text, false);
       if (wanted) {
-        notice(allowLocalGemini ? SCREEN_SIGHT_NOT_ALLOWED_LINE : SCREEN_SIGHT_NOT_CLAUDE_LINE);
+        notice(
+          allowLocalGemini ? SCREEN_SIGHT_NOT_ALLOWED_LINE : SCREEN_SIGHT_NOT_CLAUDE_OR_CODEX_LINE,
+        );
       }
       return withoutScreenSightRef(turn);
     }
@@ -620,14 +617,16 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
     notice: (text: string) => void,
     onCaptured: (event: ScreenSightCaptureEvent) => void,
   ): Promise<T> => {
-    const { destination, claude } = deps.target(turn);
+    const { destination, allowed } = deps.target(turn);
     const text = turn.input.message.text;
-    if (!claude || !destination) {
+    if (!allowed || !destination) {
       const wanted = asked(text, false);
       // Never holds the turn up: only tells the user when the marker is there and has something.
       void deps.bridge.status().then(
         (status) => {
-          if (status && (wanted || status.pendingCount > 0)) notice(SCREEN_SIGHT_NOT_CLAUDE_LINE);
+          if (status && (wanted || status.pendingCount > 0)) {
+            notice(SCREEN_SIGHT_NOT_CLAUDE_OR_CODEX_LINE);
+          }
         },
         () => {},
       );

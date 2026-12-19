@@ -616,8 +616,8 @@ export function VoiceSettingsPopover(props: {
                 label={gt`Screen sight`}
                 description={
                   settings.screenSightAllowLocalGemini
-                    ? gt`On a call, pictures and clips of your window go to Claude and Gemini threads, which send them to Anthropic and Google. Codex and other models never get them.`
-                    : gt`On a call, pictures and clips of your window go to Claude threads only, which send them to Anthropic. Other models never get them.`
+                    ? gt`On a call, pictures and clips of your window go to Claude, Codex, and Gemini threads, which send them to Anthropic, OpenAI, and Google. Other models never get them.`
+                    : gt`On a call, pictures and clips of your window go to Claude and Codex threads, which send them to Anthropic and OpenAI. Other models never get them.`
                 }
                 checked={settings.screenSight}
                 onCheckedChange={(checked) => updateSettings({ screenSight: checked })}
@@ -625,7 +625,7 @@ export function VoiceSettingsPopover(props: {
               {settings.screenSight ? (
                 <ToggleRow
                   label={gt`Allow Gemini threads`}
-                  description={gt`Gemini and Antigravity threads may get Screen sight clips too. They send them to Google's servers. Codex and other models stay blocked.`}
+                  description={gt`Gemini and Antigravity threads may get Screen sight clips too. They send them to Google's servers. Other models stay blocked.`}
                   checked={settings.screenSightAllowLocalGemini}
                   onCheckedChange={(checked) =>
                     updateSettings({ screenSightAllowLocalGemini: checked })
