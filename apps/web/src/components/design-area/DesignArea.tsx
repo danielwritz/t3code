@@ -466,16 +466,22 @@ export function QuestionDesign({
   const bigAt = big.question === question.id ? Math.min(big.at, bigItems.length - 1) : 0;
   const showBig = (at: number) => setBig({ question: question.id, at });
   const kind: Kind = model.received !== null ? "message" : looks.length > 0 ? "look" : "question";
+  const hasOptionText = model.options.some((option) => option.text !== null);
   const { offered, shown } = designViews({
     page: page !== undefined,
     browser: browser !== undefined,
     pictures: looks.length > 0,
     received: model.received !== null,
+    optionText: hasOptionText,
     narrow,
     saved: layout,
     picked: picked?.id === question.id ? picked.view : null,
   });
-  const fallbackLayout: Layout = offered.includes(layout) ? layout : "side";
+  const fallbackView: DesignView = offered.includes(layout)
+    ? layout
+    : offered.includes("side")
+      ? "side"
+      : (offered[0] ?? "side");
   const count = props.questions.length;
   const showNext = question.multiSelect || (!props.isLast && props.canAdvance);
   const showFooter = props.index > 0 || showNext || props.error !== null || props.onDismiss;
@@ -674,9 +680,11 @@ export function QuestionDesign({
                   <T>Page</T>
                 </Toggle>
               ) : null}
-              <Toggle value="side">
-                <T>Side by side</T>
-              </Toggle>
+              {offered.includes("side") ? (
+                <Toggle value="side">
+                  <T>Side by side</T>
+                </Toggle>
+              ) : null}
               {offered.includes("big") ? (
                 <Toggle value="big">
                   <T>One big</T>
@@ -697,11 +705,19 @@ export function QuestionDesign({
               onClick={() =>
                 setPicked({
                   id: question.id,
-                  view: shown === "browser" ? fallbackLayout : "browser",
+                  view: shown === "browser" ? fallbackView : "browser",
                 })
               }
             >
-              {shown === "browser" ? <T>Back to the options</T> : <T>Show the browser</T>}
+              {shown === "browser" ? (
+                fallbackView === "page" ? (
+                  <T>Back to the page</T>
+                ) : (
+                  <T>Back to the options</T>
+                )
+              ) : (
+                <T>Show the browser</T>
+              )}
             </Button>
           ) : null}
         </>
@@ -915,6 +931,7 @@ function OptionCard({
   const selected = design.selected.includes(option.value);
   return (
     <div
+      data-design-option-card=""
       className={cn(
         "flex h-full min-w-0 flex-col overflow-hidden rounded-xl border bg-card",
         selected ? "border-primary" : "border-border",
@@ -1173,6 +1190,7 @@ function CardBody({ design, compact = false }: { design: Design; compact?: boole
 
 function SideBySide({ design }: { design: Design }) {
   const shownOnly = design.looks.length > 0 && design.looks.every((look) => look.loose);
+  const compactChoices = shownOnly && design.model.options.every((option) => option.text === null);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-4 pb-4">
       <CardBody design={design} />
@@ -1182,13 +1200,17 @@ function SideBySide({ design }: { design: Design }) {
         <NothingBefore design={design} />
       ) : null}
       {shownOnly ? <ShownHero design={design} /> : null}
-      <div className="grid gap-3" style={{ gridTemplateColumns: columnsFor(design) }}>
-        {design.model.options.map((option, index) => (
-          <OptionCard key={option.value} design={design} option={option} index={index} />
-        ))}
-        {shownOnly ? null : <ShownCard design={design} />}
-        <AnswerCard design={design} />
-      </div>
+      {compactChoices ? (
+        <OptionBar design={design} />
+      ) : (
+        <div className="grid gap-3" style={{ gridTemplateColumns: columnsFor(design) }}>
+          {design.model.options.map((option, index) => (
+            <OptionCard key={option.value} design={design} option={option} index={index} />
+          ))}
+          {shownOnly ? null : <ShownCard design={design} />}
+          <AnswerCard design={design} />
+        </div>
+      )}
     </div>
   );
 }
@@ -1198,7 +1220,7 @@ function OptionBar({ design }: { design: Design }) {
   const options = design.model.options;
   const columns = design.narrow ? 1 : Math.min(3, options.length);
   return (
-    <div className="flex shrink-0 flex-col gap-3">
+    <div data-design-option-bar="" className="flex shrink-0 flex-col gap-3">
       {options.length > 0 ? (
         <ul
           className="grid gap-3"

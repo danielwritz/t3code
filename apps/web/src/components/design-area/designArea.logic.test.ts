@@ -208,21 +208,35 @@ describe("designViews", () => {
       ...input,
     });
 
-  it("opens a question with a page on its page, whatever layout was used last", () => {
-    expect(views({ page: true })).toEqual({ offered: ["page", "side", "big"], shown: "page" });
+  it("keeps a Page-only review on Page without offering Side by side or One big, and offers them when visuals or drafts exist", () => {
+    expect(views({ page: true })).toEqual({ offered: ["page"], shown: "page" });
+    expect(views({ page: true, narrow: true })).toEqual({ offered: ["page"], shown: "page" });
     expect(views({ page: true, pictures: true, saved: "big" })).toEqual({
       offered: ["page", "side", "big", "board"],
       shown: "page",
     });
-    expect(views({ page: true, narrow: true })).toEqual({
+    expect(views({ page: true, optionText: true })).toEqual({
+      offered: ["page", "side", "big"],
+      shown: "page",
+    });
+    expect(views({ page: true, received: true })).toEqual({
+      offered: ["page", "side", "big"],
+      shown: "page",
+    });
+    expect(views({ page: true, optionText: true, narrow: true })).toEqual({
       offered: ["page", "side"],
       shown: "page",
+    });
+    expect(views({ page: false, pictures: true, saved: "side" })).toEqual({
+      offered: ["side", "big", "board"],
+      shown: "side",
     });
   });
 
   it("keeps a view chosen by hand for the question on screen, if the switch offers it", () => {
-    expect(views({ page: true, picked: "side" }).shown).toBe("side");
-    expect(views({ page: true, picked: "board" }).shown).toBe("page");
+    expect(views({ page: true, picked: "side" }).shown).toBe("page");
+    expect(views({ page: true, optionText: true, picked: "side" }).shown).toBe("side");
+    expect(views({ page: true, optionText: true, picked: "board" }).shown).toBe("page");
     expect(views({ picked: "big" }).shown).toBe("big");
   });
 
@@ -240,7 +254,8 @@ describe("designViews", () => {
       offered: ["side"],
       shown: "browser",
     });
-    expect(views({ browser: true, page: true }).shown).toBe("page");
+    expect(views({ browser: true, page: true })).toEqual({ offered: ["page"], shown: "page" });
+    expect(views({ browser: true, page: true, picked: "browser" }).shown).toBe("browser");
     expect(views({ browser: true, pictures: true }).shown).toBe("board");
     expect(views({ browser: true, received: true }).shown).toBe("board");
     expect(views({ browser: true, pictures: true, picked: "browser" }).shown).toBe("browser");

@@ -525,28 +525,32 @@ type DesignLayout = "side" | "big" | "board";
 export type DesignView = DesignLayout | "page" | "browser";
 
 /**
- * The views the switch offers, and the one shown. A question with a page opens on it; a question
- * from browser work with nothing else to show opens on that browser tab, unless a view was chosen
- * by hand for this question. The page's own pictures cannot be read, so Board, which is made of
- * pictures, is left out when the page is all there is to look at.
+ * Views the switch offers and the one shown. Page-only reviews (no pictures, mail quote, or option
+ * drafts) offer only `page` so the switch stays hidden; Board requires separate pictures beside a page.
  */
 export function designViews(input: {
   readonly page: boolean;
   readonly browser?: boolean;
   readonly pictures: boolean;
   readonly received?: boolean;
+  readonly optionText?: boolean;
   readonly narrow: boolean;
   readonly saved: DesignLayout;
   readonly picked: DesignView | null;
 }) {
-  const layouts: DesignLayout[] = input.narrow
-    ? ["side"]
-    : input.page && !input.pictures
-      ? ["side", "big"]
-      : ["side", "big", "board"];
-  const offered: DesignView[] = input.page ? ["page", ...layouts] : layouts;
   const browser = input.browser ?? false;
   const received = input.received ?? false;
+  const optionText = input.optionText ?? false;
+  const hasNonPageCompare = input.pictures || received || optionText;
+  const layouts: DesignLayout[] =
+    input.page && !hasNonPageCompare
+      ? []
+      : input.narrow
+        ? ["side"]
+        : input.page && !input.pictures
+          ? ["side", "big"]
+          : ["side", "big", "board"];
+  const offered: DesignView[] = input.page ? ["page", ...layouts] : layouts;
   const canShow = (view: DesignView) => (view === "browser" ? browser : offered.includes(view));
   const shown: DesignView =
     input.picked !== null && canShow(input.picked)

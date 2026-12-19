@@ -330,8 +330,18 @@ it("keeps a hand-picked layout for that question only, and reaches the page by k
     [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
   };
   await page.viewport(1280, 800);
-  const next = { ...question, id: "bench", question: "Which bench goes by the pond?" };
-  await using screen = await render(<Opener {...props} entries={[gardenPage]} />);
+  const draftedOptions = question.options.map((option) => ({
+    ...option,
+    preview: `${option.label} light.`,
+  }));
+  const drafted = { ...question, options: draftedOptions };
+  const next = {
+    ...question,
+    id: "bench",
+    question: "Which bench goes by the pond?",
+    options: draftedOptions,
+  };
+  await using screen = await render(<Opener {...props} asked={drafted} entries={[gardenPage]} />);
   await screen.getByRole("button", { name: "Garden lamps" }).click();
   const pageToggle = page.getByRole("button", { name: "Page", exact: true });
   await expect.element(pageToggle).toHaveAttribute("aria-pressed", "true");
@@ -351,7 +361,7 @@ it("keeps a hand-picked layout for that question only, and reaches the page by k
   await expect.element(pageArea).toBeVisible();
   await page.getByRole("button", { name: "One big" }).click();
   await expect.element(page.getByText("Nothing else was shown")).not.toBeInTheDocument();
-  await expect.element(page.getByRole("button", { name: "Open page" })).toBeVisible();
+  await expect.element(page.getByText("Brass (Recommended) light.")).toBeVisible();
 
   await screen.rerender(<Opener {...props} asked={next} entries={[gardenPage]} />);
   await expect.element(pageArea).toBeVisible();
@@ -516,7 +526,8 @@ it("opens a browser-only question on the live tab, isolates keys inside it, and 
     .element(area.getByRole("button", { name: "Show the browser" }))
     .toHaveAttribute("aria-pressed", "false");
 
-  // With both a rendered page and a browser tab, Page opens first and both controls stay available.
+  // With a Page-only review and a browser tab, Page opens first, the layout switcher stays hidden,
+  // and Show the browser / Back to the page toggle cleanly between both surfaces.
   const next = { ...question, id: "bench", question: "Which bench goes by the pond?" };
   await screen.rerender(
     <AppAtomRegistryProvider>
@@ -524,9 +535,8 @@ it("opens a browser-only question on the live tab, isolates keys inside it, and 
     </AppAtomRegistryProvider>,
   );
   await expect.element(pageArea).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Side by side" })).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Show the browser" })).toBeVisible();
-  await page.getByRole("button", { name: "Side by side" }).click();
-  await expect.element(page.getByRole("button", { name: "Open page" })).toBeVisible();
   await page.getByRole("button", { name: "Show the browser" }).click();
   expect(
     page
@@ -534,6 +544,8 @@ it("opens a browser-only question on the live tab, isolates keys inside it, and 
       .element()
       .querySelector("[data-live-browser]"),
   ).not.toBeNull();
+  await page.getByRole("button", { name: "Back to the page" }).click();
+  await expect.element(pageArea).toBeVisible();
   expect(props.onPick).not.toHaveBeenCalled();
 });
 
@@ -821,4 +833,143 @@ it("toggles Full width and Split beside the Tasks panel, and hides the toggle on
     />,
   );
   expect(document.querySelector("[data-design-full-width-toggle]")).toBeNull();
+});
+
+it("hides Side by side and One big on a Page-only before/after review while keeping Page, choices, and Full width intact", async () => {
+  const props = setup();
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+
+  const reviewQuestion = {
+    id: "porch-redesign-page",
+    header: "Porch Lamp Home Redesign",
+    question: "Approve the Porch Lamp Home Redesign?",
+    multiSelect: false,
+    options: [
+      { label: "Approve look", description: "Ship the updated porch lamp layout." },
+      { label: "Request changes", description: "Adjust the warm glow before shipping." },
+    ],
+  };
+  const reviewPage: TurnEntry = {
+    kind: "page",
+    page: {
+      attachmentId: "porch-before-after",
+      title: "Porch Lamp Home Redesign — Before & After",
+      height: 440,
+    },
+  };
+
+  await using screen = await render(
+    <div className="fixed inset-0 flex">
+      <div className="flex-1" />
+      <aside data-right-panel-surface-content className="w-[380px] shrink-0">
+        <Opener
+          {...props}
+          asked={reviewQuestion}
+          entries={[
+            { kind: "text", text: "Compare Before and After in the review page below." },
+            reviewPage,
+          ]}
+        />
+      </aside>
+    </div>,
+  );
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  const area = page.getByRole("dialog", { name: reviewQuestion.question });
+
+  await expect
+    .element(area.getByRole("region", { name: "Porch Lamp Home Redesign — Before & After" }))
+    .toBeVisible();
+  await expect.element(area.getByRole("button", { name: "Full width" })).toBeVisible();
+  await expect.element(area.getByRole("button", { name: "Choose Approve look" })).toBeVisible();
+  await expect.element(area.getByRole("button", { name: "Choose Request changes" })).toBeVisible();
+  await expect.element(area.getByRole("button", { name: "Side by side" })).not.toBeInTheDocument();
+  await expect.element(area.getByRole("button", { name: "One big" })).not.toBeInTheDocument();
+  await expect
+    .element(area.getByRole("button", { name: "Page", exact: true }))
+    .not.toBeInTheDocument();
+
+  // Keyboard shortcuts still work after clicking the Full width toggle.
+  await area.getByRole("button", { name: "Full width" }).click();
+  await expect.element(area.getByRole("button", { name: "Split" })).toBeVisible();
+  await userEvent.keyboard("1");
+  expect(props.onPick).toHaveBeenCalledTimes(1);
+  expect(props.onPick).toHaveBeenCalledWith("Approve look");
+});
+
+it("compares loose Before and After visuals side by side with compact OptionBar choices underneath", async () => {
+  const props = setup();
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+
+  const reviewQuestion = {
+    id: "porch-redesign-pics",
+    header: "Porch Lamp Home Redesign",
+    question: "Approve the Porch Lamp Home Redesign?",
+    multiSelect: false,
+    options: [
+      { label: "Approve look", description: "Ship the updated porch lamp layout." },
+      { label: "Request changes", description: "Adjust the warm glow before shipping." },
+    ],
+  };
+  const beforeAfterText = [
+    `![Before](${mockupSvg("#8a817c")})`,
+    `![After](${mockupSvg("#d99b26")})`,
+  ].join("\n\n");
+
+  await using screen = await render(
+    <Opener
+      {...props}
+      asked={reviewQuestion}
+      entries={[{ kind: "text", text: beforeAfterText }]}
+    />,
+  );
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  const area = page.getByRole("dialog", { name: reviewQuestion.question });
+
+  const hero = area.element().querySelector<HTMLElement>("[data-design-shown-hero]");
+  const optionBar = area.element().querySelector<HTMLElement>("[data-design-option-bar]");
+  expect(hero).not.toBeNull();
+  expect(optionBar).not.toBeNull();
+  expect(area.element().querySelectorAll("[data-design-option-card]")).toHaveLength(0);
+
+  const beforeImg = area.getByRole("img", { name: "Before" }).element();
+  const afterImg = area.getByRole("img", { name: "After" }).element();
+  expect(afterImg.getBoundingClientRect().left).toBeGreaterThan(
+    beforeImg.getBoundingClientRect().right - 1,
+  );
+  expect(hero!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    optionBar!.getBoundingClientRect().top + 1,
+  );
+
+  // Mobile stacks Before above After with choices underneath.
+  await page.viewport(390, 844);
+  await vi.waitFor(() => {
+    expect(afterImg.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      beforeImg.getBoundingClientRect().bottom - 1,
+    );
+  });
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+
+  // Negative case: loose visuals with option text drafts still keep OptionCard so drafts stay visible.
+  await page.viewport(1280, 800);
+  const draftedReview = {
+    ...reviewQuestion,
+    options: [
+      { label: "Approve look", description: "Ship it.", preview: "Approved for Tuesday release." },
+      { label: "Request changes", description: "Hold.", preview: "Warm the lantern glow first." },
+    ],
+  };
+  await screen.rerender(
+    <Opener {...props} asked={draftedReview} entries={[{ kind: "text", text: beforeAfterText }]} />,
+  );
+  expect(area.element().querySelectorAll("[data-design-option-card]")).toHaveLength(2);
+  expect(area.element().querySelector("[data-design-option-bar]")).toBeNull();
+  await expect.element(area.getByText("Approved for Tuesday release.")).toBeVisible();
 });
