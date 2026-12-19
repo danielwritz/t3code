@@ -1,7 +1,24 @@
 import * as Schema from "effect/Schema";
 import { expect, it } from "vite-plus/test";
 
-import { EnvironmentSpeechModel } from "./speech.ts";
+import { EnvironmentSpeechModel, EnvironmentVoiceConverseRequest } from "./speech.ts";
+
+it("bounds optional Call Helper frames on the wire", () => {
+  const accepts = Schema.is(EnvironmentVoiceConverseRequest);
+  const turn = { sessionId: "porch", instructions: "", context: "", utterance: "Porch Lamp" };
+  const frame = { mimeType: "image/jpeg", dataBase64: "/9j/2Q==" };
+  expect(accepts(turn)).toBe(true);
+  expect(accepts({ ...turn, images: [frame, frame] })).toBe(true);
+  for (const images of [
+    [frame, frame, frame],
+    [{ ...frame, mimeType: "image/svg+xml" }],
+    [{ ...frame, dataBase64: "A".repeat(333_337) }],
+    [{ ...frame, label: "a".repeat(65) }],
+  ]) {
+    expect(accepts({ ...turn, images })).toBe(false);
+  }
+});
+
 const decodeModel = Schema.decodeUnknownSync(EnvironmentSpeechModel);
 const encodeModel = Schema.encodeSync(EnvironmentSpeechModel);
 

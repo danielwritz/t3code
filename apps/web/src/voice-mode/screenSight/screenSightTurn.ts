@@ -25,6 +25,7 @@ import {
   type ScreenSightV2PartialRequest,
   type ScreenSightV2PartialResponse,
   type ScreenSightV2State,
+  type ScreenSightV2RefManifest,
 } from "./screenSightBridge";
 
 /** Providers blocked regardless of flags (matches daemon `ALWAYS_BLOCKED_PROVIDERS`). */
@@ -689,12 +690,21 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
      *   caches the minted `refId` for the immediate working-thread dispatch.
      * - In v1: waits at most 100 ms on a reachable marker's `status`.
      */
-    async helperLine(utterance: string, callId?: string): Promise<string | null> {
+    async helperLine(
+      utterance: string,
+      callId?: string,
+      onBurst?: (
+        burst: ScreenSightV2RefManifest,
+        turn: ScreenSightUtteranceRef,
+        current: () => boolean,
+      ) => void,
+    ): Promise<string | null> {
       if (!deps.enabled()) return null;
       noteAsk(utterance);
       if (deps.bridge.isV2?.() && deps.bridge.commitRef) {
         const utt = (callId ? utteranceByCall.get(callId) : undefined) ?? latestUtterance;
         const resolvedCallId = callId ?? utt?.callId ?? null;
+        const started = deps.now();
         const res = await withTimeout(
           deps.bridge
             .commitRef({
@@ -721,6 +731,21 @@ export function createScreenSightTurns(deps: ScreenSightTurnDeps) {
           };
           if (resolvedCallId) pendingRefs.set(resolvedCallId, entry);
           latestPendingRef = entry;
+          // A retry or a background update can get a cached ref for this generation.
+          // Leave it available to working threads, but never resend its pixels.
+          if (
+            onBurst &&
+            callId &&
+            utt?.callId === callId &&
+            utterance.trim() &&
+            !res.blockedReason &&
+            res.burst?.refId === res.refId &&
+            res.burst.createdAtIso &&
+            Date.parse(res.burst.createdAtIso) >= started &&
+            Date.parse(res.burst.createdAtIso) <= deps.now()
+          ) {
+            onBurst(res.burst, utt, () => utteranceByCall.get(callId) === utt);
+          }
           return sanitizeV2HelperLine(res.helperLine);
         }
         if (res.blockedReason) {

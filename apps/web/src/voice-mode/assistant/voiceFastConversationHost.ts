@@ -71,6 +71,8 @@ export function createAppFastConversation(
   openThread: (ref: ScopedThreadRef) => void = () => {},
   goBack?: () => CallHelperGoBackResult,
 ) {
+  // Helper news, retries and other calls share this port. Only the live spoken turn owns a burst.
+  let spoken: { callId: string; words: string } | undefined;
   const fast = createFastConversation({
     callHelper: appCallHelperHost(openThread, goBack),
     secondLook: () => useVoiceModeStore.getState().settings.secondLook,
@@ -83,6 +85,11 @@ export function createAppFastConversation(
           { signal },
         );
       }),
+      (environmentId, callId, utterance) =>
+        spoken?.callId === callId &&
+        spoken.words === utterance.trim() &&
+        readPreparedConnection(environmentId as EnvironmentId)?.descriptor?.capabilities
+          .voiceCallHelperVision === 1,
     ),
     setSession: async (environmentId, payload) => {
       const prepared = readPreparedConnection(environmentId as EnvironmentId);
@@ -134,6 +141,15 @@ export function createAppFastConversation(
   });
   return {
     ...fast,
+    async converse(callId: string, transcript: string) {
+      const turn = { callId, words: transcript.trim() };
+      spoken = turn;
+      try {
+        return await fast.converse(callId, transcript);
+      } finally {
+        if (spoken === turn) spoken = undefined;
+      }
+    },
     dispose(): void {
       offLineEnd?.();
       fast.dispose();

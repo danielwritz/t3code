@@ -229,6 +229,7 @@ export const make = Effect.gen(function* () {
       voiceGoalReceipts: 1,
       voiceFastConversation: 1,
       voiceCallHelper: 1,
+      voiceCallHelperVision: 1,
       connectionProbe: true,
       attachmentUploads: true,
       accessTokenRenewal: true,

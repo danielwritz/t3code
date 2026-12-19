@@ -622,6 +622,16 @@ export function VoiceSettingsPopover(props: {
                 checked={settings.screenSight}
                 onCheckedChange={(checked) => updateSettings({ screenSight: checked })}
               />
+              {settings.screenSight &&
+              callHelperSupported &&
+              serverConfig?.environment.capabilities.voiceCallHelperVision === 1 ? (
+                <ToggleRow
+                  label={gt`Share frames with Call Helper`}
+                  description={gt`For quick voice answers, send up to two frames from a Screen sight clip to Claude at Anthropic only. Never to Codex, OpenAI or JEV.`}
+                  checked={settings.screenSightCallHelper}
+                  onCheckedChange={(checked) => updateSettings({ screenSightCallHelper: checked })}
+                />
+              ) : null}
               {settings.screenSight ? (
                 <ToggleRow
                   label={gt`Allow Gemini threads`}

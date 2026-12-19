@@ -409,12 +409,23 @@ const VoiceConverseInstructions = Schema.String.check(Schema.isMaxLength(20_000)
 export const VoiceConverseHelper = Schema.Literals(["call"]);
 export type VoiceConverseHelper = typeof VoiceConverseHelper.Type;
 
+export const VOICE_IMAGE_MAX_BYTES = 250_000;
+const VoiceConverseImage = Schema.Struct({
+  mimeType: Schema.Literals(["image/jpeg", "image/png", "image/webp"]),
+  dataBase64: Schema.String.check(
+    Schema.isMinLength(4),
+    Schema.isMaxLength(4 * Math.ceil(VOICE_IMAGE_MAX_BYTES / 3)),
+  ),
+  label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+});
+
 export const EnvironmentVoiceConverseRequest = Schema.Struct({
   sessionId: VoiceConverseSessionId,
   instructions: VoiceConverseInstructions,
   context: Schema.String.check(Schema.isMaxLength(20_000)),
   utterance: Schema.String.check(Schema.isMaxLength(4_000)),
   helper: Schema.optionalKey(VoiceConverseHelper),
+  images: Schema.optionalKey(Schema.Array(VoiceConverseImage).check(Schema.isMaxLength(2))),
 });
 export type EnvironmentVoiceConverseRequest = typeof EnvironmentVoiceConverseRequest.Type;
 

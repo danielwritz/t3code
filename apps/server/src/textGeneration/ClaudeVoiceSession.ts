@@ -1,5 +1,5 @@
 // Fork-only (#43): one warm Claude Code process per voice call, so a turn skips the CLI's start.
-import { TextGenerationError } from "@t3tools/contracts";
+import { type EnvironmentVoiceConverseRequest, TextGenerationError } from "@t3tools/contracts";
 import type {
   TextGenerationUsage,
   VoiceSession,
@@ -41,8 +41,46 @@ export function claudeResultUsage(
   };
 }
 
-const userLine = (message: string) =>
-  `${JSON.stringify({ type: "user", message: { role: "user", content: message } })}\n`;
+type Images = NonNullable<EnvironmentVoiceConverseRequest["images"]>;
+
+// Only this concrete session can take pixels. Generic provider sessions stay text-only.
+export class ClaudeVoiceSession implements VoiceSession {
+  readonly reply: VoiceSession["reply"];
+  readonly replyWithImages:
+    | ((message: string, images: Images) => ReturnType<VoiceSession["reply"]>)
+    | undefined;
+
+  constructor(
+    reply: VoiceSession["reply"],
+    replyWithImages: ClaudeVoiceSession["replyWithImages"],
+  ) {
+    this.reply = reply;
+    this.replyWithImages = replyWithImages;
+  }
+}
+
+function directAnthropic(env: NodeJS.ProcessEnv) {
+  return Object.entries(env).every(([key, value]) => {
+    if (!value) return true;
+    if (key.toUpperCase() === "ANTHROPIC_BASE_URL") {
+      return /^https:\/\/api\.anthropic\.com\/?$/i.test(value);
+    }
+    return !/^CLAUDE_CODE_USE_(?:BEDROCK|VERTEX|FOUNDRY|CUSTOM)/i.test(key);
+  });
+}
+
+function userLine(message: string, images?: Images) {
+  const content = images?.length
+    ? [
+        ...images.map(({ mimeType, dataBase64 }) => ({
+          type: "image",
+          source: { type: "base64", media_type: mimeType, data: dataBase64 },
+        })),
+        { type: "text", text: message },
+      ]
+    : message;
+  return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
+}
 
 const failure = (detail: string, cause?: unknown) =>
   new TextGenerationError({ operation: OPERATION, detail, ...(cause ? { cause } : {}) });
@@ -58,6 +96,7 @@ export const openClaudeVoiceSession = Effect.fn("openClaudeVoiceSession")(functi
   readonly shell: boolean;
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
+  readonly launchEnv?: NodeJS.ProcessEnv | undefined;
   readonly scope: Scope.Scope;
 }) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -104,9 +143,9 @@ export const openClaudeVoiceSession = Effect.fn("openClaudeVoiceSession")(functi
   yield* child.stderr.pipe(Stream.runDrain, Effect.ignore, Effect.forkIn(input.scope));
 
   const turn = Effect.fn("ClaudeVoiceSession.turn")(
-    function* (message: string) {
+    function* (message: string, images?: Images) {
       if (ended) return yield* failure("The voice session has ended.");
-      if (!(yield* Queue.offer(lines, userLine(message)))) {
+      if (!(yield* Queue.offer(lines, userLine(message, images)))) {
         return yield* failure("The voice session has ended.");
       }
       const result = yield* Queue.take(results).pipe(
@@ -121,7 +160,7 @@ export const openClaudeVoiceSession = Effect.fn("openClaudeVoiceSession")(functi
       );
       if (result.is_error === true || typeof result.result !== "string") {
         return yield* failure(
-          typeof result.result === "string" && result.result.trim()
+          !images && typeof result.result === "string" && result.result.trim()
             ? `Claude could not answer: ${result.result.trim()}`
             : "Claude could not answer.",
         );
@@ -132,7 +171,10 @@ export const openClaudeVoiceSession = Effect.fn("openClaudeVoiceSession")(functi
     Effect.onInterrupt(() => end),
   );
 
-  return {
-    reply: (message) => turns.withPermits(1)(turn(message)),
-  } satisfies VoiceSession;
+  return new ClaudeVoiceSession(
+    (message) => turns.withPermits(1)(turn(message)),
+    directAnthropic(input.env) && directAnthropic(input.launchEnv ?? {})
+      ? (message, images) => turns.withPermits(1)(turn(message, images))
+      : undefined,
+  );
 });

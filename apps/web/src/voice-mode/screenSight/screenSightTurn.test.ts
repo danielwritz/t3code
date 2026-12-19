@@ -636,6 +636,51 @@ describe("Screen sight v2 reference hand-off", () => {
     return { turns, states, advance: (ms: number) => (nowMs += ms) };
   }
 
+  it("offers only a freshly minted burst for the same spoken turn", async () => {
+    const { turns, advance } = setupV2({
+      commitRef: async () => ({
+        ok: true,
+        allowed: true,
+        forbidden: false,
+        hasRef: true,
+        error: null,
+        blockedReason: null,
+        refId: "ss_porch",
+        helperLine: "Porch Lamp",
+        threadNote: null,
+        windowTitle: null,
+        monitorLabel: null,
+        marksCount: 0,
+        keyframesBase64: [],
+        burst: {
+          refId: "ss_porch",
+          createdAtIso: new Date(5_000).toISOString(),
+          expiresAtIso: null,
+          windowTitle: null,
+          monitorLabel: null,
+          durationMs: null,
+          cursorFocusLabel: null,
+          cursorFocusType: null,
+          keyframes: [],
+          contactSheet: null,
+          clipMp4: null,
+        },
+      }),
+    });
+    const onBurst = vi.fn();
+    turns.noteUtterance({ callId: "porch", generation: 1, revision: 2 });
+    await turns.helperLine("", "porch", onBurst);
+    await turns.helperLine("Garden Fence", "fence", onBurst);
+    expect(onBurst).not.toHaveBeenCalled();
+    await turns.helperLine("Porch Lamp", "porch", onBurst);
+    expect(onBurst).toHaveBeenCalledTimes(1);
+    advance(100);
+    await turns.helperLine("Porch Lamp", "porch", onBurst);
+    expect(onBurst).toHaveBeenCalledTimes(1);
+    turns.clearCallState();
+    expect(onBurst.mock.calls[0]![2]()).toBe(false);
+  });
+
   it("injects text-only helperLine in helper_preview and attaches ref + keyframes to local Gemini when allowed", async () => {
     const requests: ScreenSightV2CommitRefRequest[] = [];
     const { turns } = setupV2({
