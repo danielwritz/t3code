@@ -11,8 +11,9 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import { EverythingSnoozed } from "./EverythingRequests";
 import {
-  WorkflowBatchedDecisions,
+  useWorkflowCardSnooze,
   WorkflowDecisionCardList,
   type WorkflowAnswerPayload,
   type WorkflowAskBackHandler,
@@ -265,32 +266,120 @@ describe("WorkflowDecisionCards", () => {
       },
     ]);
   });
+});
 
-  it("keeps quiet-hours / voice-call batched cards collapsed under Saved for later until expanded", async () => {
-    const groups = workflowDecisionCards(env, {
-      runs: [makeRun("batch-1", "Night tweak")],
-      questions: [
-        makeQuestion("batch-1", {
-          title: "Batch test card",
-          kind: "pick",
-          choices: ["Keep", "Skip"],
-          data: {
-            kind: "pick",
-            batching: { quietHours: true, duringVoiceCall: false, urgent: false },
-          },
-        }),
-      ],
-    });
+const snoozeQuestion = (runId: string, title: string, batching?: Schema.Json) =>
+  makeQuestion(runId, {
+    title,
+    kind: "pick",
+    choices: ["Warm", "Cool"],
+    data: { kind: "pick", ...(batching === undefined ? {} : { batching }) },
+  });
 
+const NOW_MS = Date.parse("2026-12-19T15:00:00.000Z");
+const SNOOZE_KEY = "t3code:workflow-card-snooze:v1";
+const freshSnoozes = () => {
+  localStorage.removeItem(SNOOZE_KEY);
+  return { [Symbol.dispose]: () => localStorage.removeItem(SNOOZE_KEY) };
+};
+
+/** Needs you above the one Snoozed tray, both read from the same stored Snooze choices. */
+function SnoozeHarness({
+  questions,
+  voiceCallActive = false,
+  answered,
+}: {
+  readonly questions: ReadonlyArray<WorkflowQuestion>;
+  readonly voiceCallActive?: boolean;
+  readonly answered: WorkflowAnswerPayload[];
+}) {
+  const { overrides, snooze } = useWorkflowCardSnooze();
+  const groups = workflowDecisionCards(
+    env,
+    { runs: questions.map((q) => makeRun(q.runId, "Garden jobs")), questions: [...questions] },
+    { nowMs: NOW_MS, voiceCallActive, overrides },
+  );
+  return (
+    <div className="w-80 text-xs">
+      <section aria-label="Needs you">
+        <WorkflowDecisionCardList
+          cards={groups.active}
+          onAnswer={async (input) => {
+            answered.push(input);
+            return null;
+          }}
+          onSnooze={(card, until) => snooze(card.key, until)}
+        />
+      </section>
+      <EverythingSnoozed needs={{ snoozed: [], workflowDecisions: groups }} />
+    </div>
+  );
+}
+
+describe("Decision cards in Snoozed", () => {
+  it("lists parked cards in Snoozed with their wake time and Bring back now answers nothing", async () => {
+    using _snoozes = freshSnoozes();
+    const answered: WorkflowAnswerPayload[] = [];
     await using screen = await render(
-      <WorkflowBatchedDecisions cards={groups.batched} onAnswer={async () => null} />,
+      <SnoozeHarness
+        voiceCallActive
+        answered={answered}
+        questions={[
+          snoozeQuestion("lamp-1", "Warm or cool porch lamp?", {
+            quietHours: true,
+            duringVoiceCall: false,
+            urgent: false,
+            queuedUntil: "2099-01-01T13:00:00.000Z",
+          }),
+          snoozeQuestion("fence-1", "Garden fence stain", {
+            quietHours: false,
+            duringVoiceCall: true,
+            urgent: false,
+          }),
+        ]}
+      />,
     );
-    const toggle = screen.getByRole("button", { name: /Saved for later/ });
-    await expect.element(toggle).toBeVisible();
-    await expect.element(screen.getByText(/Batch test card/)).not.toBeInTheDocument();
+    await expect.element(screen.getByText(/Saved for later/)).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Snoozed 2" }).click();
+    await expect
+      .element(screen.getByRole("button", { name: /Warm or cool porch lamp\? Back in / }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /Garden fence stain After this call$/ }))
+      .toBeVisible();
 
-    await toggle.click();
-    await expect.element(screen.getByText(/Batch test card/)).toBeVisible();
+    // Oldest first: the porch lamp card leads the tray.
+    await screen.getByRole("button", { name: "Bring back now" }).first().click();
+    const needsYou = screen.getByRole("region", { name: "Needs you" });
+    await expect
+      .element(needsYou.getByRole("region", { name: "Decision card: Warm or cool porch lamp?" }))
+      .toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Snoozed 1" })).toBeVisible();
+    expect(answered).toEqual([]);
+  });
+
+  it("Snooze on a card in Needs you moves it into Snoozed until brought back", async () => {
+    using _snoozes = freshSnoozes();
+    const answered: WorkflowAnswerPayload[] = [];
+    await using screen = await render(
+      <SnoozeHarness
+        answered={answered}
+        questions={[snoozeQuestion("paint-2", "Paint shop trim")]}
+      />,
+    );
+    const card = screen.getByRole("region", { name: "Decision card: Paint shop trim" });
+    await expect.element(screen.getByRole("button", { name: /Snoozed/ })).not.toBeInTheDocument();
+    await card.getByRole("button", { name: "Snooze" }).click();
+    await page.getByRole("menuitem", { name: /Indefinitely/ }).click();
+
+    await expect.element(card).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Snoozed 1" }).click();
+    await expect
+      .element(screen.getByRole("button", { name: /Paint shop trim Until you bring it back$/ }))
+      .toBeVisible();
+    await screen.getByRole("button", { name: "Bring back now" }).click();
+    await expect.element(card).toBeVisible();
+    expect(answered).toEqual([]);
   });
 });
 
