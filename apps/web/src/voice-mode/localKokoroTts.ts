@@ -79,26 +79,50 @@ export async function synthesizeLocalKokoroWav(input: {
   readonly baseUrl?: string;
   readonly signal?: AbortSignal;
   readonly fetch?: typeof globalThis.fetch;
+  readonly timeoutMs?: number;
   readonly onSourceVerified?: () => void;
 }): Promise<Blob> {
-  const doFetch = input.fetch ?? globalThis.fetch;
-  const res = await doFetch(`${input.baseUrl ?? LOCAL_KOKORO_BASE_URL}/api/tts`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-call-desk": "1" },
-    body: JSON.stringify({
-      text: input.text,
-      voice: input.voice || DEFAULT_KOKORO_VOICE,
-      speed: clampKokoroSpeed(input.speed),
-      format: "wav",
-    }),
-    ...(input.signal ? { signal: input.signal } : {}),
-  });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(
-      `Local Kokoro voice failed (HTTP ${res.status})${detail ? `: ${detail.slice(0, 200)}` : ""}`,
-    );
+  const controller = new AbortController();
+  const signal = input.signal
+    ? AbortSignal.any([input.signal, controller.signal])
+    : controller.signal;
+  signal.throwIfAborted();
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException("Local Kokoro synthesis timed out.", "TimeoutError"));
+  }, input.timeoutMs ?? 4_000);
+  const aborted = Promise.withResolvers<never>();
+  const interrupt = () => aborted.reject(signal.reason);
+  signal.addEventListener("abort", interrupt, { once: true });
+  const request = async () => {
+    const doFetch = input.fetch ?? globalThis.fetch;
+    const res = await doFetch(`${input.baseUrl ?? LOCAL_KOKORO_BASE_URL}/api/tts`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-call-desk": "1" },
+      body: JSON.stringify({
+        text: input.text,
+        voice: input.voice || DEFAULT_KOKORO_VOICE,
+        speed: clampKokoroSpeed(input.speed),
+        format: "wav",
+      }),
+      signal,
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      throw new Error(
+        `Local Kokoro voice failed (HTTP ${res.status})${detail ? `: ${detail.slice(0, 200)}` : ""}`,
+      );
+    }
+    const wav = await res.blob();
+    signal.throwIfAborted();
+    if (!res.redirected && res.url === LOCAL_KOKORO_BASE_URL + "/api/tts")
+      input.onSourceVerified?.();
+    return wav;
+  };
+  try {
+    // A stalled body reader may not settle on abort. The deadline still frees the speaker.
+    return await Promise.race([request(), aborted.promise]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", interrupt);
   }
-  if (!res.redirected && res.url === LOCAL_KOKORO_BASE_URL + "/api/tts") input.onSourceVerified?.();
-  return res.blob();
 }

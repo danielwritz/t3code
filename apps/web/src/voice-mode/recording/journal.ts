@@ -1,5 +1,5 @@
-import { MAX_DURATION_MS, SAMPLE_RATE } from "./types.ts";
-import type { RecordingHeader, RecordingRow } from "./types.ts";
+import { MAX_DURATION_MS, NARRATION_PRIORITY, NARRATION_STAGES, SAMPLE_RATE } from "./types.ts";
+import type { NarrationStage, RecordingHeader, RecordingRow } from "./types.ts";
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_LINE_BYTES = 512 * 1024;
@@ -15,6 +15,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function inRange(value: unknown, max: number): value is number {
   return typeof value === "number" && value >= 0 && value <= max;
+}
+
+/** Optional stage details must never make an otherwise readable recording fail. */
+export function narrationStage(row: RecordingRow): NarrationStage | null {
+  if (row.kind !== "event" || row.event !== "rt-narration" || !row.text) return null;
+  try {
+    const data: unknown = JSON.parse(row.text);
+    if (!isRecord(data)) return null;
+    const { lineId, atMs, stage, backend, priorityLane, queueDepth, fallbackReason } = data;
+    if (
+      typeof lineId !== "string" ||
+      !/^vn-\d+$/.test(lineId) ||
+      !inRange(atMs, Number.MAX_SAFE_INTEGER) ||
+      !NARRATION_STAGES.some((name) => name === stage) ||
+      typeof backend !== "string" ||
+      !["system", "local", "local-kokoro", "elevenlabs"].includes(backend) ||
+      typeof priorityLane !== "string" ||
+      !Object.hasOwn(NARRATION_PRIORITY, priorityLane) ||
+      !inRange(queueDepth, Number.MAX_SAFE_INTEGER) ||
+      !Number.isInteger(queueDepth) ||
+      !(
+        fallbackReason === null ||
+        (typeof fallbackReason === "string" && /^[a-z_]{1,64}$/.test(fallbackReason))
+      )
+    )
+      return null;
+    return data as unknown as NarrationStage;
+  } catch {
+    return null;
+  }
 }
 
 function readHeader(value: unknown, previous: RecordingHeader | null): RecordingHeader | null {

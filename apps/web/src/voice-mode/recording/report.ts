@@ -1,5 +1,6 @@
 // Fork-only (#47): one plain report per recorded call, made from the saved parts. Runs in Node
 // too (callReportCommand.ts), so it imports with file extensions and nothing else.
+import { narrationStage } from "./journal.ts";
 import { MAX_DURATION_MS } from "./types.ts";
 import type { RecordingHeader, RecordingRow } from "./types.ts";
 
@@ -328,6 +329,7 @@ function saidIn(marks: readonly Mark[]) {
 }
 
 interface Line {
+  estimated?: boolean;
   readonly work: number;
   readonly turn: number | undefined;
   readonly speaker: string;
@@ -358,6 +360,8 @@ function spokenLines(marks: readonly Mark[]) {
     }
     const line = lines.get(mark.work);
     if (!line) continue;
+    const stage = narrationStage(mark);
+    if (stage?.stage === "player_started") line.estimated = stage.backend !== "system";
     if (mark.event === "voice-play") line.play ??= mark.t;
     else if (!line.end && mark.event === "voice-done") line.end = { t: mark.t, how: "done" };
     else if (mark.event === "voice-stopped" || mark.event === "cutoff") {
@@ -496,7 +500,9 @@ function experienced(marks: readonly Mark[], turns: readonly Turn[], joined: Rea
       const after = `after ${seconds(line.end.t - line.play)}`;
       const how = line.end.how === "stopped" ? "cut off" : "failed";
       const exact =
-        line.end.playedChars !== undefined ? splitExact(line.text, line.end.playedChars) : null;
+        !line.estimated && line.end.playedChars !== undefined
+          ? splitExact(line.text, line.end.playedChars)
+          : null;
       if (exact) {
         events.push({
           t: line.play,
@@ -505,7 +511,10 @@ function experienced(marks: readonly Mark[], turns: readonly Turn[], joined: Rea
             : `**${how}** (${who}) ${after}, near its end: ${quote(line.text)}`,
         });
       } else {
-        const split = splitHeard(line, pace);
+        const split =
+          line.estimated && line.end.playedChars !== undefined
+            ? splitExact(line.text, line.end.playedChars)
+            : splitHeard(line, pace);
         events.push({
           t: line.play,
           label: !split
@@ -780,6 +789,7 @@ export function buildCallReport(
   const outside = marks.filter(
     (m) =>
       !m.turn &&
+      m.event !== "rt-narration" &&
       (m.event.startsWith("rt-") ||
         m.event.startsWith("slow-") ||
         m.event.startsWith("voice-") ||
@@ -821,6 +831,24 @@ export function buildCallReport(
     "",
     ...details,
   ];
+  const stages = marks.flatMap((mark) => {
+    const stage = narrationStage(mark);
+    if (!stage) return [];
+    const { lineId, backend, priorityLane, queueDepth, fallbackReason } = stage;
+    return [
+      `- ${Math.round(mark.t)} ms · call ${mark.call} · line ${mark.work ?? "?"} (${lineId}) · ${stage.stage} · ${backend} · ${priorityLane} · queue ${queueDepth}${fallbackReason ? ` · ${fallbackReason}` : ""}`,
+    ];
+  });
+  if (stages.length) {
+    out.push(
+      "## Narration timing",
+      "",
+      "Times from recording start. Audio observation uses media progress or a speech boundary. Physical sound is unknown.",
+      "",
+      ...stages,
+      "",
+    );
+  }
   const ruleMarks = marks.filter((m) => m.event === "helper-rules");
   if (ruleMarks.length) {
     out.push("## Helper rules", "");
