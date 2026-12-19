@@ -1,0 +1,46 @@
+{
+  "image": "desktop.png",
+  "side": "before",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "question": {
+      "x": 16,
+      "y": 70,
+      "w": 464.47,
+      "h": 19
+    },
+    "note": {
+      "x": 16,
+      "y": 126,
+      "w": 1248,
+      "h": 173.31
+    },
+    "choices": {
+      "x": 29,
+      "y": 376.31,
+      "w": 97.69,
+      "h": 28
+    },
+    "links": {
+      "x": 16,
+      "y": 98,
+      "w": 176.92,
+      "h": 16
+    }
+  },
+  "visibleText": "Garden film\nTasks\nSide by side\nOne big\nBoard\nOpen thread\nQuestion\nGarden fence\n·\nFilm\nUse this garden film and bell for the spring launch?\nGarden film\nBell sound\nUse the new garden film and the bell for Friday's spring launch. The film shows the fence repair from start to finish in twelve seconds.\nThe bell plays once at the end of the film, and again when someone opens the garden club page. It is quiet enough for the library screen.\nWarning: the old fence clip is replaced on every page, not copied.\nThe film was cut from three takes; the middle take had the best light on the new boards. The colour was warmed slightly so the cedar matches the photos on the club page.\nPlan: launch-plan.html\nUse both\nSuggested\nFilm and bell go out on Friday.\nChoose\n1\nFilm only\nLaunch without the bell.\nChoose\n2\nHold\nKeep the old clip for now.\nChoose\n3\nChange something\nSend"
+}

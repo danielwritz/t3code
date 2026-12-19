@@ -1,0 +1,52 @@
+{
+  "image": "desktop.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "question": {
+      "x": 16,
+      "y": 70,
+      "w": 464.47,
+      "h": 19
+    },
+    "note": {
+      "x": 16,
+      "y": 104,
+      "w": 1248,
+      "h": 88.75
+    },
+    "choices": {
+      "x": 29,
+      "y": 690.06,
+      "w": 97.69,
+      "h": 28
+    },
+    "film": {
+      "x": 29,
+      "y": 237.75,
+      "w": 605,
+      "h": 362.31
+    },
+    "bell": {
+      "x": 646,
+      "y": 237.75,
+      "w": 605,
+      "h": 362.31
+    }
+  },
+  "visibleText": "Garden film\nTasks\nSide by side\nOne big\nBoard\nOpen thread\nQuestion\nGarden fence\n·\nFilm\nUse this garden film and bell for the spring launch?\nUse the new garden film and the bell for Friday's spring launch. The film shows the fence repair from start to finish in twelve seconds.\nWarning: the old fence clip is replaced on every page, not copied.\nlaunch-plan.html\nShow full note\nGarden film\nBell sound\nUse both\nSuggested\nFilm and bell go out on Friday.\nChoose\n1\nFilm only\nLaunch without the bell.\nChoose\n2\nHold\nKeep the old clip for now.\nChoose\n3\nChange something\nSend"
+}
