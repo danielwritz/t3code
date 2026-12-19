@@ -2,11 +2,18 @@
 // Polls GET /api/screen-sight/v2/debug ONLY while open/mounted and cleans up immediately on close.
 // Every number lives here, in local memory — never on the live screen or Voice Orb.
 import { useGT } from "gt-react";
-import { ActivityIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  PanelBottomIcon,
+  RefreshCwIcon,
+  SquareArrowOutUpRightIcon,
+  XIcon,
+} from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 
 import {
   recordScreenSightDebugPoll,
@@ -51,6 +58,12 @@ function stateBadgeVariant(
 
 export interface AssistantDebuggerPanelProps {
   readonly onClose: () => void;
+  /** "window" fills its own pop-out window; "inline" (default) sits inside the Voice Card. */
+  readonly mode?: "inline" | "window";
+  /** In its own window: closes the window and shows the debugger inside the Voice Card. */
+  readonly onDock?: () => void;
+  /** Inside the Voice Card: moves the debugger to its own window. */
+  readonly onPopOut?: () => void;
   /** Override for deterministic browser tests (defaults to live bridge). */
   readonly fetchDebug?: () => Promise<ScreenSightV2DebugResponse | null>;
   /** Override for deterministic browser tests (defaults to live bridge). */
@@ -145,104 +158,126 @@ export function AssistantDebuggerPanel(props: AssistantDebuggerPanelProps) {
     if (focus) tabRefs.current[value]?.focus();
   };
 
-  return (
-    <section
-      ref={scrollRef}
-      tabIndex={-1}
-      role="region"
-      aria-label={gt`Assistant debugger`}
-      data-assistant-debugger
-      data-assistant-debugger-tab={tab}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          props.onClose();
-        }
-      }}
-      className="min-h-0 flex-1 overflow-y-auto border-t border-border bg-muted/25 px-3 py-2.5 text-2xs leading-snug focus-visible:outline-hidden"
+  const windowed = props.mode === "window";
+
+  const titleRow = (
+    <div
+      data-assistant-debugger-titlebar={windowed ? "" : undefined}
+      className={cn(
+        "flex items-center gap-1.5",
+        // The bar moves the window. Its buttons stay clear of the native window buttons.
+        windowed && [
+          "drag-region h-10 shrink-0 px-3 wco:h-(--workspace-topbar-height) wco:pr-(--workspace-native-controls-inset)",
+          COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+        ],
+      )}
     >
-      {/* Header, tabs and the feed's count stay pinned while the tab below scrolls. */}
-      <div
-        data-assistant-debugger-pinned
-        className="sticky -top-2.5 z-10 -mx-3 -mt-2.5 mb-2 bg-popover/95 backdrop-blur-md"
+      <ActivityIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      <span className="font-semibold text-foreground">{gt`Assistant debugger`}</span>
+      <Badge
+        size="sm"
+        variant={stateBadgeVariant(snapshot?.state ?? null)}
+        data-assistant-debugger-state={snapshot?.state ?? status}
       >
-        <div className="grid gap-2 bg-muted/25 px-3 pt-2.5 pb-2">
-          <div className="flex items-center gap-1.5">
-            <ActivityIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="font-semibold text-foreground">{gt`Assistant debugger`}</span>
-            <Badge
-              size="sm"
-              variant={stateBadgeVariant(snapshot?.state ?? null)}
-              data-assistant-debugger-state={snapshot?.state ?? status}
-            >
-              {stateLabel(snapshot?.state ?? null)}
-            </Badge>
-            <span className="ml-auto flex shrink-0 items-center gap-0.5">
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                data-assistant-debugger-refresh
-                aria-label={gt`Refresh Screen Sight telemetry`}
-                onClick={() => void pollOnce()}
-              >
-                <RefreshCwIcon aria-hidden className="size-3" />
-              </Button>
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                data-assistant-debugger-close
-                aria-label={gt`Close assistant debugger`}
-                onClick={props.onClose}
-              >
-                <XIcon aria-hidden className="size-3" />
-              </Button>
-            </span>
-          </div>
-
-          <div
-            role="tablist"
-            aria-label={gt`Debugger views`}
-            className="flex gap-0.5 rounded-md bg-input/40 p-0.5"
-            onKeyDown={(event) => {
-              if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-              event.preventDefault();
-              const step = event.key === "ArrowRight" ? 1 : -1;
-              const next = TABS[(TABS.indexOf(tab) + step + TABS.length) % TABS.length]!;
-              selectTab(next, true);
-            }}
+        {stateLabel(snapshot?.state ?? null)}
+      </Badge>
+      <span className="ml-auto flex shrink-0 items-center gap-0.5">
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          data-assistant-debugger-refresh
+          aria-label={gt`Refresh Screen Sight telemetry`}
+          onClick={() => void pollOnce()}
+        >
+          <RefreshCwIcon aria-hidden className="size-3" />
+        </Button>
+        {windowed && props.onDock ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            data-assistant-debugger-dock
+            onClick={props.onDock}
           >
-            {TABS.map((value) => (
-              <button
-                key={value}
-                ref={(element) => {
-                  tabRefs.current[value] = element;
-                }}
-                type="button"
-                role="tab"
-                id={`${idBase}-tab-${value}`}
-                aria-controls={`${idBase}-panel-${value}`}
-                aria-selected={tab === value}
-                tabIndex={tab === value ? 0 : -1}
-                data-assistant-debugger-tab-button={value}
-                onClick={() => selectTab(value, false)}
-                className={cn(
-                  "min-w-0 flex-1 truncate rounded-sm px-1.5 py-0.5 font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  tab === value
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {tabLabel(value)}
-              </button>
-            ))}
-          </div>
-          {tab === "activations" ? <AssistantDebuggerActivationsToolbar /> : null}
-        </div>
-      </div>
+            <PanelBottomIcon aria-hidden className="size-3" />
+            {gt`Dock inside card`}
+          </Button>
+        ) : null}
+        {!windowed && props.onPopOut ? (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            data-assistant-debugger-popout
+            aria-label={gt`Pop out to window`}
+            onClick={props.onPopOut}
+          >
+            <SquareArrowOutUpRightIcon aria-hidden className="size-3" />
+          </Button>
+        ) : null}
+        {windowed ? null : (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            data-assistant-debugger-close
+            aria-label={gt`Close assistant debugger`}
+            onClick={props.onClose}
+          >
+            <XIcon aria-hidden className="size-3" />
+          </Button>
+        )}
+      </span>
+    </div>
+  );
 
-      {/* Every tab stays mounted (hidden when not shown) so open rows and polling survive a switch. */}
+  const tabsAndToolbar = (
+    <>
+      <div
+        role="tablist"
+        aria-label={gt`Debugger views`}
+        className="flex gap-0.5 rounded-md bg-input/40 p-0.5"
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+          event.preventDefault();
+          const step = event.key === "ArrowRight" ? 1 : -1;
+          const next = TABS[(TABS.indexOf(tab) + step + TABS.length) % TABS.length]!;
+          selectTab(next, true);
+        }}
+      >
+        {TABS.map((value) => (
+          <button
+            key={value}
+            ref={(element) => {
+              tabRefs.current[value] = element;
+            }}
+            type="button"
+            role="tab"
+            id={`${idBase}-tab-${value}`}
+            aria-controls={`${idBase}-panel-${value}`}
+            aria-selected={tab === value}
+            tabIndex={tab === value ? 0 : -1}
+            data-assistant-debugger-tab-button={value}
+            onClick={() => selectTab(value, false)}
+            className={cn(
+              "min-w-0 flex-1 truncate rounded-sm px-1.5 py-0.5 font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              tab === value
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {tabLabel(value)}
+          </button>
+        ))}
+      </div>
+      {tab === "activations" ? <AssistantDebuggerActivationsToolbar /> : null}
+    </>
+  );
+
+  // Every tab stays mounted (hidden when not shown) so open rows and polling survive a switch.
+  const tabPanels = (
+    <>
       <div
         role="tabpanel"
         id={`${idBase}-panel-activations`}
@@ -273,6 +308,62 @@ export function AssistantDebuggerPanel(props: AssistantDebuggerPanelProps) {
       >
         <AssistantDebuggerWaterfallTab />
       </div>
+    </>
+  );
+
+  if (windowed) {
+    return (
+      <section
+        tabIndex={-1}
+        role="region"
+        aria-label={gt`Assistant debugger`}
+        data-assistant-debugger="window"
+        data-assistant-debugger-tab={tab}
+        className="flex h-screen w-screen flex-col overflow-hidden bg-background text-xs leading-snug text-foreground focus-visible:outline-hidden"
+      >
+        <div data-assistant-debugger-pinned className="shrink-0 border-b border-border bg-muted/25">
+          {titleRow}
+          <div className="grid gap-2 px-3 pb-2">{tabsAndToolbar}</div>
+        </div>
+        <div
+          ref={(element) => {
+            scrollRef.current = element;
+          }}
+          className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5"
+        >
+          {tabPanels}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section
+      ref={scrollRef}
+      tabIndex={-1}
+      role="region"
+      aria-label={gt`Assistant debugger`}
+      data-assistant-debugger
+      data-assistant-debugger-tab={tab}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          props.onClose();
+        }
+      }}
+      className="min-h-0 flex-1 overflow-y-auto border-t border-border bg-muted/25 px-3 py-2.5 text-2xs leading-snug focus-visible:outline-hidden"
+    >
+      {/* Header, tabs and the feed's count stay pinned while the tab below scrolls. */}
+      <div
+        data-assistant-debugger-pinned
+        className="sticky -top-2.5 z-10 -mx-3 -mt-2.5 mb-2 bg-popover/95 backdrop-blur-md"
+      >
+        <div className="grid gap-2 bg-muted/25 px-3 pt-2.5 pb-2">
+          {titleRow}
+          {tabsAndToolbar}
+        </div>
+      </div>
+      {tabPanels}
     </section>
   );
 }

@@ -1,9 +1,11 @@
 import "~/index.css";
 
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { act, render } from "../../../test/render";
+import { act, render, stubGlobal } from "../../../test/render";
 import {
   beginAssistantTurn,
   recordAssistantActivation,
@@ -15,7 +17,10 @@ import type {
   ScreenSightV2ControlAction,
   ScreenSightV2DebugResponse,
 } from "../../voice-mode/screenSight/screenSightBridge";
+import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { AssistantDebuggerPanel } from "./AssistantDebuggerPanel";
+import { closeAssistantDebuggerWindow, useAssistantDebuggerStore } from "./assistantDebuggerWindow";
+import { GlobalVoiceDock } from "./GlobalVoiceDock";
 
 const PAUSED_DEBUG: ScreenSightV2DebugResponse = {
   ok: true,
@@ -158,5 +163,112 @@ describe("AssistantDebuggerPanel", () => {
     await screen.getByRole("button", { name: "Clear" }).click();
     await expect.element(screen.getByText(/No call turns yet/)).toBeVisible();
     expect(useAssistantDebugStore.getState().turns).toHaveLength(0);
+  });
+});
+
+/** A Porch Lamp call with the desktop app's pop-out bridge, reset after the test. */
+function usePorchLampCall(bridge: Record<string, unknown>): Disposable {
+  const stub = stubGlobal("desktopBridge", bridge);
+  const reset = () => {
+    closeAssistantDebuggerWindow();
+    useAssistantDebuggerStore.setState({ popout: null, inline: false });
+    useVoiceModeStore.getState().resetAllForTests();
+  };
+  reset();
+  useVoiceModeStore.getState().joinThread({
+    threadRef: scopeThreadRef("env-porch" as EnvironmentId, "thread-porch-lamp" as ThreadId),
+    title: "Porch Lamp",
+  });
+  return {
+    [Symbol.dispose]() {
+      reset();
+      stub[Symbol.dispose]();
+    },
+  };
+}
+
+const click = (element: Element | null | undefined) =>
+  act(() => (element as HTMLElement | null | undefined)?.click());
+const trigger = () => document.querySelector("[data-assistant-debugger-trigger]");
+const openVoiceCard = () => click(document.querySelector("[data-voice-orbs-controls]"));
+
+describe("Assistant debugger in its own window", () => {
+  it("opens from the Voice Card, outlives the card, raises on a second press, and docks back", async () => {
+    const bridge = {
+      allowThreadPopout: vi.fn(async (_name: string) => undefined),
+      revealThreadPopout: vi.fn(async (_name: string) => undefined),
+      revealWindow: vi.fn(async () => undefined),
+    };
+    using _call = usePorchLampCall(bridge);
+    using open = vi.spyOn(window, "open");
+    const debug = vi.fn(async () => PAUSED_DEBUG);
+    await using _screen = await render(<GlobalVoiceDock screenSightDebug={debug} />);
+
+    await openVoiceCard();
+    await click(trigger());
+    await expect.poll(() => useAssistantDebuggerStore.getState().popout).not.toBeNull();
+    const popout = useAssistantDebuggerStore.getState().popout!;
+    expect(popout.name).toMatch(/^t3-assistant-debugger:\d+$/);
+    expect(bridge.allowThreadPopout).toHaveBeenCalledWith(popout.name);
+    expect(open).toHaveBeenCalledWith("about:blank", popout.name, "popup,width=560,height=720");
+    expect(popout.window.document.title).toBe("Assistant debugger");
+    const panel = popout.window.document.querySelector("[data-assistant-debugger='window']");
+    expect(panel?.querySelector("[data-assistant-debugger-titlebar]")?.className).toContain(
+      "drag-region",
+    );
+    await expect.poll(() => debug.mock.calls.length).toBeGreaterThan(0);
+    expect(document.querySelector("[data-assistant-debugger]")).toBeNull();
+    expect(trigger()?.getAttribute("data-assistant-debugger-trigger")).toBe("window");
+
+    // Closing the Voice Card leaves the window open and drawing.
+    await click(document.querySelector("[aria-label='Close voice card']"));
+    expect(trigger()).toBeNull();
+    expect(popout.window.closed).toBe(false);
+    expect(
+      popout.window.document.querySelector("[data-assistant-debugger='window']"),
+    ).not.toBeNull();
+
+    // A second press raises the same window instead of opening another.
+    await openVoiceCard();
+    await click(trigger());
+    expect(bridge.revealThreadPopout).toHaveBeenCalledWith(popout.name);
+    expect(open).toHaveBeenCalledTimes(1);
+
+    // Dock inside card closes the window and shows the debugger in the card.
+    await click(popout.window.document.querySelector("[data-assistant-debugger-dock]"));
+    await expect.poll(() => popout.window.closed).toBe(true);
+    expect(useAssistantDebuggerStore.getState().popout).toBeNull();
+    expect(bridge.revealWindow).toHaveBeenCalled();
+    expect(document.querySelector("[data-assistant-debugger]")).not.toBeNull();
+
+    // Pop out to window moves it back out of the card.
+    await click(document.querySelector("[data-assistant-debugger-popout]"));
+    await expect.poll(() => useAssistantDebuggerStore.getState().popout).not.toBeNull();
+    const second = useAssistantDebuggerStore.getState().popout!;
+    expect(second.name).not.toBe(popout.name);
+    expect(document.querySelector("[data-assistant-debugger]")).toBeNull();
+
+    // The user closing the window ends it: nothing is left drawing or listening.
+    await act(() => second.window.dispatchEvent(new Event("pagehide")));
+    expect(useAssistantDebuggerStore.getState()).toMatchObject({ popout: null, inline: false });
+    await expect.poll(() => second.window.closed).toBe(true);
+    expect(trigger()?.getAttribute("data-assistant-debugger-trigger")).toBe("closed");
+  });
+
+  it("shows the debugger inside the card when the window is blocked", async () => {
+    using _call = usePorchLampCall({
+      allowThreadPopout: vi.fn(async () => undefined),
+      revealThreadPopout: vi.fn(async () => undefined),
+    });
+    using _open = vi.spyOn(window, "open").mockReturnValue(null);
+    await using _screen = await render(
+      <GlobalVoiceDock screenSightDebug={async () => PAUSED_DEBUG} />,
+    );
+
+    await openVoiceCard();
+    await click(trigger());
+    await expect.poll(() => document.querySelector("[data-assistant-debugger]")).not.toBeNull();
+    expect(useAssistantDebuggerStore.getState().popout).toBeNull();
+    expect(trigger()?.getAttribute("aria-expanded")).toBe("true");
   });
 });
