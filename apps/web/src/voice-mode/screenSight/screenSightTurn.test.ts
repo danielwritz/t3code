@@ -22,7 +22,7 @@ import {
 } from "./screenSightBridge";
 import {
   SCREEN_SIGHT_NOT_ALLOWED_LINE,
-  SCREEN_SIGHT_NOT_CLAUDE_LINE,
+  SCREEN_SIGHT_NOT_CLAUDE_OR_CODEX_LINE,
   SCREEN_SIGHT_PARTIAL_DEBOUNCE_MS,
   asksToSeeScreen,
   createScreenSightPartialTap,
@@ -41,6 +41,7 @@ import {
 const ENV = EnvironmentId.make("env-garden");
 const CLAUDE_THREAD = "thread-lamps";
 const CODEX_THREAD = "thread-weather";
+const ROUTER_THREAD = "thread-library-router";
 
 const snapshot = (overrides: Partial<ScreenSightSnapshot> = {}): ScreenSightSnapshot => ({
   snapshotId: "snap-1",
@@ -71,7 +72,26 @@ const claudeTarget = {
   providerInstanceId: "claudeAgent",
   modelId: "claude-opus-5-5",
 };
-const codexTarget = { driverKind: "codex", providerInstanceId: "codex", modelId: "gpt-5" };
+const codexTarget = {
+  driverKind: "codex",
+  providerInstanceId: "codex",
+  modelId: "gpt-6.3-astra",
+};
+const routerTarget = {
+  driverKind: "openrouter",
+  providerInstanceId: "openrouter",
+  modelId: "router-lamp-1",
+};
+
+const PROVIDERS = [
+  { instanceId: "claudeAgent", driver: "claudeAgent" },
+  { instanceId: "codex", driver: "codex" },
+  { instanceId: "openrouter", driver: "openrouter" },
+] as never;
+const MODEL_BY_THREAD: Readonly<Record<string, { instanceId: string; model: string }>> = {
+  [CODEX_THREAD]: { instanceId: "codex", model: "gpt-6.3-astra" },
+  [ROUTER_THREAD]: { instanceId: "openrouter", model: "router-lamp-1" },
+};
 
 /** A fake overlay: `pending` pictures go out once each, as the real one marks them used. */
 function fakeBridge(options: {
@@ -117,10 +137,14 @@ function setup(
   const turns = createScreenSightTurns({
     enabled: () => enabled,
     bridge,
-    target: (t) => ({
-      destination: t.input.threadId === CODEX_THREAD ? codexTarget : claudeTarget,
-      claude: t.input.threadId !== CODEX_THREAD,
-    }),
+    target: (t) =>
+      screenSightDestination(
+        (MODEL_BY_THREAD[t.input.threadId] ?? {
+          instanceId: "claudeAgent",
+          model: "claude-opus-5-5",
+        }) as never,
+        PROVIDERS,
+      ),
     now: () => nowMs,
   });
   return { turns, advance: (ms: number) => (nowMs += ms) };
@@ -146,21 +170,35 @@ describe("Screen sight turns", () => {
     expect(out.input.message.text).toContain("red circle at (170, 350)");
   });
 
-  it("gives a non-Claude turn no picture and tells the user to use a Claude thread", async () => {
+  it("gives a Codex turn the waiting picture, and a fresh snap when the user asks", async () => {
+    const { bridge, calls } = fakeBridge({
+      pending: [snapshot()],
+      snap: snapshot({ snapshotId: "snap-2" }),
+    });
+    const { turns, advance } = setup(bridge);
+    const pulled = await turns.withPicture(turn(CODEX_THREAD, "Check the weather page"));
+    advance(10_000);
+    const snapped = await turns.withPicture(turn(CODEX_THREAD, "look at this weather page"));
+    expect(calls).toEqual(["pull:codex", "snap:codex"]);
+    expect(pulled.input.message.attachments[0]).toMatchObject({ name: "screen-sight-snap-1.jpg" });
+    expect(snapped.input.message.attachments[0]).toMatchObject({ name: "screen-sight-snap-2.jpg" });
+  });
+
+  it("gives a blocked turn no picture and tells the user to use a Claude or Codex thread", async () => {
     const { bridge, calls } = fakeBridge({ pending: [snapshot()] });
     const notices: string[] = [];
-    const original = turn(CODEX_THREAD, "Check the weather page");
+    const original = turn(ROUTER_THREAD, "Check the weather page");
     const out = await setup(bridge).turns.withPicture(original, (line) => notices.push(line));
     await flush();
     expect(out).toBe(original);
     expect(calls).toEqual(["status"]);
-    expect(notices).toEqual([SCREEN_SIGHT_NOT_CLAUDE_LINE]);
+    expect(notices).toEqual([SCREEN_SIGHT_NOT_CLAUDE_OR_CODEX_LINE]);
   });
 
-  it("stays quiet on a non-Claude turn when nothing is waiting and nobody asked", async () => {
+  it("stays quiet on a blocked turn when nothing is waiting and nobody asked", async () => {
     const { bridge } = fakeBridge({});
     const notices: string[] = [];
-    await setup(bridge).turns.withPicture(turn(CODEX_THREAD, "Read the library list"), (l) =>
+    await setup(bridge).turns.withPicture(turn(ROUTER_THREAD, "Read the library list"), (l) =>
       notices.push(l),
     );
     await flush();
@@ -221,10 +259,10 @@ describe("Screen sight turns", () => {
     expect(calls.filter((c) => c.startsWith("snap"))).toEqual(["snap:claudeAgent"]);
   });
 
-  it("a non-Claude job first leaves the picture for the next Claude job", async () => {
+  it("a blocked job first leaves the picture for the next Claude job", async () => {
     const { bridge } = fakeBridge({ pending: [snapshot()] });
     const { turns } = setup(bridge);
-    const weather = await turns.withPicture(turn(CODEX_THREAD, "Check the weather page"));
+    const weather = await turns.withPicture(turn(ROUTER_THREAD, "Check the weather page"));
     const lamps = await turns.withPicture(turn(CLAUDE_THREAD, "Fix the porch timer"));
     expect(weather.input.message.attachments).toHaveLength(0);
     expect(lamps.input.message.attachments).toHaveLength(1);
@@ -308,13 +346,13 @@ describe("Screen sight turns", () => {
       { snapshotId: "snap-102", markCount: 2 },
     ]);
 
-    // Negative cases: non-Claude thread, Screen Sight off, and empty bridge never report a capture.
+    // Negative cases: blocked thread, Screen Sight off, and empty bridge never report a capture.
     const ignored: ScreenSightCaptureEvent[] = [];
     const { bridge: nonClaudeBridge } = fakeBridge({
       pending: [snapshot({ snapshotId: "snap-x" })],
     });
     await setup(nonClaudeBridge).turns.withPicture(
-      turn(CODEX_THREAD, "Weather"),
+      turn(ROUTER_THREAD, "Weather"),
       () => {},
       (e) => ignored.push(e),
     );
@@ -427,28 +465,26 @@ describe("screenSightDestination", () => {
     { instanceId: "claudeAgent", driver: "claudeAgent" },
     { instanceId: "antigravity", driver: "claudeAgent" },
     { instanceId: "codex", driver: "codex" },
+    { instanceId: "openrouter", driver: "codex" },
+    { instanceId: "router", driver: "openrouter" },
+    { instanceId: "gemini", driver: "gemini" },
   ] as never;
+  const allowed = (instanceId: string, model: string) =>
+    screenSightDestination({ instanceId, model } as never, providers).allowed;
 
-  it("is Claude only for the Claude driver", () => {
-    expect(
-      screenSightDestination(
-        { instanceId: "claudeAgent", model: "claude-opus-5-5" } as never,
-        providers,
-      ).claude,
-    ).toBe(true);
-    expect(
-      screenSightDestination({ instanceId: "codex", model: "gpt-5" } as never, providers).claude,
-    ).toBe(false);
+  it("allows the Claude and Codex drivers for v1 pictures", () => {
+    expect(allowed("claudeAgent", "claude-opus-5-5")).toBe(true);
+    expect(allowed("codex", "gpt-6.3-astra")).toBe(true);
   });
 
-  it("a Claude model name on another provider is not Claude", () => {
-    expect(
-      screenSightDestination(
-        { instanceId: "antigravity", model: "claude-opus-5-5" } as never,
-        providers,
-      ).claude,
-    ).toBe(false);
-    expect(screenSightDestination(null, providers)).toEqual({ destination: null, claude: false });
+  it("blocks other drivers, spoofed names, and an unknown instance", () => {
+    expect(allowed("antigravity", "claude-opus-5-5")).toBe(false);
+    expect(allowed("openrouter", "gpt-6.3-astra")).toBe(false);
+    expect(allowed("codex", "jev-lamp-2")).toBe(false);
+    expect(allowed("router", "router-lamp-1")).toBe(false);
+    expect(allowed("gemini", "gemini-3-pro")).toBe(false);
+    expect(allowed("porch-box", "gpt-6.3-astra")).toBe(false);
+    expect(screenSightDestination(null, providers)).toEqual({ destination: null, allowed: false });
   });
 });
 
@@ -485,7 +521,7 @@ describe("Screen sight v2 destination guard", () => {
     modelId: "gemini-4-neon",
   };
   const gemini = { driverKind: "gemini", providerInstanceId: "gemini", modelId: "gemini-3-pro" };
-  const codex = { driverKind: "codex", providerInstanceId: "codex", modelId: "gpt-5" };
+  const codex = { driverKind: "codex", providerInstanceId: "codex", modelId: "gpt-6.3-astra" };
   const spoofedOpenAi = {
     driverKind: "antigravity",
     providerInstanceId: "openai",
@@ -498,17 +534,36 @@ describe("Screen sight v2 destination guard", () => {
   };
   const unknown = { driverKind: "", providerInstanceId: "local-box", modelId: "local-model" };
 
-  it("allows local Claude always and gates local Gemini/Antigravity on allowLocalGemini", () => {
+  it("allows Claude and Codex always and gates local Gemini/Antigravity on allowLocalGemini", () => {
     expect(isScreenSightDestinationAllowed(claude, { allowLocalGemini: true })).toBe(true);
     expect(isScreenSightDestinationAllowed(claude, { allowLocalGemini: false })).toBe(true);
+    expect(isScreenSightDestinationAllowed(codex, { allowLocalGemini: true })).toBe(true);
+    expect(isScreenSightDestinationAllowed(codex, { allowLocalGemini: false })).toBe(true);
     expect(isScreenSightDestinationAllowed(antigravity, { allowLocalGemini: true })).toBe(true);
     expect(isScreenSightDestinationAllowed(gemini, { allowLocalGemini: true })).toBe(true);
     expect(isScreenSightDestinationAllowed(antigravity, { allowLocalGemini: false })).toBe(false);
     expect(isScreenSightDestinationAllowed(gemini, { allowLocalGemini: false })).toBe(false);
   });
 
-  it("blocks Codex, external/spoofed, and unknown providers even when allowLocalGemini is true", () => {
-    expect(isScreenSightDestinationAllowed(codex, { allowLocalGemini: true })).toBe(false);
+  it("blocks external, spoofed, and unknown providers even when allowLocalGemini is true", () => {
+    const blocked = [
+      { driverKind: "openai", providerInstanceId: "openai", modelId: "gpt-6.3-astra" },
+      { driverKind: "openrouter", providerInstanceId: "openrouter", modelId: "router-lamp-1" },
+      { driverKind: "xai", providerInstanceId: "xai", modelId: "weather-1" },
+      { driverKind: "jev", providerInstanceId: "jev", modelId: "jev-lamp-2" },
+      { driverKind: "cursor", providerInstanceId: "cursor", modelId: "library-1" },
+      { driverKind: "opencode", providerInstanceId: "opencode", modelId: "library-2" },
+      { driverKind: "codex", providerInstanceId: "openrouter", modelId: "gpt-6.3-astra" },
+      { driverKind: "codex", providerInstanceId: "codex", modelId: "jev-lamp-2" },
+      { driverKind: "codex", providerInstanceId: "antigravity", modelId: "gemini-4-neon" },
+      { driverKind: "  ", providerInstanceId: "codex", modelId: "gpt-6.3-astra" },
+    ];
+    for (const destination of blocked) {
+      expect(
+        isScreenSightDestinationAllowed(destination, { allowLocalGemini: true }),
+        JSON.stringify(destination),
+      ).toBe(false);
+    }
     expect(isScreenSightDestinationAllowed(spoofedOpenAi, { allowLocalGemini: true })).toBe(false);
     expect(isScreenSightDestinationAllowed(spoofedClaude, { allowLocalGemini: true })).toBe(false);
     expect(isScreenSightDestinationAllowed(unknown, { allowLocalGemini: true })).toBe(false);
@@ -626,9 +681,12 @@ describe("Screen sight v2 reference hand-off", () => {
         commitRef: options.commitRef,
       },
       target: (t) => {
-        if (t.input.threadId === CODEX_THREAD) return { destination: codexTarget, claude: false };
-        if (t.input.threadId === GEMINI_THREAD) return { destination: geminiTarget, claude: false };
-        return { destination: claudeTarget, claude: true };
+        if (t.input.threadId === CODEX_THREAD) return { destination: codexTarget, allowed: true };
+        if (t.input.threadId === ROUTER_THREAD)
+          return { destination: routerTarget, allowed: false };
+        if (t.input.threadId === GEMINI_THREAD)
+          return { destination: geminiTarget, allowed: false };
+        return { destination: claudeTarget, allowed: true };
       },
       now: () => nowMs,
       onV2State: (s) => states.push(s),
@@ -759,7 +817,7 @@ describe("Screen sight v2 reference hand-off", () => {
     expect(captured).toEqual([{ snapshotId: "ss_20261218_163512_a3f1", markCount: 1 }]);
   });
 
-  it("blocks Codex always, blocks local Gemini when flag is off, and handles 403 and paused_private cleanly", async () => {
+  it("sends Codex a clip with the Gemini flag off, blocks Gemini and other models, and handles 403 and paused_private cleanly", async () => {
     const requests: ScreenSightV2CommitRefRequest[] = [];
     const { turns: blockedFlagTurns } = setupV2({
       allowLocalGemini: false,
@@ -772,24 +830,35 @@ describe("Screen sight v2 reference hand-off", () => {
     await blockedFlagTurns.withPicture(turn(GEMINI_THREAD, "look at this"), (n) =>
       noticesOff.push(n),
     );
-    await blockedFlagTurns.withPicture(turn(CODEX_THREAD, "look at this"), (n) =>
+    await blockedFlagTurns.withPicture(turn(ROUTER_THREAD, "look at this"), (n) =>
       noticesOff.push(n),
     );
     expect(requests).toEqual([]);
-    expect(noticesOff).toEqual([SCREEN_SIGHT_NOT_CLAUDE_LINE, SCREEN_SIGHT_NOT_CLAUDE_LINE]);
+    expect(noticesOff).toEqual([
+      SCREEN_SIGHT_NOT_CLAUDE_OR_CODEX_LINE,
+      SCREEN_SIGHT_NOT_CLAUDE_OR_CODEX_LINE,
+    ]);
+    await blockedFlagTurns.withPicture(turn(CODEX_THREAD, "look at this"), (n) =>
+      noticesOff.push(n),
+    );
+    expect(requests).toMatchObject([{ mode: "thread_attach", destination: codexTarget }]);
+    expect(noticesOff).toHaveLength(2);
 
-    // When allowLocalGemini is true, Codex is still blocked client-side with zero bridge calls.
-    const noticesCodex: string[] = [];
-    const { turns: codexTurns } = setupV2({
+    // When allowLocalGemini is true, other models stay blocked client-side with zero bridge calls.
+    requests.length = 0;
+    const noticesRouter: string[] = [];
+    const { turns: routerTurns } = setupV2({
       allowLocalGemini: true,
       commitRef: async (req) => {
         requests.push(req);
         return null;
       },
     });
-    await codexTurns.withPicture(turn(CODEX_THREAD, "look at this"), (n) => noticesCodex.push(n));
+    await routerTurns.withPicture(turn(ROUTER_THREAD, "look at this"), (n) =>
+      noticesRouter.push(n),
+    );
     expect(requests).toEqual([]);
-    expect(noticesCodex).toEqual([SCREEN_SIGHT_NOT_ALLOWED_LINE]);
+    expect(noticesRouter).toEqual([SCREEN_SIGHT_NOT_ALLOWED_LINE]);
 
     // Daemon 403 and paused_private never leak pixels and never throw.
     const { turns: serverGuardTurns, states } = setupV2({
@@ -851,19 +920,19 @@ describe("Screen sight v2 reference hand-off", () => {
       allowLocalGemini: true,
       commitRef: async () => null,
     });
-    const codexWithRef = turn(
-      CODEX_THREAD,
+    const routerWithRef = turn(
+      ROUTER_THREAD,
       'Fix the weather timer [priority 1]\n\n[Screen Sight ref ss_20261218_163512_a3f1 | "Garden Lamps - Porch Timer" | cursor over "Save Schedule"]',
     );
-    const stripped = await turns.withPicture(codexWithRef);
+    const stripped = await turns.withPicture(routerWithRef);
     expect(stripped.input.message.text).toBe("Fix the weather timer [priority 1]");
     expect(stripped.input.message.text).not.toContain("Garden Lamps");
     expect(stripped.input.message.text).not.toContain("Save Schedule");
     expect(stripped.input.message.attachments).toHaveLength(0);
 
     // Negative case: a blocked turn with no Screen Sight ref bracket is returned unchanged.
-    const normalCodex = turn(CODEX_THREAD, "Check the [weather] schedule [2]");
-    const untouched = await turns.withPicture(normalCodex);
-    expect(untouched).toBe(normalCodex);
+    const normalRouter = turn(ROUTER_THREAD, "Check the [weather] schedule [2]");
+    const untouched = await turns.withPicture(normalRouter);
+    expect(untouched).toBe(normalRouter);
   });
 });

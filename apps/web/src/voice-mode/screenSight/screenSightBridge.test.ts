@@ -538,7 +538,11 @@ describe("screen sight bridge v2", () => {
       revision: 2,
       refId: "ss_test_1",
       finalTranscript: "look at this",
-      destination: { driverKind: "codex", providerInstanceId: "codex", modelId: "gpt-5" },
+      destination: {
+        driverKind: "openrouter",
+        providerInstanceId: "openrouter",
+        modelId: "router-lamp-1",
+      },
       includeKeyframesBase64: true,
       maxKeyframes: 4,
     });
