@@ -620,3 +620,19 @@ function unseen(thread: EnvironmentThreadShell) {
 }
 
 const trailOf = (task: DuetTask) => [...(task.context?.trail ?? []), task.key].join("\u0000");
+
+export type DuetTaskView = "main" | "all" | "scheduled" | "needs";
+
+/**
+ * The view a Tasks panel shows and whether it offers Everything's Needs you. `needs` is how many
+ * threads wait for the user, or null where Needs you has no tab (no Everything, or Everything
+ * itself). The tab stays while it is open, so answering the last card does not move the view.
+ */
+export function resolveTaskView(
+  view: DuetTaskView,
+  options: { all: boolean; needs: number | null },
+) {
+  const needsTab = options.needs !== null && (options.needs > 0 || view === "needs");
+  const gone = (view === "needs" && !needsTab) || (view === "all" && !options.all);
+  return { view: gone ? ("main" as const) : view, needsTab };
+}
