@@ -1,0 +1,46 @@
+{
+  "image": "desktop.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "title": {
+      "x": 32,
+      "y": 11.75,
+      "w": 132.22,
+      "h": 16.5
+    },
+    "tabs": {
+      "x": 12,
+      "y": 40,
+      "w": 1256,
+      "h": 24.5
+    },
+    "dock": {
+      "x": 1138.42,
+      "y": 8,
+      "w": 129.58,
+      "h": 24
+    },
+    "titlebar": {
+      "x": 12,
+      "y": 8,
+      "w": 1256,
+      "h": 24
+    }
+  },
+  "visibleText": "Assistant debugger\nAmbient\nDock inside card\nActivations\nScreen Sight\nWaterfall\nTools fired 1 · corrected 1\nClear\nYou: “Ask the paint shop about fence stain”\nHands-free\nAgent\nStarted Paint Shop\nRunning\n…\nAgent\nSecond Look\nGarden Fence → Paint Shop\nCorrected\n420 ms"
+}
