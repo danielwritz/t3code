@@ -55,9 +55,20 @@ import { capWhisperText, StreamingSentenceExtractor } from "./voiceTextFormatter
 import type { CallHelperGoBackResult } from "./assistant/callHelper/callHelper";
 import { performVoiceGoBack } from "./assistant/callHelper/callHelperHost";
 import { secondLookRuns } from "./assistant/callHelper/callHelperSecondLook";
-import { helperSpeaksForCall, type FastConversation } from "./assistant/voiceFastConversation";
+import {
+  helperOnCall,
+  helperSpeaksForCall,
+  type FastConversation,
+} from "./assistant/voiceFastConversation";
 import { createAppFastConversation } from "./assistant/voiceFastConversationHost";
 import { fastConversationCalls } from "./assistant/voiceFastSupport";
+import {
+  decideReadout,
+  readoutTier0,
+  runOrigin,
+  type ReadoutDecision,
+  type RunOrigin,
+} from "./assistant/voiceReadoutGate";
 import {
   createVoiceEndpointCoordinator,
   type VoiceUtteranceRef,
@@ -146,6 +157,13 @@ const RUNNING_STATUSES = new Set(["preparing", "queued", "starting", "running"])
 /** Tracks currently-streaming assistant replies and whispered thinking across active voice threads so Esc works even during silent gaps between sentences. */
 const activeStreamingReplies = new Set<string>();
 
+interface ReplyGate {
+  decision: ReadoutDecision | null;
+  asked: boolean;
+  held: string[];
+  ended: boolean;
+}
+
 function clearStreamingRepliesForThread(threadKey: string): void {
   const prefix = `${threadKey}:`;
   for (const key of activeStreamingReplies) {
@@ -218,6 +236,8 @@ function VoiceThreadWatcher({
   const completedMessagesRef = useRef<Set<string>>(new Set());
   const streamedMessagesRef = useRef<Set<string>>(new Set());
   const extractorsRef = useRef<Map<string, StreamingSentenceExtractor>>(new Map());
+  /** Replies the user did not ask for, held by the readout gate until it decides. */
+  const replyGatesRef = useRef<Map<string, ReplyGate>>(new Map());
   /** Thinking already in progress when whispering became possible: only its new text is whispered. */
   const thinkingToCatchUpRef = useRef<Set<string>>(new Set());
   const wasRunActiveRef = useRef(false);
@@ -243,6 +263,7 @@ function VoiceThreadWatcher({
         completedMessagesRef.current.add(activeMessageId);
       }
       extractorsRef.current.clear();
+      replyGatesRef.current.clear();
       for (const streamingId of streamedMessagesRef.current) {
         completedMessagesRef.current.add(streamingId);
       }
@@ -429,6 +450,56 @@ function VoiceThreadWatcher({
       drivers.narrationQueue.stopWhispersForThread(threadKey);
     }
 
+    const speakReply = (sentences: ReadonlyArray<string>) => {
+      for (const sentence of sentences) {
+        drivers.narrationQueue.enqueue({
+          threadKey,
+          threadTitle: title,
+          environmentId: threadRef.environmentId,
+          text: sentence,
+        });
+      }
+    };
+    const chimeAllowed = () => {
+      const now = useVoiceModeStore.getState();
+      return now.settings.speakerChimes && !now.speakerMuted && !now.sessions[threadKey]?.muted;
+    };
+    // A reply the user asked for streams as before. Any other reply is held until the gate
+    // decides, so its first sentence never plays before the gate has read it.
+    const gateReply = (
+      item: { readonly id: string; readonly text: string; readonly streaming: boolean },
+      origin: RunOrigin,
+      sentences: ReadonlyArray<string>,
+    ) => {
+      const itemId = item.id;
+      const gates = replyGatesRef.current;
+      let gate = gates.get(itemId);
+      if (!gate) {
+        gate = { decision: null, asked: false, held: [], ended: false };
+        gates.set(itemId, gate);
+      }
+      gate.ended = !item.streaming;
+      if (gate.decision === "speak") speakReply(sentences);
+      else if (gate.decision === null) gate.held.push(...sentences);
+      if (!gate.asked) {
+        const current = gate;
+        current.asked = decideReadout(
+          { kind: "reply", origin, text: item.text, final: !item.streaming },
+          (verdict) => {
+            if (gates.get(itemId) !== current) return;
+            current.decision = verdict.decision;
+            if (verdict.decision === "speak") speakReply(current.held);
+            else if (verdict.decision === "brief_chime" && chimeAllowed()) {
+              drivers.playChime("ready");
+            }
+            current.held = [];
+            if (current.ended) gates.delete(itemId);
+          },
+        );
+      }
+      if (gate.ended && gate.decision !== null) gates.delete(itemId);
+    };
+
     // 1. Stream spoken sentences from live assistant messages (never older paged-in history).
     for (const item of assistantItems) {
       if (completedMessagesRef.current.has(item.id)) continue;
@@ -455,13 +526,8 @@ function VoiceThreadWatcher({
         lookRuns.has(item.runId ?? "") || helperSpeaksForCall(threadKey, threadRef.threadId);
       // Cut the whisper first so the real reply starts at full voice without waiting for it.
       if (chunks.length > 0) drivers.narrationQueue.stopWhispersForThread(threadKey);
-      for (const sentence of toHelper ? [] : chunks) {
-        drivers.narrationQueue.enqueue({
-          threadKey,
-          threadTitle: title,
-          environmentId: threadRef.environmentId,
-          text: sentence,
-        });
+      if (!toHelper) {
+        gateReply(item, runOrigin(projection, item.runId, lookRuns, threadRef.threadId), chunks);
       }
 
       if (!item.streaming) finishItem(item.id);
@@ -471,15 +537,22 @@ function VoiceThreadWatcher({
     if (store.settings.proactiveAnnouncements) {
       for (const req of pendingRequests) {
         if (seenRequestsRef.current.has(req.id)) continue;
-        seenRequestsRef.current.add(req.id);
         const reqTs = timestampEpochMs((req as { readonly createdAt?: unknown }).createdAt);
         if (
           joinMaxRequestTimeMsRef.current > 0 &&
           reqTs > 0 &&
           reqTs <= joinMaxRequestTimeMsRef.current
         ) {
+          seenRequestsRef.current.add(req.id);
           continue;
         }
+        const alert = readoutTier0({
+          kind: "pending_request",
+          helperOwnsThread: helperSpeaksForCall(threadKey, threadRef.threadId),
+        });
+        // Left unseen while the helper holds the thread: if it lets go first, the card still speaks.
+        if (alert?.decision !== "speak") continue;
+        seenRequestsRef.current.add(req.id);
         if (store.settings.speakerChimes && !store.speakerMuted && !currentSession.muted) {
           drivers.playChime("alert");
         }
@@ -503,6 +576,12 @@ function VoiceThreadWatcher({
         subagentStatusesRef.current.set(sub.id, sub.status);
         const wasWorking = previous === "running" || previous === "pending";
         if (wasWorking && (sub.status === "completed" || sub.status === "failed")) {
+          const ping = readoutTier0({
+            kind: "helper_done",
+            failed: sub.status === "failed",
+            helperOnCall: helperOnCall(threadKey),
+          });
+          if (ping?.decision !== "speak") continue;
           // A helper's title is an internal label ("Garden fix 1: …"), not words for the call. It
           // stays on screen; the thread's own reply tells the news in plain words (#19).
           if (store.settings.speakerChimes && !store.speakerMuted && !currentSession.muted) {
@@ -567,7 +646,11 @@ function VoiceThreadWatcher({
         item.streaming || item.textOmitted === true
           ? extractor.push(item.text)
           : extractor.flush(item.text);
-      if (canWhisper && !catchingUp && !lookRuns.has(item.runId ?? "")) {
+      const whisper = readoutTier0({
+        kind: "thinking",
+        origin: runOrigin(projection, item.runId, lookRuns, threadRef.threadId),
+      });
+      if (canWhisper && !catchingUp && whisper?.decision === "speak") {
         for (const sentence of chunks) {
           drivers.narrationQueue.enqueue({
             threadKey,

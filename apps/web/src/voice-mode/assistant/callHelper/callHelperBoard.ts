@@ -352,6 +352,9 @@ export function boardText(input: BoardInput): string {
   return out.join("\n");
 }
 
+/** Bump on any wording change to `briefText`, and rerun the Call Lab scenarios. */
+export const CALL_HELPER_BRIEF_VERSION = "call-helper-brief@1.0.0";
+
 /** What a started thread is told: only its own job, how to end, and the talk around it. */
 export function briefText(input: BoardInput, r: BoardRequest): string {
   const from = r.from ? input.requests.find((q) => q.id === r.from) : undefined;
