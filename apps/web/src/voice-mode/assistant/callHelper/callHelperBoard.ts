@@ -47,6 +47,10 @@ export interface BoardInput {
   /** The call's own thread. */
   readonly title: string;
   readonly screen: ScreenNow | null;
+  /** Recently visited openable thread titles in this window, newest first (up to 6). */
+  readonly screenHistory?: ReadonlyArray<string>;
+  /** Set when the newest screen switch was triggered by Call Helper (`{open}` or `{back}`). */
+  readonly lastScreenSwitchByVoice?: "open" | "back" | null;
   readonly focus: { readonly id: string | null; readonly name: string } | null;
   /** Threads the user can name in this project, besides the call's own. */
   readonly known: ReadonlyArray<BoardThread>;
@@ -81,6 +85,43 @@ export const screenLine = (screen: ScreenNow | null) => {
   // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
   return `Screen: T3 not in front; last showed "${title}"`;
 };
+
+const MAX_RECENT_SCREENS = 6;
+
+/** Compact recent-screen line when at least one earlier visited thread exists besides the current screen. */
+export function recentScreensLine(
+  screenHistory: ReadonlyArray<string> | undefined,
+  screen: ScreenNow | null,
+  lastScreenSwitchByVoice?: "open" | "back" | null,
+): string | null {
+  if (!screenHistory?.length) return null;
+  const titles: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of screenHistory) {
+    const title = raw.trim();
+    if (!title) continue;
+    const key = title.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    titles.push(title);
+    if (titles.length >= MAX_RECENT_SCREENS) break;
+  }
+  const currentTitle = screen?.title?.trim() ?? null;
+  const hasPrior =
+    titles.length >= 2 ||
+    (titles.length === 1 &&
+      currentTitle !== null &&
+      currentTitle.toLowerCase() !== titles[0]!.toLowerCase());
+  if (!hasPrior) return null;
+  const voiceNote =
+    lastScreenSwitchByVoice === "open"
+      ? " (last switch: voice {open})"
+      : lastScreenSwitchByVoice === "back"
+        ? " (last switch: voice {back})"
+        : "";
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- model-facing English
+  return `Recent screens (newest first): ${titles.map((t) => `"${t}"`).join(" <- ")}${voiceNote}`;
+}
 
 function stateWords(r: BoardRequest): string {
   switch (r.state) {
@@ -183,6 +224,12 @@ export function boardText(input: BoardInput): string {
   const { requests, nowMs } = input;
   const out = [`<board now="${input.clock(nowMs)}">`];
   out.push(screenLine(input.screen));
+  const history = recentScreensLine(
+    input.screenHistory,
+    input.screen,
+    input.lastScreenSwitchByVoice,
+  );
+  if (history) out.push(history);
   const focus = requests.find((r) => r.id === input.focus?.id);
   out.push(
     focus

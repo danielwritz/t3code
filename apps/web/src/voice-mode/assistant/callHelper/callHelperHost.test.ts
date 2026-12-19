@@ -3,7 +3,7 @@ import { EnvironmentId, MessageId, ProviderInstanceId, ThreadId } from "@t3tools
 import * as DateTime from "effect/DateTime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 
 import { everythingRefOf } from "../../voiceCallIntents";
 import { createCallHelper, type ThreadSettled } from "./callHelper";
@@ -14,7 +14,9 @@ import {
   isDroppedWait,
   isHubCall,
   lookRunOutcome,
+  performVoiceGoBack,
   questionWaitStep,
+  resolveVisitedThreads,
   screenNow,
   sendPlan,
   sendTurnInput,
@@ -1082,5 +1084,94 @@ describe("waiting task watcher", () => {
       { kind: "done", text: "Spoken: Warm brass porch lamp saved." },
     ]);
     expect(stream.listenerCount()).toBe(0);
+  });
+});
+
+describe("recent visited threads and voice goBack (#256)", () => {
+  const keyOf = (title: string) => scopedThreadKey(scopeThreadRef(env, ThreadId.make(title)));
+
+  it("resolves live non-archived visits newest-first and caps at 6", () => {
+    const shells = [
+      shell("Porch Lamp", "2026-03-02T10:00:00Z"),
+      shell("Garden Fence", "2026-03-02T09:50:00Z"),
+      shell("Archived Paint", "2026-03-02T09:40:00Z", { archivedAt: "2026-03-02T09:45:00Z" }),
+      shell("Paint Shop", "2026-03-02T09:30:00Z"),
+      shell("Shed Roof", "2026-03-02T09:20:00Z"),
+      shell("Tool Bench", "2026-03-02T09:10:00Z"),
+      shell("Rain Gauge", "2026-03-02T09:00:00Z"),
+      shell("Extra Note", "2026-03-02T08:50:00Z"),
+    ];
+    const visits = [
+      keyOf("Porch Lamp"),
+      keyOf("Archived Paint"),
+      keyOf("Missing Thread"),
+      keyOf("Porch Lamp"),
+      keyOf("Garden Fence"),
+      keyOf("Paint Shop"),
+      keyOf("Shed Roof"),
+      keyOf("Tool Bench"),
+      keyOf("Rain Gauge"),
+      keyOf("Extra Note"),
+    ];
+    expect(resolveVisitedThreads(visits, shells).map((entry) => entry.title)).toEqual([
+      "Porch Lamp",
+      "Garden Fence",
+      "Paint Shop",
+      "Shed Roof",
+      "Tool Bench",
+      "Rain Gauge",
+    ]);
+  });
+
+  it("skips current and archived threads, never loops to the same thread, and falls back to router history", () => {
+    const shells = [
+      shell("Porch Lamp", "2026-03-02T10:00:00Z"),
+      shell("Archived Fence", "2026-03-02T09:50:00Z", { archivedAt: "2026-03-02T09:55:00Z" }),
+      shell("Paint Shop", "2026-03-02T09:40:00Z"),
+    ];
+    const opened: string[] = [];
+    const historyBack = vi.fn();
+
+    // Skips current (Porch Lamp) and archived (Archived Fence), opens Paint Shop.
+    expect(
+      performVoiceGoBack({
+        visits: [keyOf("Porch Lamp"), keyOf("Archived Fence"), keyOf("Paint Shop")],
+        shells,
+        currentThreadKey: keyOf("Porch Lamp"),
+        openThread: (ref) => opened.push(ref.threadId),
+        canHistoryBack: () => true,
+        historyBack,
+      }),
+    ).toEqual({ ok: true, title: "Paint Shop" });
+    expect(opened).toEqual(["Paint Shop"]);
+    expect(historyBack).not.toHaveBeenCalled();
+
+    // Never loops when only current thread (or a route alias resolving to current) is visited; falls back to router history.
+    expect(
+      performVoiceGoBack({
+        visits: [keyOf("Porch Lamp"), keyOf("Paint Shop")],
+        shells,
+        currentThreadKey: keyOf("Porch Lamp"),
+        resolveOpenRef: () => scopeThreadRef(env, ThreadId.make("Porch Lamp")),
+        openThread: (ref) => opened.push(ref.threadId),
+        canHistoryBack: () => true,
+        historyBack,
+      }),
+    ).toEqual({ ok: true, title: null });
+    expect(historyBack).toHaveBeenCalledOnce();
+    expect(opened).toEqual(["Paint Shop"]);
+
+    // Returns { ok: false } when no prior thread and no router history exist.
+    expect(
+      performVoiceGoBack({
+        visits: [keyOf("Porch Lamp")],
+        shells,
+        currentThreadKey: keyOf("Porch Lamp"),
+        openThread: (ref) => opened.push(ref.threadId),
+        canHistoryBack: () => false,
+        historyBack,
+      }),
+    ).toEqual({ ok: false });
+    expect(historyBack).toHaveBeenCalledOnce();
   });
 });

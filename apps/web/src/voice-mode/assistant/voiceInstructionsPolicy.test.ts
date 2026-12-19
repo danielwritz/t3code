@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { VOICE_SILENT_REPLY } from "./voiceInstructions";
-import { isHoldOrUnfinished, isSilentReply } from "./voiceInstructionsPolicy";
+import {
+  callMoveTarget,
+  isGoBackCommand,
+  isHoldOrUnfinished,
+  isSilentReply,
+  openThreadTarget,
+} from "./voiceInstructionsPolicy";
 
 describe("isHoldOrUnfinished", () => {
   it.each([
@@ -49,5 +55,37 @@ describe("isSilentReply", () => {
   it("treats only the exact silent token as deliberate silence", () => {
     expect(isSilentReply(` ${VOICE_SILENT_REPLY}\n`)).toBe(true);
     expect(isSilentReply(`${VOICE_SILENT_REPLY} Okay.`)).toBe(false);
+  });
+});
+
+describe("isGoBackCommand", () => {
+  it.each([
+    "Go back",
+    "Take me back",
+    "Take me back to the thread I was looking at",
+    "Previous thread",
+    "Open the previous thread",
+    "Go back to where I was",
+  ])("matches %j and keeps openThreadTarget null", (utterance) => {
+    expect(isGoBackCommand(utterance)).toBe(true);
+    expect(openThreadTarget(utterance)).toBeNull();
+  });
+
+  it.each([
+    "Back to Everything",
+    "Take me back to Everything",
+    "Push back on that",
+    "Ask back",
+    "Roll back",
+    "Go back to Porch Lamp",
+    "Don't go back",
+    "Go back and fix the porch lamp",
+  ])("rejects negative case %j", (utterance) => {
+    expect(isGoBackCommand(utterance)).toBe(false);
+  });
+
+  it("keeps 'back to Everything' targeting Everything via callMoveTarget", () => {
+    expect(callMoveTarget("Back to Everything")).toEqual({ kind: "everything" });
+    expect(callMoveTarget("Take me back to Everything")).toEqual({ kind: "everything" });
   });
 });

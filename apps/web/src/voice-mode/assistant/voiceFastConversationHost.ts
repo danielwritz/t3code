@@ -20,7 +20,7 @@ import {
 } from "../recording/evaluation";
 import { useVoiceModeStore } from "../voiceModeStore";
 import type { NarrationLineEnd, VoiceNarrationQueue } from "../voiceNarrationQueue";
-import type { CallHelperWorkAction } from "./callHelper/callHelper";
+import type { CallHelperGoBackResult, CallHelperWorkAction } from "./callHelper/callHelper";
 import { appCallHelperHost } from "./callHelper/callHelperHost";
 import { createFastConversation } from "./voiceFastConversation";
 import { createNarrationSpeaker } from "./voiceNarrationSpeaker";
@@ -69,9 +69,10 @@ export function createAppFastConversation(
   queue: Pick<VoiceNarrationQueue, "enqueue" | "stopThread" | "onStop"> &
     Partial<Pick<VoiceNarrationQueue, "onLineEnd">>,
   openThread: (ref: ScopedThreadRef) => void = () => {},
+  goBack?: () => CallHelperGoBackResult,
 ) {
   const fast = createFastConversation({
-    callHelper: appCallHelperHost(openThread),
+    callHelper: appCallHelperHost(openThread, goBack),
     secondLook: () => useVoiceModeStore.getState().settings.secondLook,
     converse: withScreenSightConverse(
       recordConverse((environmentId, payload, signal) => {

@@ -33,6 +33,9 @@ const HOLD_PHRASE =
 const TRAILING_HOLD = /\b(?:actually|no|um|uh|ok|okay) (?:wait|hold on|hang on)$/;
 const DANGLING_END =
   /\b(?:and|but|so|or|because|um|uh|like|the|a|an|to|with|then|if|about|of|for|is|my|in|on|at|from|into|unless|until|than|actually)$|\b(?:actually|i) (?:meant|mean)$/;
+// Relative clauses like "the thread I was looking at" or "the one I was on" are complete.
+const COMPLETE_RELATIVE_END =
+  /\b(?:thread|screen|chat|view|page|one|what) (?:i|we) (?:was|were)(?: just)? (?:looking at|on)$/;
 // Asking for quiet or time, anywhere in a short turn: "stay quiet for now", "don't respond yet".
 const QUIET =
   /^(?:(?:please|ok|okay|um|uh) )*(?:just )?(?:listen|stay quiet|be quiet|keep quiet|don't (?:respond|reply|answer|talk|say anything)|do not (?:respond|reply|answer))\b|\bi need a (?:sec|second|moment|minute)\b|^(?:hold on|hang on|wait)\b.*\b(?:while|still|i'm|i am)\b|\bi'm still (?:reading|thinking|looking|working)\b/;
@@ -47,7 +50,7 @@ export function isHoldOrUnfinished(utterance: string): boolean {
     HOLD_PHRASE.test(text) ||
     TRAILING_HOLD.test(text) ||
     QUIET.test(text) ||
-    (!raw.endsWith("?") && DANGLING_END.test(text))
+    (!raw.endsWith("?") && DANGLING_END.test(text) && !COMPLETE_RELATIVE_END.test(text))
   );
 }
 
@@ -368,6 +371,40 @@ export function callMoveTarget(utterance: string): VoiceCallMoveTarget | null {
   return SCREEN_TARGET.test(target) ? { kind: "screen" } : { kind: "named", name: target };
 }
 
+const BACK_PREFIX =
+  /^(?:(?:ok|okay|so|and|now|hey|please|just|can you|could you|would you|will you|let's|lets|i want to|i'd like to|i wanna) )*/;
+const BACK_SUFFIX = /(?: (?:please|now|right now|for me|thanks|thank you))*$/;
+const GO_BACK_PHRASE = new RegExp(
+  `${BACK_PREFIX.source}(?:(?:go|take (?:me|us)|bring (?:me|us)|put (?:me|us)|switch|jump|flip|head|return) back(?: to (?:(?:the )?(?:previous|prior|last|earlier) (?:thread|screen|chat|view|page|one)|(?:the )?(?:thread|screen|chat|view|page|one) (?:i|we) (?:was|were)(?: just)?(?: (?:looking at|on|viewing|reading))?|(?:where|what) (?:i|we) (?:was|were)(?: just)?(?: (?:looking at|on|viewing|reading))?))?|(?:back|return) to (?:(?:the )?(?:previous|prior|last|earlier) (?:thread|screen|chat|view|page|one)|(?:the )?(?:thread|screen|chat|view|page|one) (?:i|we) (?:was|were)(?: just)?(?: (?:looking at|on|viewing|reading))?|(?:where|what) (?:i|we) (?:was|were)(?: just)?(?: (?:looking at|on|viewing|reading))?)|(?:(?:go to|open(?: up)?|show me|switch to|bring up|pull up|take me to) )?(?:the )?(?:previous|prior|last|earlier) (?:thread|screen|chat|view|page)|(?:go to|open(?: up)?|show me|switch to|bring up|pull up|take me to) (?:the )?(?:thread|screen|chat|view|page|one) (?:i|we) (?:was|were)(?: just)? (?:looking at|on|viewing|reading))${BACK_SUFFIX.source}`,
+);
+
+/**
+ * True when the whole utterance is an unambiguous command to return to the previously viewed
+ * thread or screen ("go back", "take me back", "take me back to the thread I was looking at",
+ * "previous thread"). Never hijacks "back to Everything", named threads, or phrases like
+ * "push back on that", "ask back", or "roll back".
+ */
+export function isGoBackCommand(utterance: string): boolean {
+  if (isHoldOrUnfinished(utterance)) return false;
+  const normalized = normalize(utterance);
+  const text = CORRECTION.test(normalized)
+    ? (normalized.split(CORRECTION).pop()?.trim() ?? "")
+    : normalized;
+  if (
+    text.length === 0 ||
+    NEGATED_CONTROL.test(text) ||
+    CANCELLED.test(text) ||
+    NOT_A_REQUEST.test(text) ||
+    CAPABILITY.test(text)
+  ) {
+    return false;
+  }
+  if (classifyUtteranceMood(utterance) !== "command") return false;
+  const control = matchCallControl(text);
+  if (control !== null && control !== "navigate") return false;
+  return GO_BACK_PHRASE.test(text);
+}
+
 const OPEN_THREAD =
   /^(?:(?:ok|okay|so|and|now|hey|please|can you|could you|would you|will you|let's|lets|i want to|i'd like to|i wanna) )*(take me (?:over |back )?to|go (?:over |back )?to|show me|open(?: up)?|bring up|pull up|jump to)\b/;
 
@@ -380,7 +417,7 @@ const OPEN_THREAD =
 export function openThreadTarget(
   utterance: string,
 ): { readonly name: string; readonly partOfTitle: boolean } | null {
-  if (isHoldOrUnfinished(utterance)) return null;
+  if (isHoldOrUnfinished(utterance) || isGoBackCommand(utterance)) return null;
   const normalized = normalize(utterance);
   const text = CORRECTION.test(normalized)
     ? (normalized.split(CORRECTION).pop()?.trim() ?? "")
