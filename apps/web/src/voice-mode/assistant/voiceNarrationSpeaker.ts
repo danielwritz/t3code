@@ -55,9 +55,11 @@ export function createNarrationSpeaker(input: {
           speaker: "helper",
           priority,
           ...(onProgress ? { onProgress } : {}),
-          onSettled: (interrupted, chars) => {
+          onSettled: (_interrupted, chars, failure) => {
             if (chars !== undefined) onProgress?.(chars);
-            if (interrupted && !signal.aborted) reject(new Error("Voice playback interrupted."));
+            // The mic and Escape can stop the queue before the runtime aborts its turn.
+            // Rejecting a normal stop would hold the result for replay on the next turn.
+            if (failure && !signal.aborted) reject(failure);
             finish();
           },
         });
