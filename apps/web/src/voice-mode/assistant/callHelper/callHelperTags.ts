@@ -19,7 +19,7 @@ export type HelperTag =
       readonly steer?: Steer;
     }
   | { readonly kind: "stop" | "resume" | "open" | "later"; readonly ref: string }
-  | { readonly kind: "ask" | "hold" | "silent" | "quiet" };
+  | { readonly kind: "ask" | "hold" | "silent" | "quiet" | "back" };
 
 const Q = String.raw`["“]([^"”]*)["”]`;
 const id = (s: string | undefined) => (s ?? "").toUpperCase();
@@ -55,8 +55,10 @@ const FORMS: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => HelperTag]>
   [new RegExp(String.raw`^open\s+${Q}$`, "i"), (m) => ({ kind: "open", ref: text(m[1]) })],
   [/^open\s+([^"“”{}]+?)$/i, (m) => ({ kind: "open", ref: text(m[1]) })],
   [
-    /^(ask|hold|silent|quiet)$/i,
-    (m) => ({ kind: (m[1] ?? "").toLowerCase() as "ask" | "hold" | "silent" | "quiet" }),
+    /^(ask|hold|silent|quiet|back)$/i,
+    (m) => ({
+      kind: (m[1] ?? "").toLowerCase() as "ask" | "hold" | "silent" | "quiet" | "back",
+    }),
   ],
 ];
 
@@ -114,6 +116,29 @@ export const SPOKEN_WORD_LIMIT = 60;
 const ASK_TO_SEE =
   /\b(open|show|take (?:me|us)|bring (?:me|us|up)|pull up|go (?:back )?to|switch to|jump to|let me see|can i see|look at)\b/i;
 const OPEN_WORDS = /\b(open|show|take me|go to|switch to|bring up|pull up|look at)\b/i;
+const BACK_TO_EVERYTHING_GUARD = /\b(?:back|return)\s+to\s+everything\b/i;
+const NEGATED_BACK_GUARD =
+  /\b(?:don't|dont|do\s+not|never|not)\s+(?:go|take\s+(?:me|us)|bring\s+(?:me|us)|put\s+(?:me|us)|switch|jump|flip|head|return)\s+back\b/i;
+const ASK_TO_GO_BACK =
+  /^(?:(?:ok|okay|so|and|now|hey|please|just) )*back(?: please| now)?$|\b(?:go|take\s+(?:me|us)|bring\s+(?:me|us)|put\s+(?:me|us)|switch|jump|flip|head|return)\s+back\b|\b(?:previous|prior|last|earlier)\s+(?:thread|screen|chat|view|page|one)\b|\b(?:back|return)\s+to\s+(?:(?:the\s+)?(?:previous|prior|last|earlier)\s+(?:thread|screen|chat|view|page|one)|(?:the\s+)?(?:thread|screen|chat|view|page|one)\s+(?:i|we)\s+(?:was|were)|(?:where|what)\s+(?:i|we)\s+(?:was|were))\b|\b(?:the\s+)?(?:thread|screen|chat|view|page|one)\s+(?:i|we)\s+(?:was|were)\s+(?:just\s+)?(?:looking\s+at|on|viewing|reading)\b/i;
+
+/** True when the user's words ask to return to a previous thread or screen (never "back to Everything"). */
+function askedToGoBack(utterance: string): boolean {
+  const normalized = utterance
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/[^a-z0-9' ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (
+    !normalized ||
+    BACK_TO_EVERYTHING_GUARD.test(normalized) ||
+    NEGATED_BACK_GUARD.test(normalized)
+  ) {
+    return false;
+  }
+  return ASK_TO_GO_BACK.test(normalized);
+}
 const wordsOf = (t: string) => t.toLowerCase().match(/[a-z]{3,}/g) ?? [];
 const near = (a: string, b: string) => {
   if (a === b) return true;
@@ -141,12 +166,14 @@ export interface HelperRead {
   readonly guard?: "tag spoken as words" | "too long";
   /** An open the words did not ask for was dropped; the line says so instead of the claim. */
   readonly openDropped?: { readonly claimed: string; readonly name: string };
+  /** A back navigation the words did not ask for was dropped; the line says so instead. */
+  readonly backDropped?: { readonly claimed: string };
 }
 
 /**
  * The reply as the call uses it. An open stands only when the words ask to see something and it
  * names a thread that exists, or one word of the name sounds like the user's. After the helper's
- * own "which one?", a bare name opens.
+ * own "which one?", a bare name opens. `{back}` stands only when the words ask to go back.
  */
 export function readReply(
   raw: string,
@@ -164,12 +191,25 @@ export function readReply(
     (ASK_TO_SEE.test(utterance) &&
       (input.names.some((n) => n.toLowerCase() === name.toLowerCase()) ||
         soundsNamed(name, utterance)));
-  const tags = all.filter((tag) => tag.kind !== "open" || asked(tag.ref));
+  const wantsBack = askedToGoBack(utterance);
+  const tags = all.filter(
+    (tag) => (tag.kind !== "open" || asked(tag.ref)) && (tag.kind !== "back" || wantsBack),
+  );
   const dropped = all.find((tag) => tag.kind === "open" && !tags.includes(tag));
-  if (!dropped || dropped.kind !== "open") return { tags, speech };
-  return {
-    tags,
-    speech: `I stayed here. Say "open ${dropped.ref}" to see it.`,
-    openDropped: { claimed: speech, name: dropped.ref },
-  };
+  if (dropped && dropped.kind === "open") {
+    return {
+      tags,
+      speech: `I stayed here. Say "open ${dropped.ref}" to see it.`,
+      openDropped: { claimed: speech, name: dropped.ref },
+    };
+  }
+  const droppedBack = all.find((tag) => tag.kind === "back" && !tags.includes(tag));
+  if (droppedBack) {
+    return {
+      tags,
+      speech: 'I stayed here. Say "go back" to return to your previous thread.',
+      backDropped: { claimed: speech },
+    };
+  }
+  return { tags, speech };
 }

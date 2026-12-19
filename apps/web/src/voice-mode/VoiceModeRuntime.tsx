@@ -2,21 +2,28 @@
 // keeps thread streams mounted for every active voice thread, extracts streaming sentences
 // into the low-latency TTS queue, speaks proactive updates (delegated tasks & questions),
 // runs hands-free VAD / Push-to-Talk mic capture, and handles barge-in + mute shortcuts.
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { getCloudSpeechKeys, getSpeechSynthesisModels } from "@t3tools/client-runtime/voice-input";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { mSource as m, msg } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
+import { readThreadVisits } from "../components/recentThreads/recentThreadVisitsStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentProviders } from "../state/environments";
-import { readThreadShell, useServerConfigs, useThreadShell } from "../state/entities";
+import {
+  readThreadShell,
+  readVisibleThreadShells,
+  useServerConfigs,
+  useThreadShell,
+} from "../state/entities";
 import { readPreparedConnection } from "../state/session";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
 import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
-import { buildThreadRouteParams } from "../threadRoutes";
+import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
 import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { useVoiceTranscriptionDestination } from "../speech/useEnvironmentSpeechInput";
 import { loopbackOrigin } from "./recording/playbackReference";
@@ -45,6 +52,8 @@ import { useVoiceModeStore, voiceDeliveryRef, type VoiceThreadSession } from "./
 import type { VoiceNarrationQueue } from "./voiceNarrationQueue";
 import { playSoftVoiceChime, voiceNarrationQueue } from "./voiceNarrationQueue";
 import { capWhisperText, StreamingSentenceExtractor } from "./voiceTextFormatter";
+import type { CallHelperGoBackResult } from "./assistant/callHelper/callHelper";
+import { performVoiceGoBack } from "./assistant/callHelper/callHelperHost";
 import { secondLookRuns } from "./assistant/callHelper/callHelperSecondLook";
 import { helperSpeaksForCall, type FastConversation } from "./assistant/voiceFastConversation";
 import { createAppFastConversation } from "./assistant/voiceFastConversationHost";
@@ -82,11 +91,12 @@ export interface VoiceRuntimeDrivers {
   readonly dispatchUtterance: typeof dispatchVoiceUtterance;
   /** A spoken "move this call to …" or "back to Everything" on the call `fromKey`. */
   readonly moveCallBySpeech: (fromKey: string, words: string) => boolean;
-  /** A spoken "take me to <thread>" on the call `callKey`; `open` shows a thread on screen. */
+  /** A spoken "take me to <thread>" or "go back" on the call `callKey`. */
   readonly openThreadBySpeech: (
     callKey: string,
     words: string,
     open: (threadRef: VoiceThreadSession["threadRef"]) => Promise<boolean>,
+    goBack?: () => CallHelperGoBackResult,
   ) => boolean;
   readonly narrationQueue: Pick<
     VoiceNarrationQueue,
@@ -107,6 +117,7 @@ export interface VoiceRuntimeDrivers {
   readonly createFastConversation: (
     queue: VoiceRuntimeDrivers["narrationQueue"],
     openThread: (ref: VoiceThreadSession["threadRef"]) => void,
+    goBack?: () => CallHelperGoBackResult,
   ) => Pick<FastConversation, "sync" | "converse" | "dispose" | "has" | "takeHandoffContext">;
   /** Screen Sight v2 call lifecycle and mid-speech partial tap driver. */
   readonly screenSight: typeof appScreenSightDriver;
@@ -650,6 +661,10 @@ interface VoiceRuntimeRefs {
   readonly openThreadOnScreen: {
     current: (threadRef: VoiceThreadSession["threadRef"]) => Promise<boolean>;
   };
+  /** Navigates back to the previous visited thread or router history entry. */
+  readonly goBackOnScreen: {
+    current: () => CallHelperGoBackResult;
+  };
   /** Present only while the fast conversation setting is on. */
   readonly fastConversation: {
     current: Pick<
@@ -692,6 +707,7 @@ function createVoiceUtteranceQueue(initial: {
     held: { current: null },
     resumingHeld: { current: false },
     openThreadOnScreen: { current: async () => false },
+    goBackOnScreen: { current: () => ({ ok: false }) },
     fastConversation: { current: null },
   };
   const drain = async () => {
@@ -745,7 +761,12 @@ function createVoiceUtteranceQueue(initial: {
             ...(next.liveStream ? { liveStream: next.liveStream } : {}),
             moveCall: (words) => drivers.moveCallBySpeech(threadKey, words),
             openThread: (words) =>
-              drivers.openThreadBySpeech(threadKey, words, refs.openThreadOnScreen.current),
+              drivers.openThreadBySpeech(
+                threadKey,
+                words,
+                refs.openThreadOnScreen.current,
+                refs.goBackOnScreen.current,
+              ),
             ...(store.settings.fastConversation && refs.fastConversation.current?.has(threadKey)
               ? {
                   converse: (transcript: string) => {
@@ -1076,9 +1097,11 @@ export function VoiceModeRuntime(
     held: heldStitchRef,
     resumingHeld: resumingHeldRef,
     openThreadOnScreen: openThreadOnScreenRef,
+    goBackOnScreen: goBackOnScreenRef,
     fastConversation: fastConversationRef,
   } = queue.refs;
   const navigate = useNavigate();
+  const router = useRouter();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps imperative mic callback refs synchronized with live atoms
   useEffect(() => {
@@ -1096,13 +1119,34 @@ export function VoiceModeRuntime(
         () => true,
         () => false,
       );
+    goBackOnScreenRef.current = () => {
+      const currentRef = resolveThreadRouteRef(
+        router.matchRoutes(router.latestLocation).at(-1)?.params ??
+          router.state.matches.at(-1)?.params ??
+          {},
+      );
+      return performVoiceGoBack({
+        visits: readThreadVisits(),
+        shells: readVisibleThreadShells(),
+        currentThreadKey: currentRef ? scopedThreadKey(currentRef) : null,
+        resolveOpenRef: (ref) => resolveThreadOpenRoute(ref, readThreadShell(ref), false),
+        openThread: (ref) => void openThreadOnScreenRef.current(ref),
+        canHistoryBack: () =>
+          (router.history.location.state.__TSR_index ??
+            router.state.location.state.__TSR_index ??
+            0) > 0,
+        historyBack: () => router.history.back(),
+      });
+    };
   }, [
     drivers,
     driversRef,
+    goBackOnScreenRef,
     navigate,
     openThreadOnScreenRef,
     providersByEnv,
     providersRef,
+    router,
     speechDestination,
     speechDestRef,
     targetShell,
@@ -1208,6 +1252,7 @@ export function VoiceModeRuntime(
       fastConversationRef.current = driversRef.current.createFastConversation(
         driversRef.current.narrationQueue,
         (ref) => void openThreadOnScreenRef.current(ref),
+        () => goBackOnScreenRef.current(),
       );
     }
     fastConversationRef.current.sync({ calls, micCallId: micTargetKey });
@@ -1216,6 +1261,7 @@ export function VoiceModeRuntime(
     driversRef,
     fastConversationOn,
     fastConversationRef,
+    goBackOnScreenRef,
     micTargetKey,
     openThreadOnScreenRef,
     serverConfigs,
