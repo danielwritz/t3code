@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { isHoldOrUnfinished } from "./voiceEndpointing";
 import { VOICE_SILENT_REPLY } from "./voiceInstructions";
 import {
   callMoveTarget,
   isGoBackCommand,
-  isHoldOrUnfinished,
   isSilentReply,
   openThreadTarget,
 } from "./voiceInstructionsPolicy";

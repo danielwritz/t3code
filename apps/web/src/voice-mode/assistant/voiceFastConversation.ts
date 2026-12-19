@@ -212,6 +212,8 @@ const callsWithHelper = new Map<string, CallHelper>();
 /** The call's own thread is working for the call helper: its replies come back through it. */
 export const helperSpeaksForCall = (callId: string, threadId: string) =>
   callsWithHelper.get(callId)?.owns(threadId) ?? false;
+/** The call helper runs this call, so it tells helper news itself. */
+export const helperOnCall = (callId: string) => callsWithHelper.has(callId);
 
 /** A whole line and how much of it played, so the note can say what the user heard and missed. */
 const heardLine = (entry: VoiceExchange): VoiceCallContextLine => {

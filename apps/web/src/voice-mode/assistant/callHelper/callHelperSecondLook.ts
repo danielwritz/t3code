@@ -136,6 +136,9 @@ const DID: Readonly<Record<LookJob["how"], (thread: string) => string>> = {
   stop: (thread) => `Told "${thread}" to stop its request`,
 };
 
+/** Bump on any wording change to `secondLookNote`; `SECOND_LOOK_HEADER` itself never changes. */
+export const SECOND_LOOK_VERSION = "second-look@1.0.0";
+
 /**
  * The note for one user turn: the words as heard, every job, and the cheap way to answer. It says
  * plainly where it comes from, so a careful model can check it instead of distrusting it.

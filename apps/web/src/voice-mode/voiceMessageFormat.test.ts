@@ -264,7 +264,7 @@ describe("voiceMessageFormat", () => {
     expect(formatVoiceClipDuration(75.4)).toBe("1:15");
   });
 
-  it("tells the agent the call holds for every turn, agent messages too, until a plain user message", () => {
+  it("tells the agent the call holds for every turn, and only user replies and questions are heard", () => {
     for (const note of [
       BRIEF_VOICE_TEXT_HINT,
       CONCISE_VOICE_TEXT_HINT,
@@ -272,7 +272,10 @@ describe("voiceMessageFormat", () => {
       DIRECT_AUDIO_CONCISE_PROMPT,
     ]) {
       expect(note).toContain("This thread is on a live voice call");
-      expect(note).toContain("including replies to agent messages and reports from other threads");
+      expect(note).toContain(
+        "replies to the user, questions for the user, and anything not routine are read aloud.",
+      );
+      expect(note).not.toContain("every reply is read aloud");
       expect(note).toContain("until a user message arrives without this note");
       expect(note).toContain("2–5 word acknowledgement");
       expect(note.split(/\s+/).length).toBeLessThanOrEqual(120);
@@ -359,6 +362,16 @@ describe("voiceMessageFormat", () => {
     expect(withoutVoiceCallNotes(beforeAnd56)).toBe("Deploy the fix");
     expect(isDirectAudioBoilerplateText(SENT_BY_56.clipBrief)).toBe(true);
     expect(isDirectAudioBoilerplateText(SENT_BY_56.clipNormal)).toBe(true);
+  });
+
+  it("keeps hiding the notes sent before the readout gate, on recall and as clip boilerplate", () => {
+    const brief =
+      '[Voice call: This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. Tell news in your own words: what changed for the user, then what\'s next. Unless asked, never quote a report or say task titles, issue numbers, branch names, or commit ids. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Then answer in 1–3 short spoken sentences (under ~45 words), with no tables, bullet lists, bold, code, file paths, or recaps unless asked.]';
+    const clip =
+      'Listen to the attached voice clip. This thread is on a live voice call: every reply is read aloud, including replies to agent messages and reports from other threads. This holds until a user message arrives without this note; then the call is over; write normally. Tell news in your own words: what changed for the user, then what\'s next. Unless asked, never quote a report or say task titles, issue numbers, branch names, or commit ids. If the work needs tools, first say a quick 2–5 word acknowledgement (like "Got it, on it.") before running them. Then answer in 1–3 short spoken sentences (under ~45 words), with no tables, bullet lists, bold, code, file paths, or recaps unless asked.';
+    expect(withoutVoiceCallNotes(`Deploy the fix\n\n${brief}`)).toBe("Deploy the fix");
+    expect(recallableComposerPrompt(`Deploy the fix\n\n${brief}`)).toBe("Deploy the fix");
+    expect(isDirectAudioBoilerplateText(clip)).toBe(true);
   });
 
   it("formats thread read-aloud lines with thread title and honest cut-off states", () => {
