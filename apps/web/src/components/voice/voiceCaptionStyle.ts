@@ -149,3 +149,89 @@ export function captionPlacement(input: {
   );
   return { left: center - width / 2 - input.clusterLeft, width };
 }
+
+/** Minimum horizontal space beside a top-bar orb to dock a single-line caption inline. */
+const CAPTION_SIDE_MIN_PX = 160;
+/** Maximum horizontal width for an inline side caption beside a top-bar orb. */
+const CAPTION_SIDE_MAX_PX = 360;
+/** Horizontal gap between the orb row and a left-side caption pill. */
+const CAPTION_SIDE_GAP_PX = 8;
+/** Minimum bottom clearance for a bottom-docked caption pill, px. */
+export const BOTTOM_DOCK_MIN_PX = 12;
+/** Vertical gap kept between a bottom-docked caption pill and the footer or composer below it, px. */
+export const BOTTOM_DOCK_GAP_PX = 8;
+
+export type VoiceCaptionSlot =
+  | { readonly mode: "below-orb" }
+  | { readonly mode: "inline" }
+  | { readonly mode: "side-left"; readonly maxWidthPx: number }
+  | { readonly mode: "side-right"; readonly maxWidthPx: number }
+  | {
+      readonly mode: "bottom-dock";
+      readonly bottomPx: number;
+      readonly centerX?: number | null;
+    };
+
+/**
+ * Computes the bottom clearance (px from viewport bottom, before safe-area inset) for a
+ * bottom-docked caption pill so it sits cleanly above Design Area's footer or the chat composer.
+ */
+export function computeBottomDockBottomPx(input: {
+  readonly viewportHeight: number;
+  readonly designAreaOpen: boolean;
+  readonly designAreaFooterTop: number | null;
+  readonly composerStackTop: number | null;
+}): number {
+  const obstacleTop = input.designAreaOpen ? input.designAreaFooterTop : input.composerStackTop;
+  if (obstacleTop === null || !Number.isFinite(obstacleTop)) {
+    return BOTTOM_DOCK_MIN_PX;
+  }
+  const clearance = Math.round(input.viewportHeight - obstacleTop + BOTTOM_DOCK_GAP_PX);
+  const maxClearance = Math.max(BOTTOM_DOCK_MIN_PX, Math.round(input.viewportHeight * 0.5));
+  return Math.max(BOTTOM_DOCK_MIN_PX, Math.min(maxClearance, clearance));
+}
+
+/**
+ * Picks where the voice caption sits so it never drops over Design Area's header/subtitle or
+ * a thread header when the orb sits in the top bar.
+ */
+/** Minimum viewport width to dock a caption inline beside a top-bar orb (phones use bottom-dock). */
+const CAPTION_SIDE_VIEWPORT_MIN_PX = 640;
+
+export function placeVoiceCaption(input: {
+  readonly compact: boolean;
+  readonly placement: "above" | "below";
+  readonly designAreaOpen: boolean;
+  readonly leftRoomPx: number;
+  readonly rightRoomPx: number;
+  readonly occupiedSide?: "left" | "right" | null;
+  readonly viewportWidth?: number;
+  readonly bottomPx?: number;
+  readonly centerX?: number | null;
+}): VoiceCaptionSlot {
+  if (input.placement === "above") {
+    return input.compact ? { mode: "inline" } : { mode: "below-orb" };
+  }
+  const bottomDock: VoiceCaptionSlot = {
+    mode: "bottom-dock",
+    bottomPx: input.bottomPx ?? BOTTOM_DOCK_MIN_PX,
+    ...(input.centerX != null ? { centerX: input.centerX } : {}),
+  };
+  if (
+    input.designAreaOpen ||
+    (input.viewportWidth !== undefined && input.viewportWidth < CAPTION_SIDE_VIEWPORT_MIN_PX)
+  ) {
+    return bottomDock;
+  }
+  const left = Math.floor(Math.max(0, input.leftRoomPx - CAPTION_SIDE_GAP_PX));
+  const right = Math.floor(Math.max(0, input.rightRoomPx));
+  const canRight = input.occupiedSide !== "right" && right >= CAPTION_SIDE_MIN_PX;
+  const canLeft = input.occupiedSide !== "left" && left >= CAPTION_SIDE_MIN_PX;
+  if (canRight) {
+    return { mode: "side-right", maxWidthPx: Math.min(CAPTION_SIDE_MAX_PX, right) };
+  }
+  if (canLeft) {
+    return { mode: "side-left", maxWidthPx: Math.min(CAPTION_SIDE_MAX_PX, left) };
+  }
+  return bottomDock;
+}
