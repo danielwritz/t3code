@@ -8,15 +8,61 @@ import {
   stripVoiceConciseHint,
 } from "../voice-mode/voiceMessageFormat";
 
-const ASK_PATTERNS: ReadonlyArray<RegExp> = [
-  /\b(?:take|bring|move)\s+me\b/i,
-  /\b(?:go|switch|jump)\s+(?:over\s+)?to\b/i,
-  /\b(?:open|pull\s+up)\b[^.?!\n]*\bthread\b/i,
+const CALL_HELPER_DISPATCH_PATTERNS: ReadonlyArray<RegExp> = [
+  /^\s*\[Voice call request\b/i,
+  /^\s*\[Second look\b/i,
+  /^\s*The user cancelled this on the call:\s*"/i,
+  /^\s*Your question was(?::\s*"| already answered\.\s*Question:\s*")/i,
+  /\r?\n\(Only the part about "[^"]*" is for you\. The rest goes to other threads:/i,
 ];
+
+const CLOSED_FENCED_CODE_BLOCK =
+  /(^|\r?\n)[ \t]*(`{3,}|~{3,})[^\r\n]*\r?\n(?:[\s\S]*?\r?\n)?[ \t]*\2[ \t]*(?=\r?\n|$)/g;
+const UNCLOSED_FENCED_CODE_BLOCK =
+  /(^|\r?\n)[ \t]*(?:`{3,}[^`\r\n]*|~{3,}[^~\r\n]*)(?:\r?\n[\s\S]*)?$/g;
+const INLINE_CODE = /(`+)[^`\r\n]+?\1/g;
+const QUOTED_LINE = /^[ \t]*>.*$/gm;
+const SYSTEM_HEADER_LINE =
+  /^[ \t]*\[(?:Screen\s+sight(?:\s+ref\b|\s*:|\s+is\s+off\b)|Voice\s+call(?:\s+context\s*:|\s+request\b|\s*:)|Second\s+look\b|On\s+screen\s*:)[^\r\n]*\][ \t]*$/gim;
+const INLINE_SYSTEM_HEADER =
+  /\[(?:Screen\s+sight(?:\s+ref\b|\s*:|\s+is\s+off\b)|Voice\s+call(?:\s+context\s*:|\s+request\b|\s*:)|Second\s+look\b|On\s+screen\s*:)[^\]]*\]/gi;
+
+const CLAUSE_SPLIT = /(?:[.!?]+(?:\s+|$)|[\r\n;]+)/;
+const CLAUSE_LEAD =
+  /^(?:(?:hey|hi|ok(?:ay)?|alright|thanks|thank\s+you|great|cool|sure|yes|yeah|yep|well|now|so|then|actually)(?:,\s*|\s+))?(?:please(?:,\s*|\s+)|(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+(?:can|could|would|will)\s+you\s+|(?:let['’]?s|let\s+us)\s+|i\s+(?:want|need)\s+to\s+|i(?:['’]d|\s+would)\s+like\s+to\s+)?/i;
+
+const ASK_PATTERNS: ReadonlyArray<RegExp> = [
+  /^(?:take|bring|move|switch)\s+me\s+(?:(?:over|back)\s+)?(?:to\s+\S|there\b)/i,
+  /^(?:go|switch|jump)\s+(?:(?:over|back)\s+)?to\s+\S/i,
+  /^(?:open|pull\s+up)\b.*\bthread\b/i,
+];
+
+/** Whether a user-attributed message was dispatched by Call Helper rather than typed or spoken directly. */
+function isCallHelperDispatchText(text: string): boolean {
+  return CALL_HELPER_DISPATCH_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function stripNonAskText(text: string): string {
+  return stripVoiceConciseHint(text)
+    .text.replace(CLOSED_FENCED_CODE_BLOCK, "$1")
+    .replace(UNCLOSED_FENCED_CODE_BLOCK, "$1")
+    .replace(INLINE_CODE, " ")
+    .replace(QUOTED_LINE, "")
+    .replace(SYSTEM_HEADER_LINE, "")
+    .replace(INLINE_SYSTEM_HEADER, "");
+}
 
 /** Whether the user's words ask to be taken to another place. */
 export function asksToBeTaken(text: string): boolean {
-  return ASK_PATTERNS.some((pattern) => pattern.test(text));
+  if (isCallHelperDispatchText(text)) return false;
+  const cleaned = stripNonAskText(text);
+  for (const clause of cleaned.split(CLAUSE_SPLIT)) {
+    const trimmed = clause.trim();
+    if (!trimmed) continue;
+    const body = trimmed.replace(CLAUSE_LEAD, "");
+    if (ASK_PATTERNS.some((pattern) => pattern.test(body))) return true;
+  }
+  return false;
 }
 
 export interface FocusUserMessage {
@@ -72,13 +118,14 @@ function isAssistantMessage(item: FocusTurnItem): item is FocusAssistantMessage 
   return item.type === "assistant_message";
 }
 
-/** Typed or spoken by the user in a client; never an agent, a scheduled task or another thread. */
+/** Typed or spoken by the user in a client; never an agent, a scheduled task, another thread, or a Call Helper dispatch. */
 function isOwnUserMessage(message: FocusUserMessage): boolean {
   return (
     message.createdBy === "user" &&
     message.scheduledTaskId === undefined &&
     message.senderThreadId === undefined &&
-    message.linkedSender === undefined
+    message.linkedSender === undefined &&
+    !isCallHelperDispatchText(message.text)
   );
 }
 
@@ -171,7 +218,7 @@ export function decideThreadFocus(input: {
       } else {
         unknown = true;
       }
-    } else if (asksToBeTaken(stripVoiceConciseHint(message.text).text)) {
+    } else if (asksToBeTaken(message.text)) {
       return { kind: "move", candidates };
     }
   }
