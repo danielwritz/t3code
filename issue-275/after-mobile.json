@@ -1,0 +1,58 @@
+{
+  "image": "mobile.png",
+  "side": "after",
+  "viewport": "390x844",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "snoozed_header": {
+      "x": 20,
+      "y": 256,
+      "w": 114.69,
+      "h": 28
+    },
+    "lamp_row": {
+      "x": 24,
+      "y": 288,
+      "w": 342,
+      "h": 32
+    },
+    "lamp_wake": {
+      "x": 24,
+      "y": 305,
+      "w": 70.58,
+      "h": 14
+    },
+    "paint_wake": {
+      "x": 24,
+      "y": 349,
+      "w": 78.97,
+      "h": 14
+    },
+    "bring_back": {
+      "x": 273.36,
+      "y": 296,
+      "w": 92.64,
+      "h": 16
+    },
+    "snooze_button": {
+      "x": 313.41,
+      "y": 97,
+      "w": 43.59,
+      "h": 16
+    }
+  },
+  "visibleText": "Tasks\nGarden workspace\nNeeds you\n·\n1\nGarden Fence\nStain the garden fence this weekend?\nSnooze\nDry weather both days. Two coats need about 4 hours.\nSaturday\nSunday\nSnoozed\n·\n2\nPorch Lamp · Warm or cool porch lamp?\nBack in 11h\nBring back now\nPaint Shop · Order the satin trim paint?\nAfter this call\nBring back now"
+}

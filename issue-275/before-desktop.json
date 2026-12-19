@@ -1,0 +1,40 @@
+{
+  "image": "desktop.png",
+  "side": "before",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "saved_header": {
+      "x": 910,
+      "y": 248,
+      "w": 152.39,
+      "h": 28
+    },
+    "lamp_card": {
+      "x": 910,
+      "y": 280,
+      "w": 350,
+      "h": 118
+    },
+    "paint_card": {
+      "x": 910,
+      "y": 406,
+      "w": 350,
+      "h": 118
+    }
+  },
+  "visibleText": "Everything\nTasks open\nOn a call. Porch Lamp asked during quiet hours; Paint Shop asked mid-call.\nTasks\nGarden workspace\nNeeds you\n·\n1\nGarden Fence\nStain the garden fence this weekend?\nDry weather both days. Two coats need about 4 hours.\nSaturday\nSunday\nSaved for later\n·\n2\nPorch Lamp\nWarm or cool porch lamp?\nWarm\nCool\nPaint Shop\nOrder the satin trim paint?\nOrder\nWait"
+}

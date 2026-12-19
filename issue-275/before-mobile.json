@@ -1,0 +1,40 @@
+{
+  "image": "mobile.png",
+  "side": "before",
+  "viewport": "390x844",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "saved_header": {
+      "x": 20,
+      "y": 256,
+      "w": 152.39,
+      "h": 28
+    },
+    "lamp_card": {
+      "x": 20,
+      "y": 288,
+      "w": 350,
+      "h": 126
+    },
+    "paint_card": {
+      "x": 20,
+      "y": 422,
+      "w": 350,
+      "h": 126
+    }
+  },
+  "visibleText": "Tasks\nGarden workspace\nNeeds you\n·\n1\nGarden Fence\nStain the garden fence this weekend?\nDry weather both days. Two coats need about 4 hours.\nSaturday\nSunday\nSaved for later\n·\n2\nPorch Lamp\nWarm or cool porch lamp?\nWarm\nCool\nPaint Shop\nOrder the satin trim paint?\nOrder\nWait"
+}
