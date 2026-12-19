@@ -34,6 +34,7 @@ import {
   familyOwners,
   familyLimit,
   extractDuetPreviewCard,
+  resolveTaskView,
   userSentence,
   worthKnowingLine,
 } from "./duetTasksPanel.logic";
@@ -1049,5 +1050,36 @@ describe("Overdue scheduled runs", () => {
     expect(overdueDay(local(17, 0), now)).toBe(false);
     expect(overdueDay(local(17, 22), now)).toBe(false);
     expect(overdueDay(local(18, 8), now)).toBe(false);
+  });
+});
+
+describe("resolveTaskView", () => {
+  it("offers Needs you in another thread only while something waits", () => {
+    expect(resolveTaskView("main", { all: false, needs: 2 })).toEqual({
+      view: "main",
+      needsTab: true,
+    });
+    expect(resolveTaskView("main", { all: false, needs: 0 })).toEqual({
+      view: "main",
+      needsTab: false,
+    });
+  });
+
+  it("keeps Needs you open after its last card is answered", () => {
+    expect(resolveTaskView("needs", { all: false, needs: 0 })).toEqual({
+      view: "needs",
+      needsTab: true,
+    });
+  });
+
+  it("falls back to the thread's list where Needs you has no tab", () => {
+    expect(resolveTaskView("needs", { all: true, needs: null })).toEqual({
+      view: "main",
+      needsTab: false,
+    });
+    expect(resolveTaskView("all", { all: false, needs: 3 })).toEqual({
+      view: "main",
+      needsTab: true,
+    });
   });
 });
