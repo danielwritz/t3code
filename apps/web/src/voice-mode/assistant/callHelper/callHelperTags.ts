@@ -143,7 +143,8 @@ export const SAYS_YES = new RegExp(String.raw`^\W*${YES_WORD}(\W+${YES_WORD})*[\
 const OPEN_YES = new Set(
   (
     "yes yeah yep yup ya yah sure ok okay k alright right correct absolutely definitely totally " +
-    "cool great perfect nice good fine thanks thank please mhm mm hmm huh course go see works"
+    "cool great perfect nice good fine thanks thank please mhm mm hmm huh course go see works " +
+    "look looks check"
   ).split(" "),
 );
 const OPEN_PICK = new Set(
@@ -152,7 +153,8 @@ const OPEN_PICK = new Set(
 const OPEN_FILLER = new Set(
   (
     "uh um oh so just well i id think guess mean the a that thats this now then for ones number " +
-    "option you sounds thing of all do it ahead on lets start want would like thatd be me with"
+    "option you sounds thing of all do it ahead on lets start want would like thatd be me with " +
+    "thread to out have take in says love wanna"
   ).split(" "),
 );
 const BACK_TO_EVERYTHING_GUARD = /\b(?:back|return)\s+to\s+everything\b/i;
@@ -217,10 +219,9 @@ function answerWords(text: string) {
 /** Every word must fit the choice, but filler alone never counts as a choice. */
 function answersOpen(name: string, words: string): boolean {
   if (words.includes("?")) return false;
-  // A leading "do" normally signals a question. "Do it" accepts the offer.
-  const reply = words.replace(/\bdo it\b/gi, "yes");
-  if (isQuestion(reply)) return false;
-  const answer = reply.replace(/\bwhy not\b/gi, "yes");
+  // A leading "do" or "why" normally signals a question. "Do it", "do that" and "why not" accept.
+  const answer = words.replace(/\bdo (?:it|that)\b/gi, "yes").replace(/\bwhy not\b/gi, "yes");
+  if (isQuestion(answer)) return false;
   if (/\b(?:no|nope|never|not|don['’]?t|wait|later|stop|stay|hold|tomorrow)\b/i.test(answer)) {
     return false;
   }
