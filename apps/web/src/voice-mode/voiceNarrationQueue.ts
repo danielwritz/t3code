@@ -48,7 +48,8 @@ export interface NarrationItem {
   readonly priority?: "normal" | "high" | NarrationLane;
   /** Only for the owner of this line, including a player failure before sound starts. */
   readonly onProgress?: (chars: number) => void;
-  readonly onSettled?: (interrupted: boolean, playedChars?: number) => void;
+  /** A stop can interrupt a line without a playback failure. */
+  readonly onSettled?: (interrupted: boolean, playedChars?: number, failure?: Error) => void;
   /** Announces speaker switch when multiple voice threads are active. */
   readonly announceSpeaker?: boolean;
   /** `whisper` is hushed live thinking that always yields to a `reply`. Defaults to `reply`. */
@@ -1178,7 +1179,7 @@ export class VoiceNarrationQueue {
     const prefix = effectiveText.length - item.text.length;
     const progress = (raw: number | undefined) =>
       raw === undefined ? undefined : Math.min(item.text.length, Math.max(0, raw - prefix));
-    const finish = (interrupted: boolean, rawPlayed?: number) => {
+    const finish = (interrupted: boolean, rawPlayed?: number, failure?: Error) => {
       if (ended) return;
       ended = true;
       this.finishActiveLine = null;
@@ -1193,7 +1194,7 @@ export class VoiceNarrationQueue {
           playedChars,
         });
       }
-      item.onSettled?.(interrupted, playedChars);
+      item.onSettled?.(interrupted, playedChars, failure);
       this.stage(entry, "player_ended");
       traceVoice(interrupted ? "failed" : "end", entry, rawPlayed);
     };
@@ -1242,7 +1243,8 @@ export class VoiceNarrationQueue {
         );
       }, events);
       await Promise.race([playing, deadline.promise]);
-      finish(abort.signal.aborted || !started, handle.playedChars?.());
+      if (!started && !abort.signal.aborted) throw new Error("Voice playback did not start.");
+      finish(abort.signal.aborted, handle.playedChars?.());
     } catch {
       if (ended) return;
       entry.fallbackReason ??= "playback_failed";
@@ -1250,7 +1252,7 @@ export class VoiceNarrationQueue {
       handle.stop();
       // Preserve the measured prefix on a stall just as on a manual cutoff.
       if (started) abort.abort();
-      finish(true, played);
+      finish(true, played, new Error("Voice playback failed."));
     } finally {
       clearTimeout(timer);
       abort.signal.removeEventListener("abort", cancel);
@@ -1345,7 +1347,9 @@ export class VoiceNarrationQueue {
           this.activeHandle = handle;
           await this.playEntry(entry, handle);
         } catch {
-          entry.item.onSettled?.(true);
+          if (!entry.abort.signal.aborted) {
+            entry.item.onSettled?.(true, undefined, new Error("Voice preparation failed."));
+          }
           traceVoice("failed", entry);
         } finally {
           this.yieldPreparation = null;
