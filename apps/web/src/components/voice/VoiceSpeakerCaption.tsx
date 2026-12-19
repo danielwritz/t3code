@@ -12,6 +12,7 @@ import {
   captionPlacement,
   tickerRightTarget,
   tickerStep,
+  type VoiceCaptionSlot,
 } from "./voiceCaptionStyle";
 import type { VoiceOrbPalette } from "./voiceOrbModel";
 import { VoiceSpeakerDot } from "./VoiceSpeakerDot";
@@ -46,8 +47,10 @@ export function VoiceSpeakerCaption(props: {
   readonly text: string;
   readonly speakerKey: string | null;
   readonly palette: VoiceOrbPalette;
-  /** In the small row's flow, shrinking to the room left, instead of hanging under the orbs. */
-  readonly inline: boolean;
+  /** Where the caption sits relative to the orb cluster or viewport. */
+  readonly slot: VoiceCaptionSlot;
+  /** Horizontal offset past the orb row for a right-side top-bar caption. */
+  readonly trailingRoomPx?: number;
   /** On a call with the fast helper: who is speaking, fixed while the words roll. */
   readonly speaker?: { readonly helper: boolean; readonly name: string } | null;
 }) {
@@ -85,27 +88,38 @@ export function VoiceSpeakerCaption(props: {
       m.frame = Math.abs(m.target - m.right) > 0.25 ? requestAnimationFrame(tick) : 0;
     };
 
-    const cluster = box.closest<HTMLElement>("[data-voice-orbs]");
-    const orb =
-      props.speakerKey !== null && !props.inline
-        ? cluster?.querySelector<HTMLElement>(
-            `[data-voice-orb-button="${CSS.escape(props.speakerKey)}"]`,
-          )
-        : null;
-    const anchor = props.inline ? null : (orb ?? cluster)?.getBoundingClientRect();
-    if (props.inline) {
+    if (props.slot.mode === "below-orb") {
+      const cluster = box.closest<HTMLElement>("[data-voice-orbs]");
+      const orb =
+        props.speakerKey !== null
+          ? cluster?.querySelector<HTMLElement>(
+              `[data-voice-orb-button="${CSS.escape(props.speakerKey)}"]`,
+            )
+          : null;
+      const anchor = (orb ?? cluster)?.getBoundingClientRect();
+      if (cluster && anchor) {
+        const { left, width } = captionPlacement({
+          orbCenterX: anchor.left + anchor.width / 2,
+          clusterLeft: cluster.getBoundingClientRect().left,
+          viewportWidth: window.innerWidth,
+          maxWidthPx,
+        });
+        box.style.left = `${left}px`;
+        box.style.width = `${width}px`;
+      }
+    } else if (props.slot.mode === "inline") {
       // The same element may have been placed under the orbs before the row went small.
       box.style.left = "";
       box.style.width = `${maxWidthPx}px`;
-    } else if (cluster && anchor) {
-      const { left, width } = captionPlacement({
-        orbCenterX: anchor.left + anchor.width / 2,
-        clusterLeft: cluster.getBoundingClientRect().left,
-        viewportWidth: window.innerWidth,
-        maxWidthPx,
-      });
-      box.style.left = `${left}px`;
-      box.style.width = `${width}px`;
+    } else if (props.slot.mode === "side-right") {
+      box.style.left = `calc(100% + ${props.trailingRoomPx ?? 0}px)`;
+      box.style.width = `${Math.min(maxWidthPx, props.slot.maxWidthPx)}px`;
+    } else if (props.slot.mode === "side-left") {
+      box.style.left = "";
+      box.style.width = `${Math.min(maxWidthPx, props.slot.maxWidthPx)}px`;
+    } else {
+      box.style.left = "";
+      box.style.width = `${Math.min(maxWidthPx + 70, Math.max(160, window.innerWidth - 24))}px`;
     }
     // The words roll in the room the speaker's name leaves.
     m.width = mask.getBoundingClientRect().width;
@@ -148,24 +162,29 @@ export function VoiceSpeakerCaption(props: {
       ref={boxRef}
       data-voice-subtitle={props.kind}
       data-voice-caption
+      data-voice-caption-slot={props.slot.mode}
       data-voice-orb-palette={props.palette}
       data-voice-whisper={props.kind === "whisper" ? "true" : undefined}
-      data-voice-caption-inline={props.inline ? "true" : undefined}
+      data-voice-caption-inline={props.slot.mode === "inline" ? "true" : undefined}
       style={{ width: maxWidthPx }}
       className={cn(
         "pointer-events-none",
-        props.inline ? "ml-1 min-w-0 shrink" : "absolute top-full left-0",
+        props.slot.mode === "below-orb" && "absolute top-full left-0 mt-1",
+        props.slot.mode === "inline" && "ml-1 min-w-0 shrink",
+        props.slot.mode === "side-right" && "absolute top-1/2 -translate-y-1/2",
+        props.slot.mode === "side-left" && "absolute top-1/2 right-full mr-2 -translate-y-1/2",
+        props.slot.mode === "bottom-dock" &&
+          "fixed bottom-3 left-1/2 z-110 max-w-[calc(100vw-1.5rem)] -translate-x-1/2",
       )}
     >
-      {/* CAPTION_BOX_PX tall either way: a 22px line plus padding, centred on the small row. */}
-      <div className="flex items-center">
+      <div
+        data-voice-caption-pill
+        className="flex h-7 max-w-full items-center overflow-hidden rounded-full border border-border/70 bg-popover/95 px-2.5 py-0.5 shadow-sm backdrop-blur-sm"
+      >
         {props.speaker ? (
           <span
             data-voice-caption-speaker={props.speaker.helper ? "helper" : "thread"}
-            className={cn(
-              "flex max-w-32 min-w-0 shrink items-center gap-1.5 pr-1 text-sm",
-              props.inline ? "" : "pb-1.5",
-            )}
+            className="flex max-w-32 min-w-0 shrink items-center gap-1.5 pr-1.5 text-sm leading-6"
           >
             <VoiceSpeakerDot helper={props.speaker.helper} />
             <span className="truncate font-medium text-foreground">{props.speaker.name}</span>
@@ -175,10 +194,7 @@ export function VoiceSpeakerCaption(props: {
           ref={maskRef}
           data-voice-caption-mask
           style={{ maskImage: MASK_IMAGE, WebkitMaskImage: MASK_IMAGE }}
-          className={cn(
-            "flex min-w-20 flex-1 justify-end overflow-hidden",
-            props.inline ? "py-2.75" : "pt-2 pb-3.5",
-          )}
+          className="flex min-w-20 flex-1 items-center justify-end overflow-hidden"
         >
           <span
             ref={trackRef}

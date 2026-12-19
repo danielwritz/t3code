@@ -23,6 +23,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -67,7 +68,7 @@ import {
 } from "./VoiceOrbPopover";
 import { VoiceSpeakerCaption } from "./VoiceSpeakerCaption";
 import { VoiceSpeakerDot } from "./VoiceSpeakerDot";
-import { CAPTION_EDGE_PX } from "./voiceCaptionStyle";
+import { CAPTION_EDGE_PX, placeVoiceCaption, type VoiceCaptionSlot } from "./voiceCaptionStyle";
 import {
   ORB_GAP_PX,
   ORB_NEUTRAL_TONE,
@@ -97,6 +98,41 @@ const TRAILING_ROOM_PX = 100;
 const CUE_SIDE_MIN_PX = 180;
 const CUE_MAX_WIDTH_PX = 352;
 const CUE_EDGE_PAD_PX = 8;
+const DESIGN_AREA_SELECTOR = "[data-design-area]";
+
+function isDesignAreaOpen(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.querySelector(DESIGN_AREA_SELECTOR) !== null;
+}
+
+function subscribeDesignArea(onChange: () => void): () => void {
+  if (typeof document === "undefined" || !document.body) return () => {};
+  let open = isDesignAreaOpen();
+  const observer = new MutationObserver(() => {
+    const next = isDesignAreaOpen();
+    if (next !== open) {
+      open = next;
+      onChange();
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  return () => observer.disconnect();
+}
+
+function getDisabledDesignAreaSnapshot(): boolean {
+  return false;
+}
+
+function subscribeDisabledDesignArea(): () => void {
+  return () => {};
+}
+
+function useDesignAreaOpen(enabled: boolean): boolean {
+  return useSyncExternalStore(
+    enabled ? subscribeDesignArea : subscribeDisabledDesignArea,
+    enabled ? isDesignAreaOpen : getDisabledDesignAreaSnapshot,
+  );
+}
 
 export type VoiceOrbCueSlot =
   | { readonly side: "above" }
@@ -239,6 +275,10 @@ export function VoiceOrbCluster(
   const [heldPlacement, setHeldPlacement] = useState<OrbPlacement | null>(null);
   const [placement, setPlacement] = useState<"above" | "below">("above");
   const [cueSlot, setCueSlot] = useState<VoiceOrbCueSlot>({ side: "above" });
+  const [sideRoom, setSideRoom] = useState<{
+    readonly leftRoomPx: number;
+    readonly rightRoomPx: number;
+  } | null>(null);
   const [cardMaxPx, setCardMaxPx] = useState<number | null>(null);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dragStart = useRef<DragStart | null>(null);
@@ -246,21 +286,34 @@ export function VoiceOrbCluster(
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window resize listener and hover timer held while mounted; a resize could strand a dragged cluster off screen
   useEffect(() => {
-    const goHome = () => {
+    let lastWidth = window.innerWidth;
+    let lastHeight = window.innerHeight;
+    const onResize = () => {
+      if (window.innerWidth === lastWidth && window.innerHeight === lastHeight) return;
+      lastWidth = window.innerWidth;
+      lastHeight = window.innerHeight;
       setOffset({ x: 0, y: 0 });
       setHeldPlacement(null);
       setPlacement("above");
       setCueSlot({ side: "above" });
+      setSideRoom(null);
       setCardMaxPx(null);
     };
-    window.addEventListener("resize", goHome);
+    window.addEventListener("resize", onResize);
     return () => {
-      window.removeEventListener("resize", goHome);
+      window.removeEventListener("resize", onResize);
       clearTimeout(hoverTimer.current);
     };
   }, []);
 
   const anchor = useVoiceOrbAnchor(sessionOrder.length > 0);
+  const designAreaOpen = useDesignAreaOpen(sessionOrder.length > 0);
+  const hasActiveCues = useVoiceModeStore(
+    (s) =>
+      (s.screenSightV2 !== null && s.screenSightV2.state !== "off") ||
+      s.screenSightCapture !== null ||
+      s.helperActionCues.length > 0,
+  );
   const recorded = useRecordedCall();
 
   if (sessionOrder.length === 0) return null;
@@ -375,13 +428,16 @@ export function VoiceOrbCluster(
     const bottom = start.rect.bottom + dy;
     const below = top < viewport.height * 0.45;
     const nextPlacement = below ? "below" : "above";
+    const leftRoomPx = start.rect.left + dx - CUE_EDGE_PAD_PX;
+    const rightRoomPx = viewport.width - (start.rect.right + dx) - CUE_EDGE_PAD_PX;
     setOffset({ x: start.origin.x + dx, y: start.origin.y + dy });
     setPlacement(nextPlacement);
+    setSideRoom({ leftRoomPx, rightRoomPx });
     setCueSlot(
       placeOrbCues({
         placement: nextPlacement,
-        leftRoomPx: start.rect.left + dx - CUE_EDGE_PAD_PX,
-        rightRoomPx: viewport.width - (start.rect.right + dx) - CUE_EDGE_PAD_PX,
+        leftRoomPx,
+        rightRoomPx,
       }),
     );
     setCardMaxPx(Math.max(160, Math.round(below ? viewport.height - bottom - 16 : top - 16)));
@@ -398,181 +454,204 @@ export function VoiceOrbCluster(
     setHeldPlacement(null);
     setPlacement("above");
     setCueSlot({ side: "above" });
+    setSideRoom(null);
     setCardMaxPx(null);
   };
   const moved = offset.x !== 0 || offset.y !== 0;
   // Keeps a card that opens above the orbs on screen when they sit high over a tall question box.
   const autoCardMaxPx = Math.max(160, window.innerHeight - spot.bottom - ORB_ROW_PX - 16);
+  const estimatedRowPx = compact ? 40 : ORB_ROW_PX;
+  const orbTopPx = window.innerHeight - spot.bottom - estimatedRowPx + offset.y;
+  const effectivePlacement: "above" | "below" =
+    placement === "below" || (designAreaOpen && orbTopPx < window.innerHeight * 0.45)
+      ? "below"
+      : "above";
+  const occupiedCueSide =
+    hasActiveCues && (cueSlot.side === "left" || cueSlot.side === "right") ? cueSlot.side : null;
+  const captionSlot = placeVoiceCaption({
+    compact,
+    placement: effectivePlacement,
+    designAreaOpen,
+    leftRoomPx: sideRoom?.leftRoomPx ?? 0,
+    rightRoomPx: sideRoom?.rightRoomPx ?? 0,
+    occupiedSide: occupiedCueSide,
+  });
 
   return (
-    <div
-      ref={clusterRef}
-      role="group"
-      aria-label={gt`Voice orbs`}
-      data-voice-orbs
-      data-voice-orbs-offset={`${Math.round(offset.x)},${Math.round(offset.y)}`}
-      data-voice-orbs-placement={spot.mode}
-      data-voice-orbs-held={heldPlacement === null ? undefined : "true"}
-      style={{
-        bottom: `${spot.bottom}px`,
-        left: `${spotLeft}px`,
-        transform: `translate(${offset.x}px, ${offset.y}px)`,
-        ...(compactMaxWidth ? { maxWidth: compactMaxWidth } : {}),
-      }}
-      className={cn(
-        "group/orbs fixed z-110 [-webkit-app-region:no-drag]",
-        spot.mode === "above" && "-translate-x-1/2",
-        compact && "flex items-center",
-        // Glides when the composer stack changes height; a drag moves `transform`, so it follows the pointer.
-        "transition-[left,bottom] duration-200 ease-out motion-reduce:transition-none",
-      )}
-    >
-      {shownKey !== null ? (
-        <VoiceOrbPopover
-          key={shownKey}
-          orbKey={shownKey}
-          label={gt`Voice card`}
-          placement={placement}
-          left={edgeClampedLeftAt(miniCard ? ORB_MINI_CARD_WIDTH : ORB_CARD_WIDTH, visualLeft)}
-          maxHeightPx={cardMaxPx ?? (heldPlacement === null ? autoCardMaxPx : null)}
-          mini={miniCard}
-          onPointerEnter={() => clearTimeout(hoverTimer.current)}
-          onPointerLeave={hoverOut}
-          onPress={
-            miniCard
-              ? undefined
-              : () => {
-                  if (pinnedKey !== shownKey) pin(shownKey);
-                }
-          }
-        >
-          {miniCard ? (
-            <ThreadVoiceMiniCard threadKey={shownKey} />
-          ) : (
-            <ThreadVoiceCard
-              threadKey={shownKey}
-              pinned={pinnedKey === shownKey}
-              onTogglePin={() => (pinnedKey === shownKey ? unpin(shownKey) : pin(shownKey))}
-              onClose={() => close(shownKey)}
-              moveHere={moveHere}
-              backToEverything={backToEverything}
-              onMoved={(movedKey) => setThreadPin(movedKey)}
-              {...(props.screenSightControl
-                ? { screenSightControl: props.screenSightControl }
-                : {})}
-              {...(props.screenSightDebug ? { screenSightDebug: props.screenSightDebug } : {})}
-            />
-          )}
-        </VoiceOrbPopover>
-      ) : null}
-
-      <VoiceOrbCueStack
-        compact={compact}
-        slot={cueSlot}
-        {...(props.screenSightControl ? { screenSightControl: props.screenSightControl } : {})}
-      />
-
-      <div className="flex items-center gap-0.5 rounded-full bg-background/55 py-0.5 pr-1 pl-0.5 backdrop-blur-sm">
-        <button
-          type="button"
-          data-voice-orbs-grip
-          aria-label={gt`Move voice orbs (double-click to reset)`}
-          onPointerDown={onGripDown}
-          onPointerMove={onGripMove}
-          onPointerUp={onGripUp}
-          onPointerCancel={onGripUp}
-          onDoubleClick={goHome}
-          className="inline-flex h-8 w-4 cursor-grab touch-none items-center justify-center rounded-full text-muted-foreground opacity-40 transition-opacity group-hover/orbs:opacity-90 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing"
-        >
-          <GripVerticalIcon aria-hidden className="size-3.5" />
-        </button>
-
-        {/* Generous gaps so the mouth tails that reach past each shape never crowd the next orb. */}
-        <div
-          data-voice-orbs-row
-          style={compact ? undefined : { gap: ORB_GAP_PX }}
-          className={cn("flex items-center", compact ? "gap-3" : "max-sm:gap-4!")}
-        >
-          {sessionOrder.map((key) => (
-            <ThreadOrb
-              key={key}
-              threadKey={key}
-              appearance={appearances[key] ?? ORB_PRESET}
-              crowded={sessionOrder.length > 1}
-              compact={compact}
-              expanded={shownKey === key}
-              pinned={pinnedKey === key}
-              recording={recorded?.key === key ? recorded.status : null}
-              onHoverIn={() => hoverIn(key)}
-              onHoverOut={hoverOut}
-              onClick={() => handleOrbClick(key)}
-            />
-          ))}
-        </div>
-      </div>
-
-      {/* Outside the row so they never change its width: the orbs stay centred while dragging. */}
+    <>
       <div
+        ref={clusterRef}
+        role="group"
+        aria-label={gt`Voice orbs`}
+        data-voice-orbs
+        data-voice-orbs-offset={`${Math.round(offset.x)},${Math.round(offset.y)}`}
+        data-voice-orbs-placement={spot.mode}
+        data-voice-orbs-held={heldPlacement === null ? undefined : "true"}
+        style={{
+          bottom: `${spot.bottom}px`,
+          left: `${spotLeft}px`,
+          transform: `translate(${offset.x}px, ${offset.y}px)`,
+          ...(compactMaxWidth ? { maxWidth: compactMaxWidth } : {}),
+        }}
         className={cn(
-          "flex items-center gap-1",
-          compact ? "ml-1" : "absolute top-1/2 left-full ml-1 -translate-y-1/2",
+          "group/orbs fixed z-110 [-webkit-app-region:no-drag]",
+          spot.mode === "above" && "-translate-x-1/2",
+          compact && "flex items-center",
+          // Glides when the composer stack changes height; a drag moves `transform`, so it follows the pointer.
+          "transition-[left,bottom] duration-200 ease-out motion-reduce:transition-none",
         )}
       >
-        <button
-          type="button"
-          data-voice-orbs-controls
-          aria-expanded={pinnedKey !== null}
-          aria-label={pinnedKey !== null ? gt`Hide voice controls` : gt`Open voice controls`}
-          onClick={() => (pinnedKey !== null ? close(pinnedKey) : pin(defaultCardKey))}
+        {shownKey !== null ? (
+          <VoiceOrbPopover
+            key={shownKey}
+            orbKey={shownKey}
+            label={gt`Voice card`}
+            placement={placement}
+            left={edgeClampedLeftAt(miniCard ? ORB_MINI_CARD_WIDTH : ORB_CARD_WIDTH, visualLeft)}
+            maxHeightPx={cardMaxPx ?? (heldPlacement === null ? autoCardMaxPx : null)}
+            mini={miniCard}
+            onPointerEnter={() => clearTimeout(hoverTimer.current)}
+            onPointerLeave={hoverOut}
+            onPress={
+              miniCard
+                ? undefined
+                : () => {
+                    if (pinnedKey !== shownKey) pin(shownKey);
+                  }
+            }
+          >
+            {miniCard ? (
+              <ThreadVoiceMiniCard threadKey={shownKey} />
+            ) : (
+              <ThreadVoiceCard
+                threadKey={shownKey}
+                pinned={pinnedKey === shownKey}
+                onTogglePin={() => (pinnedKey === shownKey ? unpin(shownKey) : pin(shownKey))}
+                onClose={() => close(shownKey)}
+                moveHere={moveHere}
+                backToEverything={backToEverything}
+                onMoved={(movedKey) => setThreadPin(movedKey)}
+                {...(props.screenSightControl
+                  ? { screenSightControl: props.screenSightControl }
+                  : {})}
+                {...(props.screenSightDebug ? { screenSightDebug: props.screenSightDebug } : {})}
+              />
+            )}
+          </VoiceOrbPopover>
+        ) : null}
+
+        <VoiceOrbCueStack
+          compact={compact}
+          slot={cueSlot}
+          {...(props.screenSightControl ? { screenSightControl: props.screenSightControl } : {})}
+        />
+
+        <div className="flex items-center gap-0.5 rounded-full bg-background/55 py-0.5 pr-1 pl-0.5 backdrop-blur-sm">
+          <button
+            type="button"
+            data-voice-orbs-grip
+            aria-label={gt`Move voice orbs (double-click to reset)`}
+            onPointerDown={onGripDown}
+            onPointerMove={onGripMove}
+            onPointerUp={onGripUp}
+            onPointerCancel={onGripUp}
+            onDoubleClick={goHome}
+            className="inline-flex h-8 w-4 cursor-grab touch-none items-center justify-center rounded-full text-muted-foreground opacity-40 transition-opacity group-hover/orbs:opacity-90 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing"
+          >
+            <GripVerticalIcon aria-hidden className="size-3.5" />
+          </button>
+
+          {/* Generous gaps so the mouth tails that reach past each shape never crowd the next orb. */}
+          <div
+            data-voice-orbs-row
+            style={compact ? undefined : { gap: ORB_GAP_PX }}
+            className={cn("flex items-center", compact ? "gap-3" : "max-sm:gap-4!")}
+          >
+            {sessionOrder.map((key) => (
+              <ThreadOrb
+                key={key}
+                threadKey={key}
+                appearance={appearances[key] ?? ORB_PRESET}
+                crowded={sessionOrder.length > 1}
+                compact={compact}
+                expanded={shownKey === key}
+                pinned={pinnedKey === key}
+                recording={recorded?.key === key ? recorded.status : null}
+                onHoverIn={() => hoverIn(key)}
+                onHoverOut={hoverOut}
+                onClick={() => handleOrbClick(key)}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Outside the row so they never change its width: the orbs stay centred while dragging. */}
+        <div
           className={cn(
-            "inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 ring-1 ring-border ring-inset transition-opacity group-hover/orbs:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring max-sm:opacity-70",
-            pinnedKey !== null && "opacity-100 bg-accent/60 text-foreground",
+            "flex items-center gap-1",
+            compact ? "ml-1" : "absolute top-1/2 left-full ml-1 -translate-y-1/2",
           )}
         >
-          <EllipsisIcon aria-hidden className="size-3.5" />
-        </button>
-
-        {canAddShownThread && shownThreadRef ? (
           <button
             type="button"
-            data-voice-orbs-add
-            aria-label={gt`Join voice on this thread`}
-            onClick={(event) => {
-              const key = joinThread({
-                threadRef: shownThreadRef,
-                title: shownShell?.title ?? gt`Untitled thread`,
-                focusMic: true,
-              });
-              noteHumanCall(event.nativeEvent, key);
-            }}
-            className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 ring-1 ring-border ring-inset transition-opacity group-hover/orbs:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring max-sm:opacity-70"
+            data-voice-orbs-controls
+            aria-expanded={pinnedKey !== null}
+            aria-label={pinnedKey !== null ? gt`Hide voice controls` : gt`Open voice controls`}
+            onClick={() => (pinnedKey !== null ? close(pinnedKey) : pin(defaultCardKey))}
+            className={cn(
+              "inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 ring-1 ring-border ring-inset transition-opacity group-hover/orbs:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring max-sm:opacity-70",
+              pinnedKey !== null && "opacity-100 bg-accent/60 text-foreground",
+            )}
           >
-            <PlusIcon aria-hidden className="size-3.5" />
+            <EllipsisIcon aria-hidden className="size-3.5" />
           </button>
-        ) : null}
 
-        {moved ? (
-          <button
-            type="button"
-            data-voice-orbs-reset
-            aria-label={gt`Put voice orbs back above the composer`}
-            onClick={goHome}
-            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity group-hover/orbs:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-sm:opacity-70"
-          >
-            <RotateCcwIcon aria-hidden className="size-3" />
-          </button>
+          {canAddShownThread && shownThreadRef ? (
+            <button
+              type="button"
+              data-voice-orbs-add
+              aria-label={gt`Join voice on this thread`}
+              onClick={(event) => {
+                const key = joinThread({
+                  threadRef: shownThreadRef,
+                  title: shownShell?.title ?? gt`Untitled thread`,
+                  focusMic: true,
+                });
+                noteHumanCall(event.nativeEvent, key);
+              }}
+              className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 ring-1 ring-border ring-inset transition-opacity group-hover/orbs:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring max-sm:opacity-70"
+            >
+              <PlusIcon aria-hidden className="size-3.5" />
+            </button>
+          ) : null}
+
+          {moved ? (
+            <button
+              type="button"
+              data-voice-orbs-reset
+              aria-label={gt`Put voice orbs back above the composer`}
+              onClick={goHome}
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity group-hover/orbs:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-sm:opacity-70"
+            >
+              <RotateCcwIcon aria-hidden className="size-3" />
+            </button>
+          ) : null}
+        </div>
+
+        {captionSlot.mode !== "bottom-dock" ? (
+          <VoiceSubtitle
+            slot={captionSlot}
+            {...(captionSlot.mode === "below-orb"
+              ? { left: edgeClampedLeftAt(SUBTITLE_WIDTH, visualLeft) }
+              : {})}
+            appearances={appearances}
+          />
         ) : null}
       </div>
-
-      {compact ? (
-        <VoiceSubtitle inline appearances={appearances} />
-      ) : (
-        <VoiceSubtitle
-          left={edgeClampedLeftAt(SUBTITLE_WIDTH, visualLeft)}
-          appearances={appearances}
-        />
-      )}
-    </div>
+      {captionSlot.mode === "bottom-dock" ? (
+        <VoiceSubtitle slot={captionSlot} appearances={appearances} />
+      ) : null}
+    </>
   );
 }
 
@@ -1028,15 +1107,18 @@ function useVoiceSubtitle(
   return null;
 }
 
-/** The single line under the orbs: rolling, edge-faded speech, or a quiet status. */
+/** The single-line caption pill: rolling speech, spoken reply, or quiet status. */
 function VoiceSubtitle(props: {
   readonly left?: string;
-  /** In the small row, after the controls, instead of hanging under the orbs over the composer. */
-  readonly inline?: boolean;
+  readonly slot: VoiceCaptionSlot;
   readonly appearances: Readonly<Record<string, VoiceOrbAppearance>>;
 }) {
   const speakerKey = useVoiceModeStore((s) => s.speakingThreadKey);
-  const subtitle = useVoiceSubtitle(speakerKey, props.inline ?? false);
+  const compactInline =
+    props.slot.mode === "inline" ||
+    props.slot.mode === "side-left" ||
+    props.slot.mode === "side-right";
+  const subtitle = useVoiceSubtitle(speakerKey, compactInline);
   if (!subtitle) return null;
   if (subtitle.kind === "speaking" || subtitle.kind === "whisper") {
     const palette = speakerKey ? props.appearances[speakerKey]?.palette : undefined;
@@ -1046,31 +1128,46 @@ function VoiceSubtitle(props: {
         text={subtitle.text}
         speakerKey={speakerKey}
         palette={palette ?? ORB_PRESET.palette}
-        inline={props.inline ?? false}
+        slot={props.slot}
+        trailingRoomPx={TRAILING_ROOM_PX}
         speaker={subtitle.speaker ?? null}
       />
     );
   }
   const rolling = subtitle.kind === "live";
+  const slotStyle =
+    props.slot.mode === "below-orb"
+      ? { left: props.left }
+      : props.slot.mode === "side-right"
+        ? {
+            left: `calc(100% + ${TRAILING_ROOM_PX}px)`,
+            maxWidth: `${props.slot.maxWidthPx}px`,
+          }
+        : props.slot.mode === "side-left"
+          ? { maxWidth: `${props.slot.maxWidthPx}px` }
+          : undefined;
   return (
     <p
       data-voice-subtitle={subtitle.kind}
+      data-voice-caption-slot={props.slot.mode}
       data-voice-live-transcript={subtitle.kind === "live" ? "true" : undefined}
-      style={props.inline ? undefined : { left: props.left }}
+      style={slotStyle}
       className={cn(
-        "pointer-events-none flex flex-row-reverse overflow-hidden text-sm leading-6",
-        props.inline
-          ? "ml-1 w-80 min-w-0 shrink"
-          : "absolute top-full mt-1 w-[min(28rem,calc(100vw-2rem))]",
-        rolling &&
-          "[mask-image:linear-gradient(90deg,transparent,black_12%,black_88%,transparent)]",
+        "pointer-events-none flex overflow-hidden text-sm leading-6",
+        props.slot.mode === "below-orb" &&
+          "absolute top-full mt-1 w-[min(28rem,calc(100vw-2rem))] justify-center",
+        props.slot.mode === "inline" && "ml-1 w-80 min-w-0 shrink items-center",
+        props.slot.mode === "side-right" && "absolute top-1/2 -translate-y-1/2 items-center",
+        props.slot.mode === "side-left" &&
+          "absolute top-1/2 right-full mr-2 -translate-y-1/2 items-center justify-end",
+        props.slot.mode === "bottom-dock" &&
+          "fixed bottom-3 left-1/2 z-110 w-[min(28rem,calc(100vw-1.5rem))] -translate-x-1/2 justify-center",
       )}
     >
       <span
+        data-voice-caption-pill
         className={cn(
-          props.inline ? "mr-auto px-2" : "mx-auto px-3",
-          "rounded-full bg-background/55 whitespace-nowrap backdrop-blur-sm",
-          subtitle.speaker ? "flex min-w-0 items-center gap-1" : "shrink-0",
+          "inline-flex h-7 max-w-full items-center gap-1 overflow-hidden rounded-full border border-border/70 bg-popover/95 px-2.5 py-0.5 whitespace-nowrap shadow-sm backdrop-blur-sm",
           subtitle.kind === "live" && "text-foreground",
           subtitle.kind === "status" && "text-muted-foreground",
           subtitle.kind === "error" && "text-destructive",
@@ -1096,15 +1193,21 @@ function VoiceSubtitle(props: {
               </>
             ) : null}
           </>
+        ) : rolling ? (
+          <span className="flex min-w-0 flex-row-reverse overflow-hidden [mask-image:linear-gradient(90deg,transparent,black_8%,black_92%,transparent)]">
+            <span className="shrink-0 whitespace-nowrap">
+              {subtitle.text}
+              {subtitle.tentative ? (
+                <>
+                  {subtitle.text ? " " : null}
+                  <span className="text-muted-foreground italic">{subtitle.tentative}</span>
+                </>
+              ) : null}
+            </span>
+          </span>
         ) : (
-          subtitle.text
+          <span className="min-w-0 truncate">{subtitle.text}</span>
         )}
-        {subtitle.tentative ? (
-          <>
-            {subtitle.text ? " " : null}
-            <span className="text-muted-foreground italic">{subtitle.tentative}</span>
-          </>
-        ) : null}
       </span>
     </p>
   );

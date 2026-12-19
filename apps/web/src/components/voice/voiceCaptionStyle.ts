@@ -149,3 +149,48 @@ export function captionPlacement(input: {
   );
   return { left: center - width / 2 - input.clusterLeft, width };
 }
+
+/** Minimum horizontal space beside a top-bar orb to dock a single-line caption inline. */
+const CAPTION_SIDE_MIN_PX = 160;
+/** Maximum horizontal width for an inline side caption beside a top-bar orb. */
+const CAPTION_SIDE_MAX_PX = 360;
+/** Horizontal gap between the orb row and a left-side caption pill. */
+const CAPTION_SIDE_GAP_PX = 8;
+
+export type VoiceCaptionSlot =
+  | { readonly mode: "below-orb" }
+  | { readonly mode: "inline" }
+  | { readonly mode: "side-left"; readonly maxWidthPx: number }
+  | { readonly mode: "side-right"; readonly maxWidthPx: number }
+  | { readonly mode: "bottom-dock" };
+
+/**
+ * Picks where the voice caption sits so it never drops over Design Area's header/subtitle or
+ * a thread header when the orb sits in the top bar.
+ */
+export function placeVoiceCaption(input: {
+  readonly compact: boolean;
+  readonly placement: "above" | "below";
+  readonly designAreaOpen: boolean;
+  readonly leftRoomPx: number;
+  readonly rightRoomPx: number;
+  readonly occupiedSide?: "left" | "right" | null;
+}): VoiceCaptionSlot {
+  if (input.placement === "above") {
+    return input.compact ? { mode: "inline" } : { mode: "below-orb" };
+  }
+  if (input.designAreaOpen) {
+    return { mode: "bottom-dock" };
+  }
+  const left = Math.floor(Math.max(0, input.leftRoomPx - CAPTION_SIDE_GAP_PX));
+  const right = Math.floor(Math.max(0, input.rightRoomPx));
+  const canRight = input.occupiedSide !== "right" && right >= CAPTION_SIDE_MIN_PX;
+  const canLeft = input.occupiedSide !== "left" && left >= CAPTION_SIDE_MIN_PX;
+  if (canRight) {
+    return { mode: "side-right", maxWidthPx: Math.min(CAPTION_SIDE_MAX_PX, right) };
+  }
+  if (canLeft) {
+    return { mode: "side-left", maxWidthPx: Math.min(CAPTION_SIDE_MAX_PX, left) };
+  }
+  return { mode: "bottom-dock" };
+}

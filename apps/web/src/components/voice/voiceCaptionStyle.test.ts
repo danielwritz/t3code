@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   captionKeptLength,
   captionPlacement,
+  placeVoiceCaption,
   tickerRightTarget,
   tickerStep,
 } from "./voiceCaptionStyle";
@@ -44,5 +45,76 @@ describe("caption ticker", () => {
     expect(captionPlacement({ orbCenterX: 100, clusterLeft: 0, viewportWidth: 200 }).width).toBe(
       184,
     );
+  });
+});
+
+describe("placeVoiceCaption", () => {
+  it("keeps below-orb and compact inline placement when the orb sits in the lower half", () => {
+    expect(
+      placeVoiceCaption({
+        compact: false,
+        placement: "above",
+        designAreaOpen: false,
+        leftRoomPx: 500,
+        rightRoomPx: 500,
+      }),
+    ).toEqual({ mode: "below-orb" });
+
+    expect(
+      placeVoiceCaption({
+        compact: true,
+        placement: "above",
+        designAreaOpen: true,
+        leftRoomPx: 500,
+        rightRoomPx: 500,
+      }),
+    ).toEqual({ mode: "inline" });
+  });
+
+  it("docks inline beside a top-bar orb with room, avoids occupied cue sides, and uses bottom-dock when tight or over Design Area", () => {
+    // Wide top bar without Design Area: docks beside the orb on the right.
+    expect(
+      placeVoiceCaption({
+        compact: false,
+        placement: "below",
+        designAreaOpen: false,
+        leftRoomPx: 420,
+        rightRoomPx: 300,
+        occupiedSide: "left",
+      }),
+    ).toEqual({ mode: "side-right", maxWidthPx: 300 });
+
+    // Right side occupied or tight -> falls back to left side.
+    expect(
+      placeVoiceCaption({
+        compact: false,
+        placement: "below",
+        designAreaOpen: false,
+        leftRoomPx: 320,
+        rightRoomPx: 120,
+      }),
+    ).toEqual({ mode: "side-left", maxWidthPx: 312 });
+
+    // Open Design Area -> always bottom-dock even with plenty of horizontal room.
+    expect(
+      placeVoiceCaption({
+        compact: false,
+        placement: "below",
+        designAreaOpen: true,
+        leftRoomPx: 500,
+        rightRoomPx: 500,
+      }),
+    ).toEqual({ mode: "bottom-dock" });
+
+    // Tight phone top bar -> bottom-dock.
+    expect(
+      placeVoiceCaption({
+        compact: true,
+        placement: "below",
+        designAreaOpen: false,
+        leftRoomPx: 90,
+        rightRoomPx: 80,
+      }),
+    ).toEqual({ mode: "bottom-dock" });
   });
 });
