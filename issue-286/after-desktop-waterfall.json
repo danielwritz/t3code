@@ -1,0 +1,46 @@
+{
+  "image": "desktop-waterfall.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "tabs": {
+      "x": 468,
+      "y": 316.25,
+      "w": 344,
+      "h": 23.13
+    },
+    "legend": {
+      "x": 468,
+      "y": 355.38,
+      "w": 344,
+      "h": 32.25
+    },
+    "slow_turn": {
+      "x": 468,
+      "y": 453.75,
+      "w": 344,
+      "h": 50.13
+    },
+    "slow_total": {
+      "x": 718.31,
+      "y": 460.75,
+      "w": 93.69,
+      "h": 15.13
+    }
+  },
+  "visibleText": "Porch Lamp\nListening\nRequested device not found\nMute\nHang up\nAssistant debugger\nBurst\nActivations\nScreen Sight\nWaterfall\n#1 Silence / hold\n#2 Speech to text\n#3 Screen Sight\n#4 Call Helper\n#5 Voice queue\n“Is the garden fence thread done?”\nHands-free\nDead air 2.03 s\n#1 700 ms · #2 260 ms · #4 860 ms · #5 210 ms\n“Ask the paint shop if the fence stain is in”\nHold to talk\nDead air 4.19 s\n#1 140 ms · #2 310 ms · #3 99 ms · #4 1.24 s · #5 2.40 s\n“Turn on the porch lamp at dusk”\nHands-free\nDead air 1.17 s\n#1 700 ms · #2 290 ms · #5 180 ms\nSight · Capturing\nRequested device not found"
+}

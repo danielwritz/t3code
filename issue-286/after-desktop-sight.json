@@ -1,0 +1,46 @@
+{
+  "image": "desktop-sight.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "tabs": {
+      "x": 468,
+      "y": 160.5,
+      "w": 344,
+      "h": 23.13
+    },
+    "fps": {
+      "x": 468,
+      "y": 254.63,
+      "w": 166,
+      "h": 15.13
+    },
+    "pause": {
+      "x": 468,
+      "y": 199.63,
+      "w": 56.36,
+      "h": 20
+    },
+    "stop": {
+      "x": 530.36,
+      "y": 199.63,
+      "w": 90.39,
+      "h": 20
+    }
+  },
+  "visibleText": "Porch Lamp\nListening\nRequested device not found\nMute\nHang up\nAssistant debugger\nBurst\nActivations\nScreen Sight\nWaterfall\nPause\nStop & wipe\nCAPTURE & RAM RING\nFPS\n18.4 / 24.0 fps\nBackend\nWGC · 9.2 ms\nAmbient ring\n15 · 957 KB\nBurst ring\n42 · 2.3 MB\nWindow\nGarden Fence — Paint Shop (Left screen)\nCURSOR\nRing\n60 Hz · 900\nWindow XY\n(272, 518)\nDwell / speed\n680 ms · 12.4 px/s\nFocus\nButton: \"Fence stain\"\nTRIGGER\nTier\ntier1_jev\nTier 0 / JEV\n0.4 ms / 99 ms\nReason\ndeictic_phrase+cursor_dwell\nJEV scores\nrefers_to_screen_now=0.94\nPRIVACY & GUARDS\nJEV API (daemon)\nOn\nGemini threads\nOn\nPassword hook\nActive\nBlocked\n1\nPAPER TRAIL\nRefs\n2 · 72 h\nDisk\n410 KB / 4.66 GB\nGarden Fence — Paint Shop\nready\nSight · Capturing\nRequested device not found"
+}

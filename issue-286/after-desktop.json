@@ -1,0 +1,58 @@
+{
+  "image": "desktop.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "tabs": {
+      "x": 468,
+      "y": 160.5,
+      "w": 344,
+      "h": 23.13
+    },
+    "count": {
+      "x": 468,
+      "y": 194.06,
+      "w": 223.97,
+      "h": 15.13
+    },
+    "clear": {
+      "x": 771.22,
+      "y": 191.63,
+      "w": 40.78,
+      "h": 20
+    },
+    "corrected": {
+      "x": 469,
+      "y": 324.88,
+      "w": 342,
+      "h": 40
+    },
+    "stalled": {
+      "x": 469,
+      "y": 493.88,
+      "w": 342,
+      "h": 40
+    },
+    "corrected_detail": {
+      "x": 469,
+      "y": 364.88,
+      "w": 342,
+      "h": 123
+    }
+  },
+  "visibleText": "Porch Lamp\nListening\nRequested device not found\nMute\nHang up\nAssistant debugger\nBurst\nActivations\nScreen Sight\nWaterfall\nTools fired 3 · corrected 1 · stalled 1\nClear\nYou: “Is the garden fence thread done?”\nHands-free · Porch Lamp\nLocal ML\nMic · voice detected\nPause heard · silence wait 700 ms\nDone\n1.51 s\nLocal ML\nSpeech to text\nParakeet · vocab replay off\nDone\n260 ms\nAgent\nCall Helper\nSonnet 5.5 · warm\nRunning\n…\nYou: “Ask the paint shop if the fence stain is in”\nHold to talk · Porch Lamp\nLocal ML\nMic · hold to talk\nKey released · 140 ms to send\nDone\n2.31 s\nLocal ML\nSpeech to text\nParakeet · vocab replay on\nDone\n310 ms\nLocal ML\nScreen Sight trigger\nTier 1 JEV · 0.4 ms · JEV 99 ms · burst\nDone\n99 ms\nAgent\nCall Helper\nSonnet 5.5 · warm · {start_thread} · 1.9k tokens\nDone\n1.24 s\nAgent\nt3_thread_launch\nPaint Shop · checking fence stain stock\nRunning\n…\nGate\nReadout Gate\nspeak · answers the question asked\nDone\n3 ms\nAgent\nSecond Look\nCorrected: Garden Fence → Paint Shop\nCorrected\n420 ms\nINPUT\nHelper: send to Garden Fence\nOUTPUT\nFixed: send to Paint Shop (the user named the paint shop)\nLocal memory only.\nLocal ML\nVoice · reply\nElevenLabs stalled 2.4 s → System voice\nStalled\n2.40 s\nYou: “Turn on the porch lamp at dusk”\nHands-free · Porch Lamp\nLocal ML\nMic · voice detected\nPause heard · silence wait 700 ms\nDone\n1.82 s\nLocal ML\nSpeech to text\nParakeet · vocab replay off\nDone\n290 ms\nScript\nLocal Nav\n“porch lamp” → Porch Lamp · skipped LLM\nDone\n1 ms\nLocal ML\nVoice · reply\nKokoro · reply lane · 180 ms to first sound\nDone\n1.40 s\nSight · Capturing\nRequested device not found"
+}
