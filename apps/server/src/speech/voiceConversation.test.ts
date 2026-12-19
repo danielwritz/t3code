@@ -17,6 +17,7 @@ import { describe, expect } from "vite-plus/test";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { ClaudeVoiceSession } from "../textGeneration/ClaudeVoiceSession.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
   layer as voiceConversationLayer,
@@ -143,6 +144,7 @@ interface FakeSessions {
   readonly events: Array<string>;
   failNext: boolean;
   readonly models?: Array<string>;
+  readonly frames?: Array<number>;
 }
 
 /** Each opened session answers with its own number, so a crossed reply would show. */
@@ -161,19 +163,22 @@ function fakeTextGeneration(fake: FakeSessions) {
           scope,
           Effect.sync(() => fake.events.push(`close ${id}`)),
         );
-        return {
-          reply: (message: string) =>
-            Effect.suspend(() => {
-              if (fake.failNext) {
-                fake.failNext = false;
-                return Effect.fail(
-                  new TextGenerationError({ operation: "openVoiceSession", detail: "died" }),
-                );
-              }
-              const words = /<utterance>\n(.*)\n<\/utterance>/.exec(message)?.[1] ?? "";
-              return Effect.succeed({ text: `session ${id}: ${words}`, usage: undefined });
-            }),
-        };
+        const reply = (message: string) =>
+          Effect.suspend(() => {
+            if (fake.failNext) {
+              fake.failNext = false;
+              return Effect.fail(
+                new TextGenerationError({ operation: "openVoiceSession", detail: "died" }),
+              );
+            }
+            const words = /<utterance>\n(.*)\n<\/utterance>/.exec(message)?.[1] ?? "";
+            return Effect.succeed({ text: `session ${id}: ${words}`, usage: undefined });
+          });
+        if (!fake.frames) return { reply };
+        return new ClaudeVoiceSession(reply, (message, images) => {
+          fake.frames?.push(images.length);
+          return reply(message);
+        });
       }),
   });
 }
@@ -216,6 +221,45 @@ const turn = (sessionId: string, utterance: string) => ({
 });
 
 describe("VoiceConversation", () => {
+  it.effect("only sends verified Call Helper images on a Claude route and retries as text", () =>
+    Effect.gen(function* () {
+      const frames: number[] = [];
+      const fake = { events: [], frames, failNext: false };
+      const image = {
+        mimeType: "image/png" as const,
+        dataBase64:
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      };
+      const request = {
+        ...turn("porch", "Porch Lamp"),
+        helper: "call" as const,
+        images: [image, image],
+      };
+      yield* withVoiceConversation(fake, (voice) => voice.converse(request));
+      expect(frames).toEqual([]);
+      yield* withVoiceConversation(
+        fake,
+        (voice) =>
+          Effect.gen(function* () {
+            yield* voice.converse({ ...turn("porch", "Garden Fence"), images: [image] });
+            for (const images of [
+              [image, image, image],
+              [{ ...image, dataBase64: "!!!!" }],
+              [{ ...image, mimeType: "image/jpeg" as const }],
+              [{ ...image, dataBase64: Buffer.alloc(250_001).toString("base64") }],
+            ]) {
+              yield* voice.converse({ ...request, images });
+            }
+            expect(frames).toEqual([]);
+            fake.failNext = true;
+            expect((yield* voice.converse(request)).text).toContain("Porch Lamp");
+            expect(frames).toEqual([2]);
+          }),
+        [claude("available")],
+      );
+    }),
+  );
+
   it.effect("keeps each call on its own session and closes it with the call", () =>
     Effect.gen(function* () {
       const fake: FakeSessions = { events: [], failNext: false };

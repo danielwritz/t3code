@@ -81,6 +81,8 @@ export interface VoiceModeSettings {
   readonly secondLook: boolean;
   /** On a call, Screen Sight watches and sends window references to allowed local threads. */
   readonly screenSight: boolean;
+  /** Share up to two small frames with Claude for a spoken question. Explicit opt-in. */
+  readonly screenSightCallHelper: boolean;
   /** Screen Sight v2: allows local Antigravity / Gemini threads in addition to Claude (default on). */
   readonly screenSightAllowLocalGemini: boolean;
   /** The fast helper's own voice; "" picks one that differs from the thread's. */
@@ -410,6 +412,7 @@ export const DEFAULT_VOICE_MODE_SETTINGS: VoiceModeSettings = {
   callHelper: true,
   secondLook: false,
   screenSight: true,
+  screenSightCallHelper: false,
   screenSightAllowLocalGemini: true,
   fastHelperVoice: "",
   recordCalls: false,
@@ -519,6 +522,7 @@ function sanitizeSettings(raw: unknown): VoiceModeSettings {
     callHelper: obj.callHelper !== false,
     secondLook: obj.secondLook === true,
     screenSight: obj.screenSight !== false,
+    screenSightCallHelper: obj.screenSightCallHelper === true,
     screenSightAllowLocalGemini: obj.screenSightAllowLocalGemini !== false,
     fastHelperVoice: typeof obj.fastHelperVoice === "string" ? obj.fastHelperVoice : "",
     recordCalls: obj.recordCalls === true,

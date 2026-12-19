@@ -505,6 +505,9 @@ describe("useVoiceModeStore", () => {
 
   it("defaults screenSightAllowLocalGemini on, persists it, and clears screenSightV2 on off or hangup", () => {
     const store = () => useVoiceModeStore.getState();
+    expect(store().settings.screenSightCallHelper).toBe(false);
+    store().updateSettings({ screenSightCallHelper: true });
+    expect(loadStoredVoiceModeSettings().screenSightCallHelper).toBe(true);
     expect(store().settings.screenSightAllowLocalGemini).toBe(true);
     store().updateSettings({ screenSightAllowLocalGemini: false });
     expect(loadStoredVoiceModeSettings().screenSightAllowLocalGemini).toBe(false);
