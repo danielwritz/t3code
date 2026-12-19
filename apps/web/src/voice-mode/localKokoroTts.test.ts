@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   DEFAULT_KOKORO_VOICE,
@@ -145,12 +145,35 @@ describe("synthesizeLocalKokoroWav", () => {
     );
   });
 
-  it("passes the abort signal through so stopping speech stops generation", async () => {
+  it("cancels the request immediately on barge-in", async () => {
     const abort = new AbortController();
-    const { calls, fetch } = recordingFetch(() => new Response(new Uint8Array([1])));
-    await synthesizeLocalKokoroWav({ text: "Hi.", fetch, signal: abort.signal });
-    expect(calls[0]!.init?.signal).toBe(abort.signal);
+    const { calls, fetch } = recordingFetch(() => new Promise<Response>(() => {}));
+    const wav = synthesizeLocalKokoroWav({ text: "Porch Lamp", fetch, signal: abort.signal });
+    abort.abort();
+    await expect(wav).rejects.toMatchObject({ name: "AbortError" });
+    expect(calls[0]!.init?.signal?.aborted).toBe(true);
   });
+
+  it.each(["fetch", "body"])(
+    "bounds a stalled %s even when the reader ignores abort",
+    async (part) => {
+      vi.useFakeTimers();
+      try {
+        const { calls, fetch } = recordingFetch(() =>
+          part === "fetch" ? new Promise<Response>(() => {}) : new Response(new ReadableStream()),
+        );
+        const wav = synthesizeLocalKokoroWav({ text: "Garden Fence", fetch, timeoutMs: 25 });
+        const result = expect(wav).rejects.toMatchObject({ name: "TimeoutError" });
+        await vi.advanceTimersByTimeAsync(24);
+        expect(calls[0]!.init?.signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await result;
+        expect(calls[0]!.init?.signal?.aborted).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 describe("Kokoro voices", () => {
