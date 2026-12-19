@@ -1,0 +1,46 @@
+{
+  "image": "desktop.png",
+  "side": "before",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "subtitle": {
+      "x": 16,
+      "y": 77,
+      "w": 170.45,
+      "h": 16
+    },
+    "footer": {
+      "x": 0,
+      "y": 747,
+      "w": 992,
+      "h": 53
+    },
+    "caption": {
+      "x": 61.44,
+      "y": 72,
+      "w": 341.13,
+      "h": 24
+    },
+    "orb": {
+      "x": 140,
+      "y": 8,
+      "w": 96,
+      "h": 60
+    }
+  },
+  "visibleText": "T3 Code\nTasks\nPorch Lamp Plan\nNeeds your pick on the lamp finish.\nBack to chat\nSide by side\nOne big\nFull width\nOpen thread\nQuestion\nPorch Lamp Plan\n·\nDecision\nWhich porch lamp finish should we pick?\nWarm Brass Lantern\nBrushed brass frame with seeded warm glass, matched to the front door handle.\nWarm Brass Lantern\nSoft 2700K glow for the front entry steps.\nChoose\nMatte Black Sconce\nPowder-coated dark steel housing with clear cylinder shade.\nMatte Black Sconce\nHigh-contrast trim that pairs with the slate porch tile.\nChoose\nPrevious\nSubmit answer\nDismiss\nPick the warm brass porch lamp for the entry"
+}

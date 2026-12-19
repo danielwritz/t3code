@@ -1,0 +1,46 @@
+{
+  "image": "mobile-composer.png",
+  "side": "after",
+  "viewport": "390x844",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "header": {
+      "x": 0,
+      "y": 0,
+      "w": 390,
+      "h": 48
+    },
+    "composer": {
+      "x": 0,
+      "y": 779,
+      "w": 390,
+      "h": 65
+    },
+    "caption": {
+      "x": 25.44,
+      "y": 743,
+      "w": 339.13,
+      "h": 28
+    },
+    "orb": {
+      "x": 180,
+      "y": 8,
+      "w": 130,
+      "h": 40
+    }
+  },
+  "visibleText": "Porch Lamp Plan\nWarm brass matches the front door hardware and pairs with 2700K bulbs.\nDelivery takes 3 business days from the local lighting shop.\nWrite a message\nSend\nPick the warm brass porch lamp for the entry"
+}
