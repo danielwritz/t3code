@@ -4,9 +4,14 @@ import { EverythingRows, useEverythingQueue } from "./DuetEverythingTasks";
 import { useStartFreshTask } from "./duetFreshTask";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { CornerDownLeftIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { CircleCheckIcon, CornerDownLeftIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { use, useRef, useState } from "react";
 
+import {
+  EverythingNeeds,
+  EverythingSnoozed,
+  useEverythingNeeds,
+} from "../everything-requests/EverythingRequests";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
@@ -18,7 +23,7 @@ import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { DuetInbox } from "./DuetInbox";
 import { DuetScheduledTasks } from "./DuetScheduledTasks";
 import { DuetTasksContext, openDuetTask } from "./DuetTasksContext";
-import type { DuetTask } from "./duetTasksPanel.logic";
+import { resolveTaskView, type DuetTask, type DuetTaskView } from "./duetTasksPanel.logic";
 import { DuetTaskList } from "./DuetWorkMap";
 
 export function QuickAdd() {
@@ -115,20 +120,56 @@ export function DuetTasksPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
     add: <QuickAdd />,
     schedules: <DuetScheduledTasks threadRef={threadRef} query={query ?? ""} global={global} />,
   };
-  return global ? (
-    <EverythingPanel threadRef={threadRef} {...frame} />
+  if (global) return <EverythingPanel threadRef={threadRef} {...frame} />;
+  const list = (
+    <DuetTaskList
+      threadRef={threadRef}
+      isServerThread={host?.isServerThread === true}
+      query={query ?? ""}
+    />
+  );
+  return saved ? (
+    <ThreadNeedsFrame everything={saved} {...frame}>
+      {list}
+    </ThreadNeedsFrame>
   ) : (
-    <DuetPanelFrame {...frame}>
-      <DuetTaskList
-        threadRef={threadRef}
-        isServerThread={host?.isServerThread === true}
-        query={query ?? ""}
-      />
+    <DuetPanelFrame {...frame}>{list}</DuetPanelFrame>
+  );
+}
+
+/** Another thread's tasks, with Everything's Needs you one switch away. */
+function ThreadNeedsFrame({
+  everything,
+  children,
+  ...frame
+}: FrameProps & { everything: ScopedThreadRef; children: ReactNode }) {
+  const needs = useEverythingNeeds(everything);
+  return (
+    <DuetPanelFrame
+      {...frame}
+      needs={{
+        count: needs.threads,
+        view: (
+          <div className="px-2">
+            {needs.count > 0 ? (
+              <EverythingNeeds needs={needs} />
+            ) : (
+              <p className="flex items-center gap-2.5 py-2 text-sm text-muted-foreground">
+                <CircleCheckIcon aria-hidden className="size-4 shrink-0 text-success-foreground" />
+                <T>Nothing needs you right now.</T>
+              </p>
+            )}
+            <EverythingSnoozed needs={needs} />
+          </div>
+        ),
+      }}
+    >
+      {children}
     </DuetPanelFrame>
   );
 }
 
-type FrameProps = Omit<Parameters<typeof DuetPanelFrame>[0], "children" | "all">;
+type FrameProps = Omit<Parameters<typeof DuetPanelFrame>[0], "children" | "all" | "needs">;
 
 function EverythingPanel({ threadRef, ...frame }: FrameProps & { threadRef: ScopedThreadRef }) {
   const queue = useEverythingQueue(threadRef, frame.query ?? "");
@@ -183,6 +224,7 @@ function DuetPanelFrame({
   add,
   schedules,
   all,
+  needs,
   children,
 }: {
   query: string | null;
@@ -191,11 +233,19 @@ function DuetPanelFrame({
   schedules: ReactNode;
   /** The full list behind a For you view. Without it the children are the full list. */
   all?: ReactNode;
+  /** Everything's Needs you in another thread: how many threads wait, and its view. */
+  needs?: { count: number; view: ReactNode };
   children: ReactNode;
 }) {
   const gt = useGT();
-  const [view, setView] = useState<"main" | "all" | "scheduled">("main");
+  const [picked, setView] = useState<DuetTaskView>("main");
+  const { view, needsTab } = resolveTaskView(picked, {
+    all: !!all,
+    needs: needs ? needs.count : null,
+  });
   const scheduled = view === "scheduled";
+  // A search looks for a task in this thread, so it answers from the thread's list.
+  const needsView = view === "needs" && needs && !query?.trim() ? needs.view : null;
   const search = useRef<HTMLButtonElement>(null);
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -207,7 +257,9 @@ function DuetPanelFrame({
             value={[view]}
             onValueChange={(values) => {
               const next = values[0];
-              if (next === "main" || next === "all" || next === "scheduled") setView(next);
+              if (next === "main" || next === "all" || next === "scheduled" || next === "needs") {
+                setView(next);
+              }
             }}
             aria-label={gt`Task view`}
           >
@@ -218,6 +270,19 @@ function DuetPanelFrame({
               <ToggleGroupItem value="all">
                 <span className="px-1.5">
                   <T>All threads</T>
+                </span>
+              </ToggleGroupItem>
+            ) : null}
+            {needsTab ? (
+              <ToggleGroupItem value="needs">
+                <span className="flex items-center gap-1 px-1.5">
+                  <T>Needs you</T>
+                  {needs && needs.count > 0 ? (
+                    <>
+                      <span aria-hidden>·</span>
+                      <span className="text-warning-foreground tabular-nums">{needs.count}</span>
+                    </>
+                  ) : null}
                 </span>
               </ToggleGroupItem>
             ) : null}
@@ -268,10 +333,10 @@ function DuetPanelFrame({
       </div>
       <ScrollArea scrollFade className="min-h-0 flex-1">
         <div className="px-2 pt-3 pb-6">
-          <div hidden={scheduled} className="px-2">
+          <div hidden={scheduled || !!needsView} className="px-2">
             {add}
           </div>
-          {scheduled ? schedules : view === "all" && all ? all : children}
+          {scheduled ? schedules : (needsView ?? (view === "all" && all ? all : children))}
         </div>
       </ScrollArea>
     </div>
