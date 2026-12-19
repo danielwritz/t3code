@@ -285,6 +285,11 @@ describe("call helper", () => {
     "Two",
     "Option two",
     "The 2nd one",
+    "The paint shop thread",
+    "Paint shop thread please",
+    "The thread for paint shop",
+    "The one in paint shop",
+    "The one that says paint shop",
   ])("accepts the choice '%s' only after the helper asks", (words) => {
     const title = "Porch Lamp Lead (Paint Shop)";
     const open = `{open "${title}"} Here it is.`;
@@ -369,6 +374,16 @@ describe("call helper", () => {
     "Never do it",
     "Paint shop? Thanks",
     "Yes, not Paint Shop",
+    "Do that later",
+    "Why not later",
+    "Why not?",
+    "Look, not now",
+    "Check later",
+    "I want to wait",
+    "Take your time",
+    "Have a think",
+    "In a bit",
+    "Got to go",
   ])("stays put after the helper asks and the caller says '%s'", (words) => {
     const names = ["Porch Lamp Lead (Build)", "Porch Lamp Lead (Paint Shop)"];
     const open = '{open "Porch Lamp Lead (Paint Shop)"} Here it is.';
@@ -449,6 +464,23 @@ describe("call helper", () => {
     "Sure why not",
     "Start it",
     "I want that",
+    "Yes the garden fence thread",
+    "Yeah that thread please",
+    "Yeah I want to see it",
+    "I'd like to see it",
+    "Yes, I'd like to see it",
+    "Yes I'd love to",
+    "Yeah I'd love that",
+    "Yeah, I wanna see it",
+    "Let's have a look",
+    "Let's take a look",
+    "Yeah let's look",
+    "Sure, let's have a look",
+    "Looks good",
+    "Yeah, looks good",
+    "Yes, let's check it out",
+    "Why not",
+    "Do that",
   ])("opens a hub thread after the caller answers '%s' to an offer", async (answer) => {
     const fence = { threadId: "fence", title: "Garden Fence" };
     const ask = "{ask} Should I open Garden Fence?";
