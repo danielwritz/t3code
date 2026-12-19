@@ -1,0 +1,40 @@
+{
+  "image": "desktop.png",
+  "side": "before",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "viewer": {
+      "x": 16,
+      "y": 244,
+      "w": 868,
+      "h": 476
+    },
+    "cardBody": {
+      "x": 16,
+      "y": 104,
+      "w": 868,
+      "h": 128
+    },
+    "sidebarCard": {
+      "x": 912,
+      "y": 192,
+      "w": 356,
+      "h": 305.67
+    }
+  },
+  "visibleText": "Everything\nSelect a waiting card in Tasks to review its report in Design Area.\nNeeds you\n2\nGarden fence\nPick garden fence stain\nOpen thread\nCedar and walnut both seal the boards for winter rain.\nCedar\nWalnut\nPorch lamps\nPorch Lamp Growth Plan\nOpen thread\nCompares three weatherproof brass porch lamps for the front walkway.\nWarm brass ships Tuesday at $140; forest green adds a two-week lead time.\nExisting porch wiring fits all three mounts with no electrician visit.\nFull plan: plan.md · Visual report: review.html\nWarm brass\nRecommended\nForest green\nSlate black\nBack to chat\nSide by side\nOne big\nBoard\nBack to the options\nOpen thread\nQuestion\nPorch lamps\n·\nDecision\nPorch Lamp Growth Plan\nCompares three weatherproof brass porch lamps for the front walkway.\nWarm brass ships Tuesday at $140; forest green adds a two-week lead time.\nExisting porch wiring fits all three mounts with no electrician visit.\nFull plan: plan.md · Visual report: review.html\nThe browser tab for this question is closed.\nOpen the thread's browser\nWarm brass\nSuggested\nChoose\n1\nForest green\nChoose\n2\nSlate black\nChoose\n3"
+}
