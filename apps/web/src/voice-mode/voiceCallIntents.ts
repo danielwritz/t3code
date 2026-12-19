@@ -13,7 +13,12 @@ import {
 import { getLocalStorageItem } from "~/hooks/useLocalStorage";
 import { useScreenThreadStore } from "~/screenThread/screenThreadState";
 import { readThreadShell, readThreadShells } from "~/state/entities";
-import { callMoveTarget, openThreadTarget } from "./assistant/voiceInstructionsPolicy";
+import type { CallHelperGoBackResult } from "./assistant/callHelper/callHelper";
+import {
+  callMoveTarget,
+  isGoBackCommand,
+  openThreadTarget,
+} from "./assistant/voiceInstructionsPolicy";
 import { useVoiceModeStore } from "./voiceModeStore";
 import { voiceNarrationQueue } from "./voiceNarrationQueue";
 
@@ -161,6 +166,8 @@ export interface SpokenOpenDeps {
   readonly screenThread: () => VoiceCallTarget | null;
   /** Shows the thread on the main screen; false when it could not. */
   readonly open: (threadRef: ScopedThreadRef) => Promise<boolean>;
+  /** Navigates back to the previous visited thread or router history entry. */
+  readonly goBack?: () => CallHelperGoBackResult;
   readonly announce: Announce;
   readonly now?: () => number;
 }
@@ -322,6 +329,17 @@ export function openVoiceThreadBySpeech(
     const chosen = chosenThread(words, pending.threads);
     if (chosen) return openOnScreen(callKey, chosen, deps);
   }
+  if (deps.goBack && isGoBackCommand(words)) {
+    const result = deps.goBack();
+    if (!result.ok) {
+      deps.announce(callKey, m(msg`There's no earlier thread in this window's history yet.`));
+    } else if (result.title) {
+      deps.announce(callKey, m(msg`Back to ${{ title: result.title }}.`));
+    } else {
+      deps.announce(callKey, m(msg`Going back.`));
+    }
+    return true;
+  }
   const target = openThreadTarget(words);
   if (!target) return false;
   const everything = target.name === "everything" ? deps.everything() : null;
@@ -348,11 +366,16 @@ export function openVoiceThreadBySpeech(
   return false;
 }
 
-/** The app's own threads and screen, with `open` from the window's router. */
+/** The app's own threads and screen, with `open` (and optional `goBack`) from the window's router. */
 export function openAppVoiceThreadBySpeech(
   callKey: string,
   words: string,
   open: SpokenOpenDeps["open"],
+  goBack?: SpokenOpenDeps["goBack"],
 ): boolean {
-  return openVoiceThreadBySpeech(callKey, words, { ...appSpokenOpenDeps, open });
+  return openVoiceThreadBySpeech(callKey, words, {
+    ...appSpokenOpenDeps,
+    open,
+    ...(goBack ? { goBack } : {}),
+  });
 }

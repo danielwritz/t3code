@@ -145,7 +145,13 @@ describe("openVoiceThreadBySpeech", () => {
     title: "Weather station",
   };
 
-  function openSetup(options: { readonly opens?: boolean; readonly shown?: typeof notes } = {}) {
+  function openSetup(
+    options: {
+      readonly opens?: boolean;
+      readonly shown?: typeof notes;
+      readonly goBack?: SpokenOpenDeps["goBack"];
+    } = {},
+  ) {
     useVoiceModeStore.getState().resetAllForTests();
     const callKey = useVoiceModeStore.getState().joinThread(hub);
     const announce = vi.fn<SpokenOpenDeps["announce"]>();
@@ -171,6 +177,7 @@ describe("openVoiceThreadBySpeech", () => {
         opened.push(ref.threadId);
         return options.opens ?? true;
       },
+      ...(options.goBack ? { goBack: options.goBack } : {}),
       announce,
       now: () => clock,
     };
@@ -279,5 +286,43 @@ describe("openVoiceThreadBySpeech", () => {
     expect(say(words)).toBe(false);
     expect(announce).not.toHaveBeenCalled();
     expect(opened).toEqual([]);
+  });
+
+  it("handles voice go-back phrases without hijacking 'back to Everything' or unrelated 'back' phrases", () => {
+    const goBack = vi.fn<NonNullable<SpokenOpenDeps["goBack"]>>(() => ({
+      ok: true,
+      title: "Garden Fence",
+    }));
+    const { announce, opened, say, callKey } = openSetup({ goBack });
+
+    for (const phrase of [
+      "Go back",
+      "Take me back",
+      "Take me back to the thread I was looking at",
+      "Previous thread",
+    ]) {
+      expect(say(phrase), phrase).toBe(true);
+    }
+    expect(goBack).toHaveBeenCalledTimes(4);
+    expect(announce).toHaveBeenLastCalledWith(callKey, "Back to Garden Fence.");
+    expect(opened).toEqual([]);
+
+    // Negative cases: never trigger generic goBack.
+    goBack.mockClear();
+    announce.mockClear();
+    for (const negative of ["Back to Everything", "Push back on that", "Ask back", "Roll back"]) {
+      expect(say(negative), negative).toBe(false);
+    }
+    expect(goBack).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
+
+    // No history reports plainly instead of opening Everything.
+    const empty = openSetup({ goBack: () => ({ ok: false }) });
+    expect(empty.say("Go back")).toBe(true);
+    expect(empty.announce).toHaveBeenCalledExactlyOnceWith(
+      empty.callKey,
+      "There's no earlier thread in this window's history yet.",
+    );
+    expect(empty.opened).toEqual([]);
   });
 });

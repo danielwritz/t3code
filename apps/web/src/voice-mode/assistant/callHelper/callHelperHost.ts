@@ -1,8 +1,14 @@
 // Fork-only: the call helper's real thread actions, through T3's own client commands. A new thread
 // starts in the call thread's project with that project's normal model and permission mode. Each
 // thread the helper used is watched until its turn ends; its reply then goes back to the helper.
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  parseScopedThreadKey,
+  scopedThreadKey,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { movedThreadCopyKeys } from "@t3tools/client-runtime/state/threads";
 import {
   type AtomCommand,
   runAtomCommand,
@@ -26,7 +32,13 @@ import { sendToThreadOrDraft } from "../../../lib/draftFirstSend";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { resolveProjectDefaultProviderModelSelection } from "../../../providerInstances";
 import { appAtomRegistry, subscribeAtomChanges } from "../../../rpc/atomRegistry";
-import { readProject, readThreadShell, readThreadShells } from "../../../state/entities";
+import {
+  readProject,
+  readThreadShell,
+  readThreadShells,
+  readVisibleThreadShells,
+} from "../../../state/entities";
+import { readThreadVisits } from "../../../components/recentThreads/recentThreadVisitsStore";
 import { readEnvironment, readEnvironmentProviders } from "../../../state/environments";
 import {
   environmentThreadDetails,
@@ -44,7 +56,12 @@ import type { CallHelperHost } from "../voiceFastConversation";
 import { withScreenSight } from "../../screenSight/screenSightApp";
 import type { ScreenSightTurn } from "../../screenSight/screenSightTurn";
 import { matchThreadName, readVoiceEverythingRef } from "../../voiceCallIntents";
-import type { CallHelperThread, LookSettled, ThreadSettled } from "./callHelper";
+import type {
+  CallHelperGoBackResult,
+  CallHelperThread,
+  LookSettled,
+  ThreadSettled,
+} from "./callHelper";
 import type { ScreenNow, TypedLine } from "./callHelperBoard";
 import type { Steer } from "./callHelperTags";
 import {
@@ -695,9 +712,103 @@ export const screenNow = (state: ScreenThreadState | null): ScreenNow | null =>
     ? { title: state.kind === "thread" ? plain(state.title) : null, front: state.visible }
     : null;
 
+/** Maximum distinct recent visited thread titles surfaced on Call Helper's `<board>`. */
+const SCREEN_HISTORY_LIMIT = 6;
+
+export interface VisitedThreadEntry {
+  readonly key: string;
+  readonly ref: ScopedThreadRef;
+  readonly title: string;
+}
+
+/**
+ * Resolves `readThreadVisits()` (newest first) to live, non-archived, non-moved thread entries,
+ * deduplicated by scoped key. Matches `RecentThreadSwitcher`'s openable-thread rule.
+ */
+export function resolveVisitedThreads(
+  visits: ReadonlyArray<string>,
+  shells: ReadonlyArray<EnvironmentThreadShell>,
+  limit = SCREEN_HISTORY_LIMIT,
+): VisitedThreadEntry[] {
+  const active = shells.filter((shell) => shell.archivedAt === null);
+  const moved = movedThreadCopyKeys(active);
+  const byKey = new Map<string, EnvironmentThreadShell>();
+  for (const shell of active) {
+    const ref = scopeThreadRef(shell.environmentId, shell.id);
+    if (moved.has(threadKey(ref))) continue;
+    byKey.set(scopedThreadKey(ref), shell);
+  }
+  const seen = new Set<string>();
+  const out: VisitedThreadEntry[] = [];
+  for (const key of visits) {
+    if (out.length >= limit) break;
+    if (seen.has(key)) continue;
+    const shell = byKey.get(key);
+    if (!shell) continue;
+    const ref = parseScopedThreadKey(key);
+    if (!ref) continue;
+    seen.add(key);
+    out.push({ key, ref, title: plain(shell.title) });
+  }
+  return out;
+}
+
+/**
+ * Picks the most recent openable visited thread that is not the currently shown thread (and whose
+ * resolved route does not land back on the current thread).
+ */
+function resolvePreviousVisitedThread(
+  visits: ReadonlyArray<string>,
+  shells: ReadonlyArray<EnvironmentThreadShell>,
+  currentThreadKey: string | null,
+  resolveOpenKey?: (ref: ScopedThreadRef) => string,
+): VisitedThreadEntry | null {
+  const visited = resolveVisitedThreads(visits, shells, Number.POSITIVE_INFINITY);
+  for (const entry of visited) {
+    if (currentThreadKey !== null) {
+      if (entry.key === currentThreadKey) continue;
+      if (resolveOpenKey && resolveOpenKey(entry.ref) === currentThreadKey) continue;
+    }
+    return entry;
+  }
+  return null;
+}
+
+export interface VoiceGoBackDeps {
+  readonly visits: ReadonlyArray<string>;
+  readonly shells: ReadonlyArray<EnvironmentThreadShell>;
+  readonly currentThreadKey: string | null;
+  readonly resolveOpenRef?: (ref: ScopedThreadRef) => ScopedThreadRef;
+  readonly openThread: (ref: ScopedThreadRef) => void;
+  readonly canHistoryBack: () => boolean;
+  readonly historyBack: () => void;
+}
+
+/**
+ * Navigates back using T3's recent-thread visit history first, falling back to router history back
+ * when no earlier visited thread exists, or returning `{ ok: false }` when there is no history.
+ */
+export function performVoiceGoBack(deps: VoiceGoBackDeps): CallHelperGoBackResult {
+  const prior = resolvePreviousVisitedThread(
+    deps.visits,
+    deps.shells,
+    deps.currentThreadKey,
+    deps.resolveOpenRef ? (ref) => scopedThreadKey(deps.resolveOpenRef!(ref)) : undefined,
+  );
+  if (prior) {
+    deps.openThread(prior.ref);
+    return { ok: true, title: prior.title };
+  }
+  if (deps.canHistoryBack()) {
+    deps.historyBack();
+    return { ok: true, title: null };
+  }
+  return { ok: false };
+}
+
 /** The real host: one per call, closed with it. */
 export const appCallHelperHost =
-  (open: (ref: ScopedThreadRef) => void): CallHelperHost =>
+  (open: (ref: ScopedThreadRef) => void, goBack?: () => CallHelperGoBackResult): CallHelperHost =>
   (call, settled) => {
     const environmentId = call.environmentId as EnvironmentId;
     const callRef = scopeThreadRef(environmentId, ThreadId.make(call.threadId));
@@ -867,6 +978,13 @@ export const appCallHelperHost =
         return thread ? typedSince(thread.projection.messages, sinceMs, ours) : [];
       },
       screen: () => screenNow(useScreenThreadStore.getState().current),
+      screenHistory: () =>
+        resolveVisitedThreads(
+          readThreadVisits(),
+          readVisibleThreadShells(),
+          SCREEN_HISTORY_LIMIT,
+        ).map((entry) => entry.title),
+      ...(goBack ? { goBack } : {}),
       close() {
         watchers.close();
       },

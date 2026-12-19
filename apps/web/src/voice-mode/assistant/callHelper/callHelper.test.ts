@@ -9,9 +9,10 @@ import {
   type CallHelperThread,
   type LookSettled,
 } from "./callHelper";
+import { recentScreensLine } from "./callHelperBoard";
 import { CALL_HELPER_VERSION, callHelperInstructions } from "./callHelperInstructions";
 import { SECOND_LOOK_HEADER } from "./callHelperSecondLook";
-import { readNewsTags, readTags, type HelperTag } from "./callHelperTags";
+import { readNewsTags, readReply, readTags, type HelperTag } from "./callHelperTags";
 import { STT_WORDS_NOTE, type TalkLine } from "./callHelperWords";
 
 /** A call on "Garden plan" whose helper replies come from `script`, by turn. */
@@ -30,6 +31,8 @@ function setup(
     readonly latestReply?: string;
     readonly typed?: CallHelperActions["typed"];
     readonly screen?: CallHelperActions["screen"];
+    readonly screenHistory?: CallHelperActions["screenHistory"];
+    readonly goBack?: CallHelperActions["goBack"];
     readonly onActions?: (tags: ReadonlyArray<HelperTag>) => void;
   } = {},
 ) {
@@ -64,6 +67,8 @@ function setup(
       latestReply: () => extra.latestReply ?? null,
       ...(extra.typed ? { typed: extra.typed } : {}),
       ...(extra.screen ? { screen: extra.screen } : {}),
+      ...(extra.screenHistory ? { screenHistory: extra.screenHistory } : {}),
+      ...(extra.goBack ? { goBack: extra.goBack } : {}),
       follow: (threadId) => followed.push(threadId),
       ...(extra.look ? { look: extra.look, link: (threadId: string) => `link:${threadId}` } : {}),
       ...(extra.findThread ? { findThread: extra.findThread } : {}),
@@ -1516,7 +1521,7 @@ describe("confirmed helper actions callback", () => {
 
 describe("waiting tasks, one at a time", () => {
   it("bumps the version, documents waiting Tasks and {later R#}, and parses the tag", () => {
-    expect(CALL_HELPER_VERSION).toBe("voice-instructions@3.0.11");
+    expect(CALL_HELPER_VERSION).toBe("voice-instructions@3.0.12");
     const instructions = callHelperInstructions("Garden plan");
     expect(instructions).toContain('Thread "<name>", read aloud');
     expect(instructions).toContain("usually addressing that speaking thread");
@@ -1903,5 +1908,129 @@ describe("thread read-aloud context on mid-narration barge-in", () => {
     expect(otherThreadCall.contexts[0]).toContain(
       'Its latest reply (on screen, not read aloud): "The porch lamp is wired and tested."',
     );
+  });
+});
+
+describe("recent screens history and {back} navigation (#256)", () => {
+  it("renders recent screens right under Screen when >= 2 threads exist, caps at 6, and omits empty/single", async () => {
+    expect(recentScreensLine([], { title: "Porch Lamp", front: true })).toBeNull();
+    expect(recentScreensLine(["Porch Lamp"], { title: "Porch Lamp", front: true })).toBeNull();
+    expect(recentScreensLine(["Porch Lamp"], null)).toBeNull();
+    expect(
+      recentScreensLine(
+        [
+          "Porch Lamp",
+          "Garden Fence",
+          "Paint Shop",
+          "Shed Roof",
+          "Tool Bench",
+          "Rain Gauge",
+          "Extra",
+        ],
+        { title: "Porch Lamp", front: true },
+      ),
+    ).toBe(
+      'Recent screens (newest first): "Porch Lamp" <- "Garden Fence" <- "Paint Shop" <- "Shed Roof" <- "Tool Bench" <- "Rain Gauge"',
+    );
+
+    const call = setup(["Sure."], [], undefined, {
+      screen: () => ({ title: "Porch Lamp", front: true }),
+      screenHistory: () => ["Porch Lamp", "Garden Fence", "Everything"],
+    });
+    await call.say("Where was I?");
+    expect(call.contexts[0]).toContain(
+      'Screen: "Porch Lamp" (in front)\nRecent screens (newest first): "Porch Lamp" <- "Garden Fence" <- "Everything"',
+    );
+
+    const single = setup(["Sure."], [], undefined, {
+      screen: () => ({ title: "Porch Lamp", front: true }),
+      screenHistory: () => ["Porch Lamp"],
+    });
+    await single.say("Hi");
+    expect(single.contexts[0]).not.toContain("Recent screens");
+  });
+
+  it("parses {back}, documents it, and drops spurious {back} on negative phrases", () => {
+    expect(callHelperInstructions("Everything")).toContain("{back}");
+    expect(readTags("{back} Back to Garden Fence.")).toEqual([{ kind: "back" }]);
+    expect(readTags("{ BACK }")).toEqual([{ kind: "back" }]);
+    expect(readTags("{backup} Done.")).toEqual([]);
+    expect(readTags("{back to Everything} Done.")).toEqual([]);
+    expect(readTags("go back to Garden Fence")).toEqual([]);
+
+    const ok = readReply(
+      "{back} Back to Garden Fence.",
+      "Take me back to the thread I was looking at",
+      {
+        afterAsk: false,
+        names: ["Porch Lamp", "Garden Fence"],
+      },
+    );
+    expect(ok.tags).toEqual([{ kind: "back" }]);
+    expect(ok.backDropped).toBeUndefined();
+
+    for (const negative of [
+      "Push back on that",
+      "Ask back tomorrow",
+      "Roll back the deploy",
+      "Back to Everything",
+    ]) {
+      const blocked = readReply("{back} Going back.", negative, {
+        afterAsk: false,
+        names: ["Porch Lamp", "Everything"],
+      });
+      expect(blocked.tags, negative).toEqual([]);
+      expect(blocked.backDropped, negative).toBeDefined();
+    }
+  });
+
+  it("runs actions.goBack on {back}, reports the previous thread, and handles no-history without opening Everything", async () => {
+    const logged: Array<ReadonlyArray<HelperTag>> = [];
+    const goBack = vi.fn(() => ({ ok: true as const, title: "Garden Fence" }));
+    let current = "Porch Lamp";
+    let history = ["Porch Lamp", "Garden Fence", "Paint Shop"];
+    const call = setup(
+      ["{back} Back to Everything.", "Still on Garden Fence."],
+      [],
+      [
+        { threadId: "hub", title: "Everything" },
+        { threadId: "porch", title: "Porch Lamp" },
+        { threadId: "fence", title: "Garden Fence" },
+      ],
+      {
+        callThread: { threadId: "hub", title: "Everything" },
+        screen: () => ({ title: current, front: true }),
+        screenHistory: () => history,
+        goBack: () => {
+          current = "Garden Fence";
+          history = ["Garden Fence", "Porch Lamp", "Paint Shop"];
+          return goBack();
+        },
+        onActions: (tags) => logged.push(tags),
+      },
+    );
+    const reply = await call.say("Take me back to the thread I was looking at");
+    expect(goBack).toHaveBeenCalledOnce();
+    expect(call.opened).toEqual([]);
+    expect(reply.speech).toBe("Back to Garden Fence.");
+    expect(logged[0]).toEqual([{ kind: "back" }]);
+
+    await call.say("Where am I now?");
+    expect(call.contexts[1]).toContain(
+      'Recent screens (newest first): "Garden Fence" <- "Porch Lamp" <- "Paint Shop" (last switch: voice {back})',
+    );
+
+    const noHistory = setup(
+      ["{back} Going back to Everything."],
+      [],
+      [{ threadId: "hub", title: "Everything" }],
+      {
+        callThread: { threadId: "hub", title: "Everything" },
+        goBack: () => ({ ok: false }),
+      },
+    );
+    const emptyReply = await noHistory.say("Go back");
+    expect(emptyReply.speech).toBe("There's no earlier thread in this window's history yet.");
+    expect(noHistory.opened).toEqual([]);
   });
 });

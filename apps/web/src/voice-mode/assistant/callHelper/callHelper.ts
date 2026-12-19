@@ -95,6 +95,10 @@ export function threadNamed(
     : undefined;
 }
 
+export type CallHelperGoBackResult =
+  | { readonly ok: true; readonly title: string | null }
+  | { readonly ok: false };
+
 /** What the host does for the helper. Nothing here deletes, archives, approves or pays. */
 export interface CallHelperActions {
   /** Starts a thread in the call thread's project, with that project's normal model and mode. */
@@ -107,6 +111,8 @@ export interface CallHelperActions {
     readonly steer?: Steer;
   }) => Promise<void>;
   readonly open: (threadId: string) => void;
+  /** Navigates back to the previous visited thread or router history entry. */
+  readonly goBack?: () => CallHelperGoBackResult;
   /** The threads the user can name in this project, the call's own included. */
   readonly threads: () => ReadonlyArray<CallHelperThread>;
   /** Hub calls only: any open thread of the environment, by a name the user said. */
@@ -117,6 +123,8 @@ export interface CallHelperActions {
   readonly typed?: (sinceMs: number) => ReadonlyArray<TypedLine>;
   /** What is on the user's screen now; null when nothing has been reported yet. */
   readonly screen?: () => ScreenNow | null;
+  /** Recently visited openable thread titles in this window, newest first (up to 6). */
+  readonly screenHistory?: () => ReadonlyArray<string>;
   /** Watches the thread's next turn to its end; it settles like a thread the helper sent to. */
   readonly follow?: (threadId: string) => void;
   /** Queues a second-look note on the call's own thread; resolves when that turn ends. */
@@ -256,6 +264,7 @@ const STOP_REPEAT = "That's already off my list.";
 const STOP_ENDED = "That request already ended.";
 const STOP_QUEUED = "Dropped it before it started.";
 const STOP_FAILED = "I couldn't reach the thread to tell it to stop.";
+const NO_BACK_HISTORY = "There's no earlier thread in this window's history yet.";
 const LOST_LINE = "Sorry, I lost that. Could you say it again?";
 /** "I can't read your clipboard", "paste it into the message box": things a thread can do. */
 const REFUSES = new RegExp(
@@ -315,6 +324,8 @@ export function createCallHelper(deps: CallHelperDeps) {
   const callStartedMs = deps.now();
   /** The thread the helper last opened: the screen when the host cannot say. */
   let screen: string | null = null;
+  /** Set when Call Helper itself triggered the current screen switch (`{open}` or `{back}`). */
+  let lastVoiceNav: { readonly kind: "open" | "back"; readonly title: string } | null = null;
   let focus: { id: string | null; name: string } | null = null;
   let asking: { reqs: string[]; text: string } | null = null;
   /** `start`: the words a fallback offered to start, for one following "yes". */
@@ -356,19 +367,33 @@ export function createCallHelper(deps: CallHelperDeps) {
       ...requests.filter((r) => !r.main).map((r) => r.thread),
     ]),
   ];
-  const board = (): BoardInput => ({
-    title: callThread.title,
-    screen: actions.screen?.() ?? (screen ? { title: screen, front: null } : null),
-    focus,
-    known: known(),
-    hub: actions.findThread !== undefined,
-    callLatest: actions.latestReply(),
-    typed: actions.typed?.(callStartedMs) ?? [],
-    requests,
-    talk: deps.talk(),
-    nowMs: deps.now(),
-    clock: deps.clock,
-  });
+  const board = (): BoardInput => {
+    const currentScreen = actions.screen?.() ?? (screen ? { title: screen, front: null } : null);
+    const screenHistory = actions.screenHistory?.() ?? [];
+    const newestTitle = currentScreen?.title ?? screenHistory[0] ?? null;
+    if (
+      lastVoiceNav &&
+      newestTitle &&
+      newestTitle.toLowerCase() !== lastVoiceNav.title.toLowerCase()
+    ) {
+      lastVoiceNav = null;
+    }
+    return {
+      title: callThread.title,
+      screen: currentScreen,
+      ...(screenHistory.length ? { screenHistory } : {}),
+      ...(lastVoiceNav ? { lastScreenSwitchByVoice: lastVoiceNav.kind } : {}),
+      focus,
+      known: known(),
+      hub: actions.findThread !== undefined,
+      callLatest: actions.latestReply(),
+      typed: actions.typed?.(callStartedMs) ?? [],
+      requests,
+      talk: deps.talk(),
+      nowMs: deps.now(),
+      clock: deps.clock,
+    };
+  };
   const running = (except?: Request) =>
     requests.filter((r) => r !== except && !r.handed && r.state === "working").length;
   const serial = <A>(run: () => Promise<A>): Promise<A> => {
@@ -657,6 +682,7 @@ export function createCallHelper(deps: CallHelperDeps) {
           .map((q) => ({ threadId: q.threadId ?? "", title: q.thread }))[0];
       if (!thread) return;
       screen = thread.title;
+      lastVoiceNav = { kind: "open", title: thread.title };
       const r = requests.find((q) => q.thread.toLowerCase() === name.toLowerCase());
       focus = r ? { id: r.id, name: r.short } : { id: null, name: thread.title };
       actions.open(thread.threadId);
@@ -964,7 +990,7 @@ export function createCallHelper(deps: CallHelperDeps) {
           .trim() || words;
       tags = [
         { kind: "work-new", ref: rest },
-        ...tags.filter((t) => t.kind === "stop" || t.kind === "open"),
+        ...tags.filter((t) => t.kind === "stop" || t.kind === "open" || t.kind === "back"),
       ];
       speech = "Starting that as a new task.";
     }
@@ -1056,10 +1082,25 @@ export function createCallHelper(deps: CallHelperDeps) {
     const stops: Promise<string>[] = [];
     const stopped: Array<Request | undefined> = [];
     const stopTags: HelperTag[] = [];
+    let backResult: CallHelperGoBackResult | null = null;
     unclear = [];
     for (const tag of tags) {
       if (tag.kind === "later") {
         if (putAside(tag.ref)) ran.push(tag);
+      } else if (tag.kind === "back") {
+        const result = actions.goBack?.() ?? { ok: false };
+        backResult = result;
+        if (result.ok) {
+          if (result.title) {
+            screen = result.title;
+            lastVoiceNav = { kind: "back", title: result.title };
+            const r = requests.find((q) => q.thread.toLowerCase() === result.title!.toLowerCase());
+            focus = r ? { id: r.id, name: r.short } : { id: null, name: result.title };
+          } else {
+            lastVoiceNav = null;
+          }
+          ran.push(tag);
+        }
       } else if (tag.kind === "stop") {
         stopTags.push(tag);
         stopped.push(find(tag.ref));
@@ -1068,6 +1109,24 @@ export function createCallHelper(deps: CallHelperDeps) {
         const before = did.length;
         doWork(tag, words, split, started, did, ran);
         if (did.length > before) ran.push(tag);
+      }
+    }
+    if (backResult !== null) {
+      const hasOtherActions =
+        started.length > 0 || stops.length > 0 || tags.some((t) => t.kind !== "back");
+      if (!backResult.ok) {
+        speech = hasOtherActions
+          ? [speech, NO_BACK_HISTORY].filter(Boolean).join(" ")
+          : NO_BACK_HISTORY;
+      } else if (backResult.title) {
+        if (
+          !hasOtherActions &&
+          (!speech.trim() || !speech.toLowerCase().includes(backResult.title.toLowerCase()))
+        ) {
+          speech = `Back to ${backResult.title}.`;
+        }
+      } else if (!hasOtherActions) {
+        speech = "Going back.";
       }
     }
     const unclearName = unclear[0];
