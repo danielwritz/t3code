@@ -52,6 +52,7 @@ import type {
 import { useVoiceModeStore } from "../../voice-mode/voiceModeStore";
 import { Badge } from "../ui/badge";
 import { useThreadVoiceStatusLabel } from "./ThreadVoiceCallButton";
+import { AssistantDebuggerWindowHost } from "./AssistantDebuggerWindowHost";
 import { VoiceOrbGlyph } from "./VoiceOrbGlyph";
 import {
   RecordingBadge,
@@ -289,6 +290,11 @@ export function GlobalVoiceDock(props: GlobalVoiceDockProps) {
           {...(props.screenSightDebug ? { screenSightDebug: props.screenSightDebug } : {})}
         />
       )}
+      {/* The debugger's own window outlives the Voice Card, the orbs and the call. */}
+      <AssistantDebuggerWindowHost
+        {...(props.screenSightControl ? { screenSightControl: props.screenSightControl } : {})}
+        {...(props.screenSightDebug ? { screenSightDebug: props.screenSightDebug } : {})}
+      />
       {/* A recorded call keeps its mark while a page or dialog hides the rest of the dock. */}
       <VoiceEvaluationStatus overDialog={props.hidden === true} />
     </>
