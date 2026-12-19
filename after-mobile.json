@@ -1,0 +1,40 @@
+{
+  "image": "mobile.png",
+  "side": "after",
+  "viewport": "390x844",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "toolbar": {
+      "x": 16,
+      "y": 8,
+      "w": 358,
+      "h": 44
+    },
+    "pageRegion": {
+      "x": 16,
+      "y": 242.25,
+      "w": 358,
+      "h": 262
+    },
+    "approveBtn": {
+      "x": 16,
+      "y": 564.25,
+      "w": 79.08,
+      "h": 44
+    }
+  },
+  "visibleText": "Needs you · 1\nPorch Lamp Home Redesign\nTasks\nOpen thread\nQuestion\nPorch lamps\n·\nPorch Lamp Home Redesign\nApprove the Porch Lamp Home Redesign?\nPorch Lamp Home Redesign compares the old cool porch bulb against the warm brass lantern.\nApprove look\nShip the updated warm brass porch lamp layout.\nChoose\nRequest changes\nAdjust the lantern glow before shipping.\nChoose\nSend"
+}

@@ -1,0 +1,46 @@
+{
+  "image": "loose-desktop.png",
+  "side": "after",
+  "viewport": "1280x800",
+  "scale": 1,
+  "frame": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "scale": 1,
+    "scroll": {
+      "x": 0,
+      "y": 0
+    },
+    "fullPage": false,
+    "area": null
+  },
+  "spots": {
+    "shownHero": {
+      "x": 16,
+      "y": 136,
+      "w": 888,
+      "h": 287.06
+    },
+    "beforeImg": {
+      "x": 29,
+      "y": 149,
+      "w": 425,
+      "h": 239.06
+    },
+    "afterImg": {
+      "x": 466,
+      "y": 149,
+      "w": 425,
+      "h": 239.06
+    },
+    "choicesArea": {
+      "x": 16,
+      "y": 435.06,
+      "w": 888,
+      "h": 172
+    }
+  },
+  "visibleText": "Needs you · 1\nPorch Lamp Home Redesign\nBack to chat\nSide by side\nOne big\nBoard\nFull width\nOpen thread\nPick a look\nPorch lamps\n·\nPorch Lamp Home Redesign\nApprove the Porch Lamp Home Redesign?\nSee the whole message\nBefore\nAfter\nApprove look\nShip the updated warm brass porch lamp layout.\nChoose\n1\nRequest changes\nAdjust the lantern glow before shipping.\nChoose\n2\nSend"
+}
