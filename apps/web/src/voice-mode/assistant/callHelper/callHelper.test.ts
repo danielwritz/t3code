@@ -12,7 +12,15 @@ import {
 import { recentScreensLine } from "./callHelperBoard";
 import { CALL_HELPER_VERSION, callHelperInstructions } from "./callHelperInstructions";
 import { SECOND_LOOK_HEADER } from "./callHelperSecondLook";
-import { readNewsTags, readReply, readTags, type HelperTag } from "./callHelperTags";
+import {
+  isTaskReadoutAsk,
+  readNewsTags,
+  readReply,
+  readTags,
+  SPOKEN_WORD_LIMIT,
+  TASK_READOUT_WORD_LIMIT,
+  type HelperTag,
+} from "./callHelperTags";
 import { STT_WORDS_NOTE, type TalkLine } from "./callHelperWords";
 
 /** A call on "Garden plan" whose helper replies come from `script`, by turn. */
@@ -33,6 +41,8 @@ function setup(
     readonly screen?: CallHelperActions["screen"];
     readonly screenHistory?: CallHelperActions["screenHistory"];
     readonly goBack?: CallHelperActions["goBack"];
+    readonly taskDetails?: CallHelperActions["taskDetails"];
+    readonly decisionCards?: CallHelperActions["decisionCards"];
     readonly onActions?: (tags: ReadonlyArray<HelperTag>) => void;
   } = {},
 ) {
@@ -69,6 +79,8 @@ function setup(
       ...(extra.screen ? { screen: extra.screen } : {}),
       ...(extra.screenHistory ? { screenHistory: extra.screenHistory } : {}),
       ...(extra.goBack ? { goBack: extra.goBack } : {}),
+      ...(extra.taskDetails ? { taskDetails: extra.taskDetails } : {}),
+      ...(extra.decisionCards ? { decisionCards: extra.decisionCards } : {}),
       follow: (threadId) => followed.push(threadId),
       ...(extra.look ? { look: extra.look, link: (threadId: string) => `link:${threadId}` } : {}),
       ...(extra.findThread ? { findThread: extra.findThread } : {}),
@@ -1521,8 +1533,11 @@ describe("confirmed helper actions callback", () => {
 
 describe("waiting tasks, one at a time", () => {
   it("bumps the version, documents waiting Tasks and {later R#}, and parses the tag", () => {
-    expect(CALL_HELPER_VERSION).toBe("voice-instructions@3.0.12");
+    expect(CALL_HELPER_VERSION).toBe("voice-instructions@3.0.13");
     const instructions = callHelperInstructions("Garden plan");
+    expect(instructions).toContain("Eyes-free task readout:");
+    expect(instructions).toContain("Do not list all options unprompted.");
+    expect(instructions).toContain('Never say "It didn\'t give specific options"');
     expect(instructions).toContain('Thread "<name>", read aloud');
     expect(instructions).toContain("usually addressing that speaking thread");
     expect(instructions).toContain("task waiting in Tasks");
@@ -2032,5 +2047,232 @@ describe("recent screens history and {back} navigation (#256)", () => {
     const emptyReply = await noHistory.say("Go back");
     expect(emptyReply.speech).toBe("There's no earlier thread in this window's history yet.");
     expect(noHistory.opened).toEqual([]);
+  });
+});
+
+describe("eyes-free task details, readout word limit, and durable cards (#269)", () => {
+  const sampleTaskDetails = [
+    'Context: "Compared warm brass and brushed nickel porch sconces."',
+    'Visuals: rendered page "Porch lamp comparison" and 2 pictures',
+    "Options:",
+    '- "Warm brass (Recommended)": "Soft amber glow for cedar trim"',
+    '- "Brushed nickel": "Cool silver finish for painted trim"',
+    "Answer mode: Answerable by voice or click",
+  ].join("\n");
+
+  it("surfaces taskDetails on the board, recovers from empty initial settle, supports {read R#}, keeps on {later R#}, and clears on answer", async () => {
+    let liveReady = false;
+    const call = setup(
+      [
+        '{work new "porch lamp"} On it.',
+        "{ask R1} A task waits in Tasks for the porch lamp with 2 pictures.",
+        "{read R1}",
+        "{later R1} Left it in Tasks for later.",
+        "Still waiting on that porch lamp.",
+        '{work same R1 "Warm brass"} Sent your pick.',
+        "All set.",
+      ],
+      [],
+      [
+        { threadId: "garden", title: "Garden plan" },
+        { threadId: "fence-1", title: "Garden Fence", state: "waiting for the user" },
+      ],
+      {
+        taskDetails: (threadId) => {
+          if (threadId === "thread-1" && liveReady) {
+            return { question: "Pick a porch lamp finish", taskDetails: sampleTaskDetails };
+          }
+          if (threadId === "fence-1") {
+            return {
+              question: "Pick a fence stain",
+              taskDetails: [
+                "Options:",
+                '- "Cedar green (Recommended)": "Warm natural stain"',
+                '- "Slate grey": "Cool weatherproof coat"',
+                "Answer mode: Answerable by voice or click",
+              ].join("\n"),
+            };
+          }
+          return null;
+        },
+        decisionCards: () => [
+          {
+            id: "wf-paint",
+            title: "Approve paint order",
+            ownerThreadId: "paint-1",
+            ownerTitle: "Paint Shop",
+            taskDetails: [
+              'Context: "4 gallons of cedar green stain ready to order."',
+              "Options:",
+              '- "Place order": "Submits the order now"',
+              '- "Hold off": "Keep in draft"',
+              "Answer mode: Click-only in Tasks (needs your click on the card)",
+            ].join("\n"),
+          },
+        ],
+      },
+    );
+
+    await call.say("Compare porch lamp finishes");
+    await vi.runAllTicks();
+    // Simulate timing race: settled fires before quietVisibleTurnItemsAtom populates.
+    call.helper.threadSettled("thread-1", { kind: "question", text: "" });
+    liveReady = true;
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    // Initial <news> stays concise and upgrades from the generic fallback via live taskDetails,
+    // while genuine numbers from taskDetails ("2 pictures") pass newsTurn's number guard.
+    expect(call.contexts[1]).toContain('has a task waiting in Tasks: "Pick a porch lamp finish"');
+    expect(call.contexts[1]).toContain(
+      'Visuals: rendered page "Porch lamp comparison" and 2 pictures',
+    );
+    expect(call.contexts[1]).toContain(
+      '- "Warm brass (Recommended)": "Soft amber glow for cedar trim"',
+    );
+    // Already-waiting board thread and active durable decision card also appear on <board>.
+    expect(call.contexts[1]).toContain('waiting in Tasks: "Pick a fence stain"');
+    expect(call.contexts[1]).toContain('- "Cedar green (Recommended)": "Warm natural stain"');
+    expect(call.contexts[1]).toContain(
+      'Waiting in Tasks:\n- "Approve paint order" (from "Paint Shop"):',
+    );
+    expect(call.said).toEqual(["A task waits in Tasks for the porch lamp with 2 pictures."]);
+
+    // {read R1} speaks full context, visuals, question, and options instead of bare title.
+    const readOut = await call.say("Read it out to me");
+    expect(readOut.speech).toContain("Compared warm brass and brushed nickel porch sconces.");
+    expect(readOut.speech).toContain(
+      'Visuals: rendered page "Porch lamp comparison" and 2 pictures.',
+    );
+    expect(readOut.speech).toContain("Pick a porch lamp finish.");
+    expect(readOut.speech).toContain("Warm brass (Recommended): Soft amber glow for cedar trim");
+
+    // {later R1} preserves taskDetails on the board so the user can ask about it later.
+    await call.say("Skip the porch lamp for now");
+    await call.say("What are the porch lamp options again?");
+    expect(call.contexts[4]).toContain(
+      '- "Warm brass (Recommended)": "Soft amber glow for cedar trim"',
+    );
+
+    // Answering clears taskDetails (liveReady false once answered on host).
+    liveReady = false;
+    await call.say("Go with warm brass");
+    await call.say("How are things going?");
+    expect(call.helper.requests().find((r) => r.id === "R1")?.taskDetails).toBeUndefined();
+    expect(call.contexts[6]).not.toContain("Porch lamp comparison");
+  });
+
+  it("allows eyes-free task readouts past 60 words while enforcing SPOKEN_WORD_LIMIT on normal turns and negative cases", async () => {
+    const readout90Words = [
+      "Porch Lamp compared warm brass and brushed nickel sconces for your cedar trim, and there is a rendered page called Porch lamp comparison plus two pictures.",
+      "It is asking which porch lamp finish you want.",
+      "Option one is Warm brass, marked recommended, which gives a soft amber glow that matches cedar trim.",
+      "Option two is Brushed nickel, a cool silver finish suited to painted trim.",
+      "Option three is Matte black, a bold modern frame for darker siding.",
+      "Option four is Antique bronze, a muted dark finish that blends into brick.",
+      "You can answer by voice right now.",
+    ].join(" ");
+    const wordCount = readout90Words.split(/\s+/).length;
+    expect(wordCount).toBeGreaterThan(SPOKEN_WORD_LIMIT);
+    expect(wordCount).toBeLessThan(TASK_READOUT_WORD_LIMIT);
+
+    // Positive: waiting task exists and user asks for options/visuals/readout.
+    for (const ask of [
+      "What are the options?",
+      "What is it asking and are there any visuals?",
+      "Read it out to me",
+    ]) {
+      expect(isTaskReadoutAsk(ask), ask).toBe(true);
+      const ok = readReply(readout90Words, ask, {
+        afterAsk: false,
+        names: ["Porch Lamp"],
+        hasWaitingTask: true,
+      });
+      expect(ok.guard, ask).toBeUndefined();
+      expect(ok.speech, ask).toBe(readout90Words);
+    }
+
+    // Negative 1: no waiting task on the board -> still capped at SPOKEN_WORD_LIMIT (60).
+    const noTask = readReply(readout90Words, "What are the options?", {
+      afterAsk: false,
+      names: ["Porch Lamp"],
+      hasWaitingTask: false,
+    });
+    expect(noTask.guard).toBe("too long");
+
+    // Negative 2: waiting task exists, but user says normal non-readout speech -> still capped at 60.
+    for (const normal of [
+      "Go with warm brass",
+      "Start a check on the garden fence",
+      "Thanks, sounds good",
+      "Open Porch Lamp",
+    ]) {
+      expect(isTaskReadoutAsk(normal), normal).toBe(false);
+      const capped = readReply(readout90Words, normal, {
+        afterAsk: false,
+        names: ["Porch Lamp"],
+        hasWaitingTask: true,
+      });
+      expect(capped.guard, normal).toBe("too long");
+    }
+
+    // Negative 3: replies with work tags stay capped at 60 words even while a task waits.
+    expect(
+      readReply(`{work new "garden fence"} ${readout90Words}`, "What are the options?", {
+        afterAsk: false,
+        names: ["Porch Lamp"],
+        hasWaitingTask: true,
+      }).guard,
+    ).toBe("too long");
+
+    // Negative 4: even a task readout past TASK_READOUT_WORD_LIMIT (150 words) is still guarded.
+    const tooLong = `${readout90Words} ${"extra ".repeat(80)}`.trim();
+    expect(
+      readReply(tooLong, "What are the options?", {
+        afterAsk: false,
+        names: ["Porch Lamp"],
+        hasWaitingTask: true,
+      }).guard,
+    ).toBe("too long");
+
+    // End-to-end: full readout passes through userTurn without becoming LOST_LINE, while a normal turn still hits LOST_LINE.
+    const call = setup([
+      '{work new "porch lamp"} On it.',
+      "{ask R1} A task waits in Tasks for the porch lamp.",
+      readout90Words,
+      readout90Words,
+    ]);
+    await call.say("Check porch lamp options");
+    await vi.runAllTicks();
+    call.helper.threadSettled("thread-1", {
+      kind: "question",
+      text: "Pick a porch lamp finish",
+      taskDetails: sampleTaskDetails,
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    const spokenReadout = await call.say("What are the options and are there visuals?");
+    expect(spokenReadout.speech).toBe(readout90Words);
+
+    const normalTurn = await call.say("Thanks, sounds good");
+    expect(normalTurn.speech).toBe("Sorry, I lost that. Could you say it again?");
+
+    // Background durable decision card alone never raises the 60-word limit for unrelated turns,
+    // but allows a full readout when the user asks about that card or Tasks.
+    const bgCall = setup([readout90Words, readout90Words], [], undefined, {
+      decisionCards: () => [
+        {
+          id: "wf-paint",
+          title: "Approve paint order",
+          ownerThreadId: "paint-1",
+          ownerTitle: "Paint Shop",
+          taskDetails:
+            'Options:\n- "Place order"\nAnswer mode: Click-only in Tasks (needs your click on the card)',
+        },
+      ],
+    });
+    expect((await bgCall.say("What does the garden need?")).speech).toBe(
+      "Sorry, I lost that. Could you say it again?",
+    );
+    expect((await bgCall.say("What does Paint Shop need?")).speech).toBe(readout90Words);
   });
 });

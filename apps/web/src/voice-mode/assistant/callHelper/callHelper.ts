@@ -6,6 +6,7 @@ import {
   briefText,
   cutNote,
   newsBlock,
+  type BoardDecisionCard,
   type BoardInput,
   type BoardRequest,
   type BoardThread,
@@ -99,6 +100,12 @@ export type CallHelperGoBackResult =
   | { readonly ok: true; readonly title: string | null }
   | { readonly ok: false };
 
+/** Live task/question details read from a waiting thread's loaded turn items. */
+export interface LiveTaskDetails {
+  readonly question?: string;
+  readonly taskDetails: string;
+}
+
 /** What the host does for the helper. Nothing here deletes, archives, approves or pays. */
 export interface CallHelperActions {
   /** Starts a thread in the call thread's project, with that project's normal model and mode. */
@@ -125,6 +132,10 @@ export interface CallHelperActions {
   readonly screen?: () => ScreenNow | null;
   /** Recently visited openable thread titles in this window, newest first (up to 6). */
   readonly screenHistory?: () => ReadonlyArray<string>;
+  /** Live task/question details for a waiting thread, when its items are loaded. */
+  readonly taskDetails?: (threadId: string) => LiveTaskDetails | null;
+  /** Active durable decision cards already loaded for this environment. */
+  readonly decisionCards?: () => ReadonlyArray<BoardDecisionCard>;
   /** Watches the thread's next turn to its end; it settles like a thread the helper sent to. */
   readonly follow?: (threadId: string) => void;
   /** Queues a second-look note on the call's own thread; resolves when that turn ends. */
@@ -176,6 +187,8 @@ export interface CallHelperWorkAction {
 export interface ThreadSettled {
   readonly kind: "done" | "failed" | "approval" | "question" | "question-cleared";
   readonly text: string;
+  /** Bounded plain-text details for a waiting task/question (context, visuals, options, mode). */
+  readonly taskDetails?: string | undefined;
 }
 
 /** A second look's turn ended: its reply, and whether the main thread used a tool to fix work. */
@@ -205,6 +218,7 @@ interface Request extends BoardRequest {
   toldResult?: string | undefined;
   question?: string | undefined;
   task?: boolean;
+  taskDetails?: string | undefined;
   qa: Array<{ readonly q: string; readonly a: string }>;
   next?: string | undefined;
   askedUser: boolean;
@@ -221,6 +235,7 @@ interface Request extends BoardRequest {
 }
 
 interface News extends NewsItem {
+  line: string;
   state: "waiting" | "told" | "answered";
 }
 
@@ -266,6 +281,7 @@ const STOP_QUEUED = "Dropped it before it started.";
 const STOP_FAILED = "I couldn't reach the thread to tell it to stop.";
 const NO_BACK_HISTORY = "There's no earlier thread in this window's history yet.";
 const LOST_LINE = "Sorry, I lost that. Could you say it again?";
+const GENERIC_QUESTION_FALLBACK = "Waiting for the user's answer to its question in the thread.";
 /** "I can't read your clipboard", "paste it into the message box": things a thread can do. */
 const REFUSES = new RegExp(
   String.raw`\b(?:(?:i\s+(?:can[’']?t|cannot|can\s+not|am\s+(?:not\s+able|unable)\s+to)|i[’']?m\s+(?:not\s+able|unable)\s+to)\s+(?:see|read|open|access|reach|look|view|check|copy|grab|get|touch|use|do)|i\s+(?:have\s+no|don[’']?t\s+have)\s+(?:access|a\s+way))\b[^.!?]*\b(?:clipboard|screens?|screenshots?|files?|folders?|computer|desktop|browser|apps?|terminal|windows?|tabs?|from\s+(?:this|the|a)\s+call|from\s+here)\b|\b(?:paste|type|copy|drop|send)\b[^.!?]*\b(?:message|text|chat|input)\s+box\b`,
@@ -284,6 +300,138 @@ const sameQuestion = (a: string, b: string) => {
   return wb.length > 0 && wb.filter((w) => wa.has(w)).length / Math.max(wa.size, wb.length) >= 0.8;
 };
 const capital = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
+const endSentence = (s: string) => {
+  const trimmed = s.trim();
+  return !trimmed ? "" : /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+};
+const unquote = (s: string) => {
+  const trimmed = s.trim();
+  return trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+    ? trimmed.slice(1, -1).trim()
+    : trimmed;
+};
+const unquoteOptionLine = (line: string) => {
+  const match = /^"([^"]+)"\s*:\s*"(.*)"$/.exec(line);
+  if (match) return `${match[1]}: ${match[2]}`;
+  return unquote(line);
+};
+
+const EXPLICIT_WAITING_READOUT_RE =
+  /\b(?:tasks?|cards?|waiting|read\s+(?:it|that|this|them|the\s+(?:task|card|question|options?|choices?))|walk\s+me\s+through|give\s+me\s+the\s+details)\b/i;
+const READOUT_STOP_WORDS = new Set([
+  "what",
+  "that",
+  "this",
+  "they",
+  "them",
+  "with",
+  "from",
+  "have",
+  "need",
+  "needs",
+  "does",
+  "about",
+  "there",
+  "waiting",
+  "options",
+  "option",
+  "choices",
+  "choice",
+  "visuals",
+  "visual",
+  "pictures",
+  "picture",
+  "pick",
+  "choose",
+  "approve",
+]);
+
+/**
+ * True when an open waiting task matches the user's words: always when a request on this call
+ * waits, or when a background waiting thread/decision card is explicitly asked about or named.
+ */
+function waitingTaskMatchesUtterance(currentBoard: BoardInput, utterance: string): boolean {
+  if (
+    currentBoard.requests.some((r) => r.state === "question") ||
+    Boolean(currentBoard.callTaskDetails)
+  ) {
+    return true;
+  }
+  const background = [
+    ...currentBoard.known
+      .filter((t) => Boolean(t.taskDetails))
+      .map((t) => `${t.name} ${t.waitingQuestion ?? ""}`),
+    ...(currentBoard.waitingCards ?? []).map((c) => `${c.title} ${c.ownerTitle ?? ""}`),
+  ];
+  if (!background.length) return false;
+  if (EXPLICIT_WAITING_READOUT_RE.test(utterance)) return true;
+  const said = new Set(
+    wordsOf(utterance).filter((w) => w.length >= 4 && !READOUT_STOP_WORDS.has(w)),
+  );
+  if (!said.size) return false;
+  return background.some((text) =>
+    wordsOf(text).some((w) => w.length >= 4 && !READOUT_STOP_WORDS.has(w) && said.has(w)),
+  );
+}
+
+/** Converts bounded `<board>` task details into crisp spoken prose for `{read R#}`. */
+function spokenTaskReadout(question: string | undefined, taskDetails: string | undefined): string {
+  const q = question?.trim() ?? "";
+  const raw = taskDetails?.trim() ?? "";
+  if (!raw) return q;
+  const parts: string[] = [];
+  let hasMultiQuestion = false;
+  let pendingQuestionInserted = false;
+  let optionBuffer: string[] = [];
+  let clickOnlyNote = "";
+
+  const flushOptions = () => {
+    if (!optionBuffer.length) return;
+    if (!hasMultiQuestion && !pendingQuestionInserted && q) {
+      parts.push(endSentence(q));
+      pendingQuestionInserted = true;
+    }
+    parts.push(`Options: ${optionBuffer.join("; ")}.`);
+    optionBuffer = [];
+  };
+
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith("- ")) {
+      optionBuffer.push(unquoteOptionLine(trimmed.slice(2).trim()));
+      continue;
+    }
+    flushOptions();
+    if (trimmed.startsWith("Context:")) {
+      const ctx = unquote(trimmed.slice("Context:".length));
+      if (ctx) parts.push(endSentence(ctx));
+    } else if (trimmed.startsWith("Visuals:")) {
+      parts.push(endSentence(trimmed));
+    } else if (/^Question\s+\d+/i.test(trimmed)) {
+      hasMultiQuestion = true;
+      const colon = trimmed.indexOf(":");
+      const formatted =
+        colon >= 0
+          ? `${trimmed.slice(0, colon + 1)} ${unquote(trimmed.slice(colon + 1))}`
+          : trimmed;
+      parts.push(endSentence(formatted));
+    } else if (/^Options/i.test(trimmed)) {
+      if (!hasMultiQuestion && !pendingQuestionInserted && q) {
+        parts.push(endSentence(q));
+        pendingQuestionInserted = true;
+      }
+    } else if (trimmed.startsWith("Answer mode:")) {
+      if (/click-only/i.test(trimmed)) {
+        clickOnlyNote = "This is click-only in Tasks and needs your click on the card.";
+      }
+    }
+  }
+  flushOptions();
+  if (!hasMultiQuestion && !pendingQuestionInserted && q) parts.push(endSentence(q));
+  if (clickOnlyNote) parts.push(clickOnlyNote);
+  return parts.join(" ").trim() || q;
+}
 
 /** Reads a finished thread turn: its `Question:` line, its `Spoken:` line, or its last words. */
 export function readThreadReply(settled: ThreadSettled): {
@@ -300,9 +448,7 @@ export function readThreadReply(settled: ThreadSettled): {
   if (settled.kind === "question")
     return {
       state: "question",
-      line:
-        settled.text.trim().slice(0, 200) ||
-        "Waiting for the user's answer to its question in the thread.",
+      line: settled.text.trim().slice(0, 200) || GENERIC_QUESTION_FALLBACK,
     };
   if (settled.kind === "question-cleared") return { state: "done", line: "" };
   const task = /^Task:\s*(.+)$/im.exec(settled.text)?.[1]?.trim();
@@ -352,6 +498,20 @@ export function createCallHelper(deps: CallHelperDeps) {
     threadNamed(actions.threads(), name) ?? actions.findThread?.(name);
   /** Names the helper used this turn that fit more than one thread. */
   let unclear: string[] = [];
+  const refreshQuestionDetails = (r: Request) => {
+    if (r.state !== "question" || !r.threadId) return;
+    const live = actions.taskDetails?.(r.threadId);
+    if (!live) return;
+    if (live.taskDetails) r.taskDetails = live.taskDetails;
+    if (live.question && (!r.question || r.question === GENERIC_QUESTION_FALLBACK)) {
+      r.question = live.question;
+      for (const n of news) {
+        if (n.req === r.id && n.kind === "question" && n.line === GENERIC_QUESTION_FALLBACK) {
+          n.line = live.question;
+        }
+      }
+    }
+  };
   const known = (): BoardThread[] =>
     listed()
       .filter(
@@ -359,7 +519,18 @@ export function createCallHelper(deps: CallHelperDeps) {
           t.threadId !== callThread.threadId &&
           !requests.some((r) => r.made && r.threadId === t.threadId),
       )
-      .map((t) => ({ name: t.title, about: t.state ?? "" }));
+      .map((t): BoardThread => {
+        const hasWaitingReq = requests.some(
+          (r) => r.threadId === t.threadId && r.state === "question",
+        );
+        const live = hasWaitingReq ? null : (actions.taskDetails?.(t.threadId) ?? null);
+        return {
+          name: t.title,
+          about: t.state ?? "",
+          ...(live?.question ? { waitingQuestion: live.question } : {}),
+          ...(live?.taskDetails ? { taskDetails: live.taskDetails } : {}),
+        };
+      });
   const openable = () => [
     ...new Set([
       callThread.title,
@@ -368,6 +539,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     ]),
   ];
   const board = (): BoardInput => {
+    for (const r of requests) refreshQuestionDetails(r);
     const currentScreen = actions.screen?.() ?? (screen ? { title: screen, front: null } : null);
     const screenHistory = actions.screenHistory?.() ?? [];
     const newestTitle = currentScreen?.title ?? screenHistory[0] ?? null;
@@ -378,6 +550,10 @@ export function createCallHelper(deps: CallHelperDeps) {
     ) {
       lastVoiceNav = null;
     }
+    const callWaiting = requests.some((r) => r.main && r.state === "question")
+      ? null
+      : (actions.taskDetails?.(callThread.threadId) ?? null);
+    const waitingCards = actions.decisionCards?.() ?? [];
     return {
       title: callThread.title,
       screen: currentScreen,
@@ -387,8 +563,11 @@ export function createCallHelper(deps: CallHelperDeps) {
       known: known(),
       hub: actions.findThread !== undefined,
       callLatest: actions.latestReply(),
+      ...(callWaiting?.question ? { callWaitingQuestion: callWaiting.question } : {}),
+      ...(callWaiting?.taskDetails ? { callTaskDetails: callWaiting.taskDetails } : {}),
       typed: actions.typed?.(callStartedMs) ?? [],
       requests,
+      ...(waitingCards.length ? { waitingCards } : {}),
       talk: deps.talk(),
       nowMs: deps.now(),
       clock: deps.clock,
@@ -554,6 +733,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     if (!aside) {
       r.question = undefined;
       r.task = false;
+      r.taskDetails = undefined;
     }
     r.askedUser = false;
     if (asking) {
@@ -696,6 +876,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     if (tag.kind === "resume") {
       did.push({ r, how: "resume", started: !r.threadId });
       r.question = undefined;
+      r.taskDetails = undefined;
       if (r.threadId) sendThread(r, words || `Go on with your request: ${r.topic}`);
       else startThread(r);
       started.push(r);
@@ -708,6 +889,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     did.push({ r, how: "more", got: tagText, started: r.state !== "question" && !r.threadId });
     if (r.state === "question") return answerThread(r, text, steer);
     r.question = undefined;
+    r.taskDetails = undefined;
     const part =
       tagText ??
       (split
@@ -797,8 +979,8 @@ export function createCallHelper(deps: CallHelperDeps) {
     return out;
   };
 
-  const pendingBlock = (items: ReadonlyArray<News>) =>
-    newsBlock(board(), items, {
+  const pendingBlock = (items: ReadonlyArray<News>, snapshot = board()) =>
+    newsBlock(snapshot, items, {
       asking,
       waiting: news
         .filter((n) => n.kind === "question" && n.state === "waiting" && !items.includes(n))
@@ -814,7 +996,13 @@ export function createCallHelper(deps: CallHelperDeps) {
     }
     const reads = tags.reads.flatMap((id) => {
       const r = find(id);
-      const line = r?.result ?? r?.question;
+      if (!r) return [];
+      if (r.state === "question") {
+        refreshQuestionDetails(r);
+        const line = spokenTaskReadout(r.question, r.taskDetails);
+        return line ? [line] : [];
+      }
+      const line = r.result ?? r.question;
       return line ? [line] : [];
     });
     const said = spoken.toLowerCase();
@@ -944,6 +1132,9 @@ export function createCallHelper(deps: CallHelperDeps) {
         : null;
     const offered = ownAsk?.start && SAYS_YES.test(words.trim()) ? ownAsk.start : null;
     if (ownAsk?.start) ownAsk = { text: ownAsk.text };
+    const currentBoard = board();
+    const checkWords = lastQuiet ? `${lastQuiet} ${words}` : words;
+    const hasWaitingTask = waitingTaskMatchesUtterance(currentBoard, checkWords);
     const notes =
       (ownAsk
         ? `\n\nYour last turn asked the user: "${ownAsk.text}". If these words answer it, act on that answer too, also when they hold other jobs.`
@@ -953,8 +1144,8 @@ export function createCallHelper(deps: CallHelperDeps) {
         : "") +
       shortAnswerNote({ words, ownAsk: Boolean(ownAsk), lastVague, threadAsk }) +
       cutNote(cuts) +
-      (items.length || asking ? `\n\n${pendingBlock(items)}` : "");
-    const context = `${boardText(board())}${notes}`;
+      (items.length || asking ? `\n\n${pendingBlock(items, currentBoard)}` : "");
+    const context = `${boardText(currentBoard)}${notes}`;
     let raw: string;
     try {
       raw = await deps.converse({ context, utterance: words }, signal);
@@ -964,16 +1155,22 @@ export function createCallHelper(deps: CallHelperDeps) {
       return handOff(words);
     }
     onConversed();
-    const checkWords = lastQuiet ? `${lastQuiet} ${words}` : words;
-    let read = readReply(raw, checkWords, { afterAsk: Boolean(ownAsk), names: openable() });
+    let read = readReply(raw, checkWords, {
+      afterAsk: Boolean(ownAsk),
+      names: openable(),
+      hasWaitingTask,
+    });
     let tags = read.tags;
     let speech = read.speech;
     // No words and no known tag (empty, unknown or cut off): the call thread gets the words.
-    // An answer sent to the thread that asked is work done, even with nothing to say.
-    const answers = () => readNewsTags(raw).answers.length > 0;
+    // An answer or {read R#} news tag is work done, even with nothing else to say.
+    const hasNewsAction = () => {
+      const nt = readNewsTags(raw);
+      return nt.answers.length > 0 || nt.reads.length > 0;
+    };
     if (
       read.guard === "tag spoken as words" ||
-      (!read.tags.length && !read.speech.trim() && !answers())
+      (!read.tags.length && !read.speech.trim() && !hasNewsAction())
     )
       return handOff(words);
     if (read.guard === "too long") {
@@ -1023,7 +1220,11 @@ export function createCallHelper(deps: CallHelperDeps) {
       const read2 =
         again === null
           ? null
-          : readReply(again, checkWords, { afterAsk: Boolean(ownAsk), names: openable() });
+          : readReply(again, checkWords, {
+              afterAsk: Boolean(ownAsk),
+              names: openable(),
+              hasWaitingTask,
+            });
       if (read2?.guard === "tag spoken as words") return handOff(words);
       if (
         read2 &&
@@ -1169,7 +1370,7 @@ export function createCallHelper(deps: CallHelperDeps) {
     const told = items.filter((n) => n.state === "told").map((n) => n.req);
     const line = [speech, ...reads].filter(Boolean).join(" ");
     // Nothing to say and nothing done hands off, unless the repeat filter emptied it on purpose.
-    if (!line && !tags.length && !unfiltered.trim() && !answers()) return handOff(words);
+    if (!line && !tags.length && !unfiltered.trim() && !hasNewsAction()) return handOff(words);
     if (line) lineJobs.set(line, told);
     return { speech: line, hold: false, handoff: false };
   };
@@ -1229,6 +1430,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       kind === "question" && !r.task ? r.qa.find((x) => sameQuestion(x.q, line)) : undefined;
     if (before) {
       r.question = undefined;
+      r.taskDetails = undefined;
       sendThread(
         r,
         `Your question was already answered. Question: "${before.q}" Answer: "${before.a}"`,
@@ -1285,7 +1487,8 @@ export function createCallHelper(deps: CallHelperDeps) {
     const open = lookAsk
       ? `\n\nYour last line asked the user: "${lookAsk}". They have not answered yet: never answer it yourself.`
       : "";
-    const context = `${boardText(board())}\n\n${pendingBlock(items)}${open}`;
+    const currentBoard = board();
+    const context = `${boardText(currentBoard)}\n\n${pendingBlock(items, currentBoard)}${open}`;
     const abort = new AbortController();
     let raw: string | null = null;
     try {
@@ -1358,7 +1561,14 @@ export function createCallHelper(deps: CallHelperDeps) {
       speech = `${speech.slice(0, semi).trim().replace(/[,:]$/, "")}.`;
     // Each number said must be in a thread's own words; otherwise say the thread's own line.
     const allowed = new Set([
-      ...left.flatMap((n) => [...numbersIn(n.line), ...numbersIn(find(n.req)?.topic ?? "")]),
+      ...left.flatMap((n) => {
+        const r = find(n.req);
+        return [
+          ...numbersIn(n.line),
+          ...numbersIn(r?.topic ?? ""),
+          ...numbersIn(r?.taskDetails ?? ""),
+        ];
+      }),
       String(started.length),
       ...work.flatMap((t) => ("ref" in t ? [...numbersIn(t.ref)] : [])),
     ]);
@@ -1444,9 +1654,11 @@ export function createCallHelper(deps: CallHelperDeps) {
           r.state = "question";
           r.question = readThreadReply(settled).line;
           r.task = settled.kind === "question";
+          r.taskDetails = settled.taskDetails?.trim() || undefined;
         } else {
           r.state = settled.kind === "failed" ? "failed" : "done";
           r.task = false;
+          r.taskDetails = undefined;
         }
         pump();
         return;
@@ -1457,8 +1669,13 @@ export function createCallHelper(deps: CallHelperDeps) {
         reply.state === "question" &&
         (settled.kind === "question" ||
           (settled.kind === "done" && /^Task:\s*.+$/im.test(settled.text)));
-      if (reply.state === "question") r.question = reply.line;
-      else r.result = reply.line;
+      if (reply.state === "question") {
+        r.question = reply.line;
+        r.taskDetails = settled.taskDetails?.trim() || undefined;
+      } else {
+        r.result = reply.line;
+        r.taskDetails = undefined;
+      }
       newsIn(r);
       pump();
     },
