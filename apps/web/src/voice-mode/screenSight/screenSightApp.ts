@@ -25,6 +25,7 @@ import {
   type ScreenSightTurn,
   type ScreenSightUtteranceRef,
 } from "./screenSightTurn";
+import { screenSightImages } from "./screenSightVision";
 
 const bridge = createScreenSightBridge();
 let daemonAllowLocalGemini: boolean | null = null;
@@ -203,30 +204,66 @@ export function withScreenSightStartTurn<T extends ScreenSightTurn, R>(
 
 const CONTEXT_LIMIT = 20_000;
 
-/** The fast helper's model call, with one text line about the screen when there is one. */
+/** Keep the text reference independent of the optional, short-lived visual preview. */
 export function withScreenSightConverse<R>(
   converse: (
     environmentId: string,
     payload: EnvironmentVoiceConverseRequest,
     signal: AbortSignal,
   ) => Promise<R>,
+  supportsVision: (environmentId: string, callId: string, utterance: string) => boolean,
 ) {
   return async (
     environmentId: string,
-    payload: EnvironmentVoiceConverseRequest,
+    request: EnvironmentVoiceConverseRequest,
     signal: AbortSignal,
   ): Promise<R> => {
+    // Never accept pre-attached frames on this port. Only a live preview can supply them.
+    const { images: _images, ...payload } = request;
     if (payload.helper !== "call") {
       turns.noteAsk(payload.utterance);
       return converse(environmentId, payload, signal);
     }
     const store = useVoiceModeStore.getState();
     const activeCallId = store.micTargetKey ?? store.sessionOrder[0] ?? undefined;
-    const line = await turns.helperLine(payload.utterance, activeCallId);
+    const started = performance.now();
+    let frames: Promise<EnvironmentVoiceConverseRequest["images"]> | undefined;
+    const enabled = () => {
+      const { settings, micTargetKey, micMuted, screenSightV2, sessions } =
+        useVoiceModeStore.getState();
+      return Boolean(
+        activeCallId &&
+        micTargetKey === activeCallId &&
+        !micMuted &&
+        sessions[activeCallId]?.threadRef.environmentId === environmentId &&
+        settings.screenSight &&
+        settings.screenSightCallHelper &&
+        screenSightV2?.callId === activeCallId &&
+        (screenSightV2.state === "ambient" || screenSightV2.state === "burst") &&
+        !screenSightV2.pausedReason &&
+        supportsVision(environmentId, activeCallId, payload.utterance),
+      );
+    };
+    const line = await turns.helperLine(payload.utterance, activeCallId, (burst, turn, current) => {
+      if (!activeCallId || !enabled()) return;
+      frames = screenSightImages({
+        bridge,
+        burst,
+        turn,
+        enabled: () => current() && enabled(),
+        signal,
+        started,
+      });
+    });
+    const images = await frames;
     const fits = line !== null && payload.context.length + line.length + 2 <= CONTEXT_LIMIT;
     return converse(
       environmentId,
-      fits ? { ...payload, context: `${payload.context}\n\n${line}` } : payload,
+      {
+        ...payload,
+        ...(fits ? { context: `${payload.context}\n\n${line}` } : {}),
+        ...(images?.length && enabled() && !signal.aborted ? { images } : {}),
+      },
       signal,
     );
   };

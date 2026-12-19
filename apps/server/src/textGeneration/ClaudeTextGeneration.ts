@@ -573,6 +573,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     return yield* openClaudeVoiceSession({
       ...spawn,
       cwd,
+      launchEnv: launchArgSettings?.env,
       env: claudeEnvironment,
       scope,
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner));

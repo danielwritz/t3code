@@ -12,6 +12,7 @@ import {
   type ServerSettings as ServerSettingsShape,
   TextGenerationError,
   type VoiceConverseHelper,
+  VOICE_IMAGE_MAX_BYTES,
 } from "@t3tools/contracts";
 import type { VoiceSession } from "@t3tools/provider-core/server/textGeneration";
 import * as Context from "effect/Context";
@@ -27,6 +28,7 @@ import { resolveSpeechPostProcessingModelSelection } from "@t3tools/shared/serve
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { ClaudeVoiceSession } from "../textGeneration/ClaudeVoiceSession.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { SpeechOperationError } from "./SpeechService.ts";
 
@@ -99,11 +101,46 @@ export const voiceTurnMessage = (
   input: Pick<EnvironmentVoiceConverseRequest, "context" | "utterance">,
 ) => `${input.context}\n\n<utterance>\n${input.utterance}\n</utterance>`;
 
+type VoiceImages = NonNullable<EnvironmentVoiceConverseRequest["images"]>;
+
+// Node's base64 decoder tolerates junk and missing padding. Require a canonical round trip
+// and match the file signature to the declared type before handing bytes to Claude.
+function imageSize({ dataBase64, mimeType }: VoiceImages[number]): number {
+  if (dataBase64.length > 4 * Math.ceil(VOICE_IMAGE_MAX_BYTES / 3)) return 0;
+  const bytes = Buffer.from(dataBase64, "base64");
+  if (bytes.length > VOICE_IMAGE_MAX_BYTES || bytes.toString("base64") !== dataBase64) return 0;
+  switch (mimeType) {
+    case "image/jpeg":
+      return bytes.length > 10 &&
+        bytes.readUIntBE(0, 3) === 0xffd8ff &&
+        bytes.readUInt16BE(bytes.length - 2) === 0xffd9
+        ? bytes.length
+        : 0;
+    case "image/png":
+      return bytes.length >= 57 &&
+        bytes.toString("hex", 0, 8) === "89504e470d0a1a0a" &&
+        bytes.toString("latin1", 12, 16) === "IHDR" &&
+        bytes.toString("latin1", bytes.length - 8, bytes.length - 4) === "IEND"
+        ? bytes.length
+        : 0;
+    case "image/webp":
+      return bytes.length >= 20 &&
+        bytes.toString("latin1", 0, 4) === "RIFF" &&
+        bytes.readUInt32LE(4) === bytes.length - 8 &&
+        /^WEBPVP8[ LX]$/.test(bytes.toString("latin1", 8, 16))
+        ? bytes.length
+        : 0;
+    default:
+      return 0;
+  }
+}
+
 interface OpenSession {
   readonly key: string;
   readonly modelSelection: ModelSelection;
   readonly scope: Scope.Closeable;
   readonly session: VoiceSession;
+  readonly claude: boolean;
   turns: number;
   lastUsedMs: number;
 }
@@ -144,7 +181,9 @@ const make = Effect.gen(function* () {
   ) {
     const settings = yield* settingsService.getSettings;
     const providers = yield* providerRegistry.getProviders;
-    return voiceConversationModelSelection(settings, providers, helper);
+    const modelSelection = voiceConversationModelSelection(settings, providers, helper);
+    const provider = providers.find((entry) => entry.instanceId === modelSelection.instanceId);
+    return { modelSelection, claude: provider?.driver === CLAUDE };
   });
 
   /** The call's session for these instructions, opening one when there is none. */
@@ -155,8 +194,8 @@ const make = Effect.gen(function* () {
   ) =>
     lock.withPermits(1)(
       Effect.gen(function* () {
-        const modelSelection = yield* modelFor(helper);
-        const key = `${modelSelection.instanceId}/${modelSelection.model}\n${instructions}`;
+        const { modelSelection, claude } = yield* modelFor(helper);
+        const key = `${claude}/${modelSelection.instanceId}/${modelSelection.model}\n${instructions}`;
         const existing = sessions.get(sessionId);
         if (existing?.key === key) return { open: existing, warm: true };
         if (existing) yield* closeSession(sessionId, existing);
@@ -181,6 +220,7 @@ const make = Effect.gen(function* () {
           modelSelection,
           scope,
           session,
+          claude,
           turns: 0,
           lastUsedMs: yield* nowMs,
         };
@@ -194,13 +234,22 @@ const make = Effect.gen(function* () {
     instructions: string,
     message: string,
     helper: VoiceConverseHelper | undefined,
+    images: VoiceImages = [],
   ) {
     const first = yield* sessionFor(sessionId, instructions, helper);
-    const answered = yield* first.open.session.reply(message).pipe(
+    const { session, claude } = first.open;
+    const sendImages =
+      helper === "call" && claude && session instanceof ClaudeVoiceSession
+        ? session.replyWithImages
+        : undefined;
+    const sizes = sendImages && images.length <= 2 ? images.map(imageSize) : [];
+    const visual = sendImages && sizes.length > 0 && sizes.every(Boolean);
+    const result = visual ? sendImages(message, images) : session.reply(message);
+    const answered = yield* result.pipe(
       Effect.map((answer) => ({ ...first, answer })),
-      // A warm session that died since its last turn gets one fresh start, visible as not warm.
+      // Retry a dead warm session or a rejected image once, always with just the text.
       Effect.catch((error) =>
-        first.warm
+        first.warm || visual
           ? closeSession(sessionId, first.open).pipe(
               Effect.andThen(sessionFor(sessionId, instructions, helper)),
               Effect.flatMap((fresh) =>
@@ -223,7 +272,11 @@ const make = Effect.gen(function* () {
         Effect.forkIn(layerScope),
       );
     }
-    return answered;
+    return {
+      ...answered,
+      imageCount: visual ? sizes.length : 0,
+      imageBytes: visual ? sizes.reduce((a, b) => a + b, 0) : 0,
+    };
   });
 
   yield* Effect.gen(function* () {
@@ -237,13 +290,21 @@ const make = Effect.gen(function* () {
     converse: Effect.fn("VoiceConversation.converse")(
       function* (input) {
         const startedAt = yield* nowMs;
-        const { open, warm, answer } = yield* reply(
+        const { open, warm, answer, imageCount, imageBytes } = yield* reply(
           input.sessionId,
           input.instructions,
           voiceTurnMessage(input),
           input.helper,
+          input.images,
         );
         const durationMs = (yield* nowMs) - startedAt;
+        if (input.helper === "call") {
+          yield* Effect.logDebug("Call Helper turn", {
+            imageCount,
+            imageBytes,
+            converseMs: durationMs,
+          });
+        }
         // The client reads the call helper's tags, so a later rule change needs no new server.
         const read =
           input.helper === "call"

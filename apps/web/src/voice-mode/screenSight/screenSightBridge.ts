@@ -149,6 +149,8 @@ export interface ScreenSightV2CommitRefResponse {
   readonly monitorLabel: string | null;
   readonly marksCount: number;
   readonly keyframesBase64: ReadonlyArray<ScreenSightV2KeyframeBase64>;
+  /** Only a burst for this exact helper preview may supply visual input. */
+  readonly burst?: ScreenSightV2RefManifest;
 }
 
 export interface ScreenSightV2DebugResponse {
@@ -324,7 +326,7 @@ export interface ScreenSightBridge {
   readonly commitRef: (
     request: ScreenSightV2CommitRefRequest,
   ) => Promise<ScreenSightV2CommitRefResponse | null>;
-  /** v2 Assistant Debugger telemetry snapshot (polled ONLY while debugger panel is open). */
+  /** Debugger telemetry and one-shot privacy checks around a helper frame read. */
   readonly debug: () => Promise<ScreenSightV2DebugResponse | null>;
   /** v2 pause / resume / stop / panic_stop control hook. */
   readonly control: (
@@ -332,8 +334,11 @@ export interface ScreenSightBridge {
   ) => Promise<ScreenSightV2ControlResponse | null>;
   /** v2 on-click ref manifest fetch (`GET /api/screen-sight/v2/ref/<refId>`). */
   readonly getRefManifest: (refId: string) => Promise<ScreenSightV2RefResult>;
-  /** v2 on-click allowlisted asset blob fetch (`GET /api/screen-sight/v2/ref/<refId>/asset/<filename>`). */
-  readonly getRefAssetBlob: (refId: string, filename: string) => Promise<ScreenSightV2AssetResult>;
+  readonly getRefAssetBlob: (
+    refId: string,
+    filename: string,
+    signal?: AbortSignal,
+  ) => Promise<ScreenSightV2AssetResult>;
 }
 
 const text = (value: unknown, max: number): string =>
@@ -502,6 +507,7 @@ function readV2CommitRef(
   status: number,
   body: unknown,
   allowKeyframes: boolean,
+  preview?: ScreenSightV2CommitRefRequest,
 ): ScreenSightV2CommitRefResponse | null {
   if (status === 403) {
     const data = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
@@ -544,7 +550,23 @@ function readV2CommitRef(
   const hasRef = data.hasRef === true;
   const rawRef =
     data.ref && typeof data.ref === "object" ? (data.ref as Record<string, unknown>) : null;
+  const utterance = rawRef?.utterance;
+  const burst =
+    preview?.callId &&
+    rawRef &&
+    rawRef.refId === data.refId &&
+    rawRef.callId === preview.callId &&
+    (rawRef.triggerTier === "tier0_local" || rawRef.triggerTier === "tier1_jev") &&
+    utterance &&
+    typeof utterance === "object" &&
+    "generation" in utterance &&
+    utterance.generation === preview.generation &&
+    "revision" in utterance &&
+    utterance.revision === preview.revision
+      ? readV2RefManifest(rawRef, "")
+      : null;
   return {
+    ...(burst ? { burst } : {}),
     ok: data.ok === true,
     allowed: true,
     forbidden: false,
@@ -1072,7 +1094,12 @@ export function createScreenSightBridge(options?: {
         { requireV2: true, allowStatuses: ALLOW_403 },
       );
       if (!res) return null;
-      return readV2CommitRef(res.status, res.body, allowKeyframes);
+      return readV2CommitRef(
+        res.status,
+        res.body,
+        allowKeyframes,
+        isHelperPreview ? req : undefined,
+      );
     },
     async debug() {
       return readV2Debug(
@@ -1110,12 +1137,15 @@ export function createScreenSightBridge(options?: {
       const manifest = readV2RefManifest(res.body, refId);
       return manifest ? { status: "ok", manifest } : { status: "offline" };
     },
-    async getRefAssetBlob(refId, filename) {
+    async getRefAssetBlob(refId, filename, signal) {
       if (!isSafeScreenSightRefId(refId) || !isAllowlistedScreenSightAsset(filename)) {
         return { status: "not_found" };
       }
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), SCREEN_SIGHT_V2_ASSET_TIMEOUT_MS);
+      if (signal?.aborted) return { status: "offline" };
+      const abort = () => controller.abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      const timer = setTimeout(abort, SCREEN_SIGHT_V2_ASSET_TIMEOUT_MS);
       try {
         const response = await sendAuthorized(
           `/api/screen-sight/v2/ref/${encodeURIComponent(refId)}/asset/${encodeURIComponent(filename)}`,
@@ -1143,6 +1173,7 @@ export function createScreenSightBridge(options?: {
           (filename === "burst.mp4" ? "video/mp4" : "image/jpeg");
         return { status: "ok", blob, contentType };
       } finally {
+        signal?.removeEventListener("abort", abort);
         clearTimeout(timer);
       }
     },
