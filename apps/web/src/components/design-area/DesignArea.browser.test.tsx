@@ -693,3 +693,132 @@ it("shows a compact Screen Sight origin chip in Design Area with inline preview,
   await screen.rerender(<Opener {...props} entries={[]} />);
   expect(area.element().querySelector("[data-design-screen-sight-origin]")).toBeNull();
 });
+
+it("keeps 4-line CardBody summaries unclipped and shows an accessible Show full note toggle only when overflowing", async () => {
+  const props = setup();
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+
+  // 4-line summary with bottom links fits cleanly inside compact max-h-52 without clipping or a toggle.
+  const fourLineBody = [
+    "Porch Lamp Growth Plan compares three brass finishes for the front path.",
+    "Brass ships Tuesday at $140; green takes two extra weeks.",
+    "No electrical rework needed on the existing porch post.",
+    "Full plan: [plan.md](https://example.com/plan) · Visual report: [review.html](https://example.com/review)",
+  ].join("\n\n");
+
+  await using screen = await render(
+    <Opener {...props} entries={[gardenPage]} body={fourLineBody} />,
+  );
+  await screen.getByRole("button", { name: "Garden lamps" }).click();
+  const area = page.getByRole("dialog", { name: QUESTION });
+  const bodyContent = area.element().querySelector<HTMLElement>("[data-design-card-body-content]")!;
+  expect(bodyContent.scrollHeight).toBeLessThanOrEqual(bodyContent.clientHeight + 2);
+  expect(area.element().querySelector("[data-design-card-body-toggle]")).toBeNull();
+  await expect.element(area.getByRole("link", { name: "review.html" })).toBeVisible();
+
+  // Long overflowing note reveals Show full note -> expands -> Show less, keeping number shortcuts working.
+  const longBody = [
+    ...Array.from(
+      { length: 8 },
+      (_, index) => `Note ${index + 1}: Checking porch lamp wiring, finish, and warm glare spread.`,
+    ),
+    "Bottom link: [review.html](https://example.com/review)",
+  ].join("\n\n");
+  await screen.rerender(<Opener {...props} entries={[gardenPage]} body={longBody} />);
+
+  const toggle = area.getByRole("button", { name: "Show full note" });
+  await expect.element(toggle).toBeVisible();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect
+    .element(area.getByRole("button", { name: "Show less" }))
+    .toHaveAttribute("aria-expanded", "true");
+  await expect.element(area.getByRole("link", { name: "review.html" })).toBeVisible();
+
+  // Clicking Show less collapses back and keeps focus inside Design Area so number shortcuts work.
+  await area.getByRole("button", { name: "Show less" }).click();
+  await expect.element(area.getByRole("button", { name: "Show full note" })).toBeVisible();
+  await userEvent.keyboard("2");
+  expect(props.onPick).toHaveBeenCalledWith("Green");
+});
+
+it("toggles Full width and Split beside the Tasks panel, and hides the toggle on mobile or inline", async () => {
+  const props = setup();
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+
+  await using screen = await render(
+    <div className="fixed inset-0 flex">
+      <div className="flex-1" />
+      <aside data-right-panel-surface-content className="w-[380px] shrink-0">
+        <Opener {...props} entries={[gardenPage]} />
+      </aside>
+    </div>,
+  );
+  const opener = screen.getByRole("button", { name: "Garden lamps" });
+  await opener.click();
+  const area = page.getByRole("dialog", { name: QUESTION });
+
+  // Split mode beside the right panel shows Full width button and leaves room for Tasks.
+  const fullBtn = area.getByRole("button", { name: "Full width" });
+  await expect.element(fullBtn).toBeVisible();
+  await expect.element(fullBtn).toHaveAttribute("aria-pressed", "false");
+  expect(area.element().getBoundingClientRect().right).toBeLessThanOrEqual(910);
+
+  // Clicking Full width expands across the window; focus stays inside Design Area.
+  await fullBtn.click();
+  const splitBtn = area.getByRole("button", { name: "Split" });
+  await expect.element(splitBtn).toBeVisible();
+  await expect.element(splitBtn).toHaveAttribute("aria-pressed", "true");
+  expect(area.element().getBoundingClientRect().right).toBeGreaterThanOrEqual(1270);
+
+  // Toggling back to Split restores the sidebar gap; Escape still closes and returns focus.
+  await splitBtn.click();
+  await expect.element(area.getByRole("button", { name: "Full width" })).toBeVisible();
+  expect(area.element().getBoundingClientRect().right).toBeLessThanOrEqual(910);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(area).not.toBeInTheDocument();
+  await expect.element(opener).toHaveFocus();
+
+  // Negative case 1: mobile (space.end === 0) hides the Full width button.
+  await page.viewport(390, 844);
+  await opener.click();
+  await expect.element(page.getByRole("dialog", { name: QUESTION })).toBeVisible();
+  expect(document.querySelector("[data-design-full-width-toggle]")).toBeNull();
+  await userEvent.keyboard("{Escape}");
+
+  // Negative case 2: inline Design Area hides the Full width button even on desktop.
+  await page.viewport(1280, 800);
+  await screen.rerender(
+    <QuestionDesign
+      inline
+      thread={thread}
+      onClose={() => undefined}
+      asker="Garden path"
+      requestId={RuntimeRequestId.make("lamps-inline")}
+      questions={[question]}
+      index={0}
+      selected={[]}
+      typed=""
+      canAdvance={false}
+      isLast
+      disabled={false}
+      error={null}
+      onPick={props.onPick}
+      onNext={props.onNext}
+      onBack={() => undefined}
+      onType={() => undefined}
+      onSendNotes={() => undefined}
+      entries={[gardenPage]}
+      loading={false}
+    />,
+  );
+  expect(document.querySelector("[data-design-full-width-toggle]")).toBeNull();
+});

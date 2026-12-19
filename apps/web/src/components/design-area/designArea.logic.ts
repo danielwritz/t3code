@@ -147,7 +147,7 @@ export function turnBefore(
     if (item.type !== "dynamic_tool") continue;
     const toolId = resolveT3McpToolId(item.toolName) ?? "";
     if (PAGE_CHANGES.has(toolId)) {
-      entries = entries.filter((entry) => entry.kind === "screen-sight");
+      entries = entries.filter((entry) => entry.kind === "screen-sight" || entry.kind === "page");
     }
     if (BROWSER_TOOLS.has(toolId)) {
       entries = entries.filter((entry) => entry.kind !== "browser");
@@ -158,7 +158,10 @@ export function turnBefore(
     const sent = sentMessageFromToolItem(tool);
     const page = sent === undefined ? htmlRenderFromToolItem(tool) : undefined;
     if (sent !== undefined) entries.push({ kind: "text", text: sent });
-    else if (page !== undefined) entries.push({ kind: "page", page });
+    else if (page !== undefined) {
+      entries = entries.filter((entry) => entry.kind !== "page");
+      entries.push({ kind: "page", page });
+    }
   }
   return entries;
 }
@@ -654,7 +657,9 @@ const CARD_MARK = "\u0000card";
 
 /**
  * The same step for a card asked from outside the thread, such as a workflow decision card:
- * the last turn that started by `askedAt`, up to that moment.
+ * the last turn that started by `askedAt`, including the rest of that same `runId` (for example an
+ * `html_render` call finishing seconds after a non-blocking decision card) until a later
+ * `user_input_request` or subsequent run begins.
  */
 export function turnBeforeAt(
   rows: ReadonlyArray<TurnRow & { readonly item: { readonly startedAt: DateTime.Utc | null } }>,
@@ -666,7 +671,17 @@ export function turnBeforeAt(
   );
   const before = later === -1 ? rows : rows.slice(0, later);
   const runId = before.findLast(({ item }) => item.runId !== null)?.item.runId ?? null;
-  // The card stands where a question would, so the turn reads exactly as a question's does.
+  if (runId === null) return [];
+  const sameRunAfter: Array<TurnRow> = [];
+  if (later !== -1) {
+    for (let index = later; index < rows.length; index += 1) {
+      const row = rows[index]!;
+      if (row.item.runId !== null && row.item.runId !== runId) break;
+      if (row.item.runId === runId && row.item.type === "user_input_request") break;
+      if (row.item.runId === runId) sameRunAfter.push(row);
+    }
+  }
+  // The card stands at the end of its owning run step so the turn reads as a question's does.
   const card = { item: { type: "user_input_request", id: CARD_MARK, runId, requestId: CARD_MARK } };
-  return turnBefore([...before, card], CARD_MARK, textOf);
+  return turnBefore([...before, ...sameRunAfter, card], CARD_MARK, textOf);
 }

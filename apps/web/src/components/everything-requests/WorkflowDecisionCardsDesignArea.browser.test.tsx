@@ -1,5 +1,6 @@
 import { EnvironmentId, type WorkflowQuestion, type WorkflowRun } from "@t3tools/contracts";
 import type * as Schema from "effect/Schema";
+import { useState } from "react";
 import { describe, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -283,5 +284,134 @@ describe("WorkflowDecisionCards Design Area context (#196)", () => {
     expect(screen.container.querySelector("[data-design-show-card]")).toBeNull();
     await screen.getByRole("button", { name: "Choose Cedar" }).click();
     expect(submitted).toEqual([{ runId: "shed-inline", name: "decision", choice: "Cedar" }]);
+  });
+
+  it("collapses an open pick card in Tasks while keeping sibling cards and one-way confirm controls reachable", async () => {
+    const submitted: WorkflowAnswerPayload[] = [];
+    const groups = workflowDecisionCards(env, {
+      runs: [
+        makeRun("lamp-plan", "Porch Lamp Growth Plan"),
+        makeRun("fence-pick", "Garden fence"),
+        makeRun("gate-pay", "Cedar gate order"),
+      ],
+      questions: [
+        makeQuestion("lamp-plan", {
+          title: "Pick porch lamp growth plan",
+          kind: "pick",
+          choices: ["Warm brass", "Forest green"],
+          data: {
+            body: "Full comparison of porch lamp finishes and delivery dates.",
+            kind: "pick",
+            clickOnly: false,
+            ownerThreadId: "thread-lamps",
+            ownerThreadTitle: "Porch lamps",
+          },
+        }),
+        makeQuestion("fence-pick", {
+          title: "Pick garden fence stain",
+          kind: "pick",
+          choices: ["Cedar", "Walnut"],
+          data: {
+            body: "Both stains hold up through winter rain.",
+            kind: "pick",
+            clickOnly: false,
+            ownerThreadId: "thread-fence",
+            ownerThreadTitle: "Garden fence",
+          },
+        }),
+        makeQuestion("gate-pay", {
+          title: "Place cedar gate order?",
+          kind: "one-way",
+          choices: ["Place order", "Hold"],
+          data: {
+            body: "Charges $240 immediately on confirmation.",
+            kind: "one-way",
+            clickOnly: true,
+            ownerThreadId: "thread-gate",
+            ownerThreadTitle: "Gate order",
+          },
+        }),
+      ],
+    });
+
+    function SidebarHarness() {
+      const [open, setOpen] = useState<{ key: string; from: HTMLElement } | null>(null);
+      return (
+        <div className="fixed inset-0 flex">
+          <div className="flex-1" />
+          <aside data-right-panel-surface-content className="w-[380px] shrink-0 overflow-auto p-2">
+            <WorkflowDecisionCardList
+              cards={groups.active}
+              design={(key) => ({
+                open: open?.key === key ? open.from : null,
+                onOpen: (from) => setOpen({ key, from }),
+                onClose: () => setOpen(null),
+              })}
+              onAnswer={async (input) => {
+                submitted.push(input);
+                return null;
+              }}
+            />
+          </aside>
+        </div>
+      );
+    }
+
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    await page.viewport(1280, 800);
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <SidebarHarness />
+      </AppAtomRegistryProvider>,
+    );
+
+    const lampSection = screen.container.querySelector<HTMLElement>(
+      '[data-workflow-decision-card="lamp-plan"]',
+    )!;
+    const fenceSection = screen.container.querySelector<HTMLElement>(
+      '[data-workflow-decision-card="fence-pick"]',
+    )!;
+    const gateSection = screen.container.querySelector<HTMLElement>(
+      '[data-workflow-decision-card="gate-pay"]',
+    )!;
+
+    // Opening the pick card collapses its sidebar duplicate into a compact active row.
+    const lampTitle = screen.getByRole("button", { name: "Pick porch lamp growth plan" });
+    await lampTitle.click();
+    await expect
+      .element(page.getByRole("dialog", { name: "Pick porch lamp growth plan" }))
+      .toBeVisible();
+    expect(lampSection.getAttribute("data-design-collapsed")).toBe("true");
+    expect(lampSection.textContent).toContain("Reviewing in Design Area");
+    expect(lampSection.textContent).not.toContain("Full comparison of porch lamp finishes");
+
+    // Sibling Needs you card remains expanded and clickable.
+    expect(fenceSection.getAttribute("data-design-collapsed")).toBe("false");
+    expect(fenceSection.textContent).toContain("Both stains hold up through winter rain.");
+
+    // Show card temporarily expands the sidebar card; Close collapses Design Area and restores focus.
+    await screen.getByRole("button", { name: "Show card" }).click();
+    expect(lampSection.getAttribute("data-design-collapsed")).toBe("false");
+    expect(lampSection.textContent).toContain("Full comparison of porch lamp finishes");
+    await screen.getByRole("button", { name: "Close" }).click();
+    await expect
+      .element(page.getByRole("dialog", { name: "Pick porch lamp growth plan" }))
+      .not.toBeInTheDocument();
+    await expect.element(lampTitle).toHaveFocus();
+
+    // Negative case: opening a one-way clickOnly card keeps its confirm controls visible in Tasks.
+    await screen.getByRole("button", { name: "Place cedar gate order?" }).click();
+    await expect
+      .element(page.getByRole("dialog", { name: "Place cedar gate order?" }))
+      .toBeVisible();
+    expect(gateSection.getAttribute("data-design-collapsed")).toBe("false");
+    expect(gateSection.textContent).toContain("Reviewing in Design Area");
+    await screen.getByRole("button", { name: "Place order" }).click();
+    await expect.element(screen.getByText("Confirm Place order?")).toBeVisible();
+    await screen.getByRole("button", { name: "Confirm" }).click();
+    expect(submitted).toEqual([{ runId: "gate-pay", name: "decision", choice: "Place order" }]);
   });
 });

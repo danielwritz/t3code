@@ -133,7 +133,8 @@ describe("turnBefore", () => {
       tab,
       { kind: "text", text: "![Press Next](https://example.com/next.png)" },
     ]);
-    // A page from an earlier step must not open with this question.
+    // A page from an earlier question must not open with this question, while a same-step page
+    // survives browser actions until a newer html_render replaces it.
     const oldPage = row({
       type: "dynamic_tool",
       id: "old-page",
@@ -142,8 +143,23 @@ describe("turnBefore", () => {
       toolName: "t3-code.html_render",
       output: { htmlRender: { attachmentId: "old-lamps", title: "Old lamps", height: 400 } },
     });
+    const newPage = row({
+      type: "dynamic_tool",
+      id: "new-page",
+      runId: "run-2",
+      status: "completed",
+      toolName: "t3-code.html_render",
+      output: { htmlRender: { attachmentId: "new-lamps", title: "New lamps", height: 420 } },
+    });
     expect(turnBefore([oldPage, earlier, asked], "ask", textOf)).toEqual([]);
-    expect(turnBefore([oldPage, act("click"), asked], "ask", textOf)).toEqual([tab]);
+    expect(turnBefore([oldPage, act("click"), asked], "ask", textOf)).toEqual([
+      { kind: "page", page: { attachmentId: "old-lamps", title: "Old lamps", height: 400 } },
+      tab,
+    ]);
+    expect(turnBefore([oldPage, act("click"), newPage, asked], "ask", textOf)).toEqual([
+      tab,
+      { kind: "page", page: { attachmentId: "new-lamps", title: "New lamps", height: 420 } },
+    ]);
     // The tab stays open after an earlier question; its old pictures do not.
     expect(turnBefore([act("click"), arrow, earlier, asked], "ask", textOf)).toEqual([tab]);
   });
@@ -516,6 +532,72 @@ describe("turnBeforeAt", () => {
 
   it("finds nothing in an empty thread", () => {
     expect(turnBeforeAt([], asked, textOf)).toEqual([]);
+  });
+
+  it("includes same-run html_render after askedAt and stops before a later question or later run", () => {
+    const tool = (
+      id: string,
+      runId: string,
+      minute: number,
+      toolName: string,
+      output: unknown,
+    ) => ({
+      item: {
+        type: "dynamic_tool",
+        id,
+        runId,
+        status: "completed",
+        toolName,
+        output,
+        startedAt: at(minute),
+      },
+    });
+    const report = { attachmentId: "porch-report", title: "Porch Lamp Growth Plan", height: 480 };
+    const laterReport = { attachmentId: "later-report", title: "Later Turn Report", height: 480 };
+    const afterQuestionReport = {
+      attachmentId: "after-q",
+      title: "After Later Question",
+      height: 480,
+    };
+
+    // Post-askedAt html_render in the same runId is kept, while a subsequent run's html_render is excluded.
+    expect(
+      turnBeforeAt(
+        [
+          tool("tab", "run-2", 9, "t3-code.preview_open", {}),
+          tool("page", "run-2", 11, "t3-code.html_render", { htmlRender: report }),
+          tool("next-run-page", "run-3", 15, "t3-code.html_render", { htmlRender: laterReport }),
+        ],
+        asked,
+        textOf,
+      ),
+    ).toEqual([
+      { kind: "browser", tabId: null },
+      { kind: "page", page: report },
+    ]);
+
+    // A later user_input_request in the same run stops collection so its page does not bleed back.
+    expect(
+      turnBeforeAt(
+        [
+          reply("shown", "run-2", 9),
+          {
+            item: {
+              type: "user_input_request",
+              id: "q-later",
+              runId: "run-2",
+              requestId: "q-later",
+              startedAt: at(11),
+            },
+          },
+          tool("after-q-page", "run-2", 12, "t3-code.html_render", {
+            htmlRender: afterQuestionReport,
+          }),
+        ],
+        asked,
+        textOf,
+      ),
+    ).toEqual([{ kind: "text", text: texts.shown }]);
   });
 });
 

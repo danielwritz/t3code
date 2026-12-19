@@ -11,6 +11,8 @@ import {
   CircleHelpIcon,
   ImageIcon,
   MailIcon,
+  Maximize2Icon,
+  Minimize2Icon,
   MinusIcon,
   PlusIcon,
   ScanEyeIcon,
@@ -176,6 +178,9 @@ function AreaFrameSection({
   const navigate = useNavigate();
   const titleId = useId();
   const area = useRef<HTMLElement>(null);
+  const [fullWidth, setFullWidth] = useState(false);
+  const canExpandWidth = !inline && space !== undefined && space.end > 0;
+  const isFullWidth = canExpandWidth && fullWidth;
   const close = () => {
     onClose();
     if (from?.isConnected) from.focus();
@@ -187,6 +192,7 @@ function AreaFrameSection({
       aria-modal="false"
       aria-labelledby={titleId}
       data-design-area
+      data-design-full-width={isFullWidth ? "true" : "false"}
       // A click on plain text or a drag on the board keeps the focus here, so its keys stay here.
       tabIndex={-1}
       className={cn(
@@ -195,7 +201,7 @@ function AreaFrameSection({
           : "fixed bottom-0 left-0 z-50 flex flex-col bg-background pb-safe text-foreground outline-none",
         !inline && space?.top === 0 && "pt-safe",
       )}
-      style={!inline && space ? { top: space.top, right: space.end } : undefined}
+      style={!inline && space ? { top: space.top, right: isFullWidth ? 0 : space.end } : undefined}
       onKeyDown={(event) => {
         // The full-size view is a child in React but lives outside this element.
         if (event.defaultPrevented || !area.current?.contains(event.target as Node)) return;
@@ -218,6 +224,27 @@ function AreaFrameSection({
         ) : null}
         <span className="flex-1" />
         {tools}
+        {canExpandWidth ? (
+          <Button
+            variant="outline"
+            size="sm-touch"
+            aria-pressed={isFullWidth}
+            data-design-full-width-toggle=""
+            onClick={() => setFullWidth((current) => !current)}
+          >
+            {isFullWidth ? (
+              <>
+                <Minimize2Icon aria-hidden className="size-3.5" />
+                <T>Split</T>
+              </>
+            ) : (
+              <>
+                <Maximize2Icon aria-hidden className="size-3.5" />
+                <T>Full width</T>
+              </>
+            )}
+          </Button>
+        ) : null}
         {!inline ? (
           <Button
             variant="outline"
@@ -1093,16 +1120,53 @@ function columnsFor(design: Design) {
 
 /** The decision card's own stakes summary, always shown above thread pictures or quotes. */
 function CardBody({ design, compact = false }: { design: Design; compact?: boolean }) {
-  if (design.body === null) return null;
+  const [expandedBody, setExpandedBody] = useState<string | null>(null);
+  const [overflows, setOverflows] = useState(false);
+  const body = design.body;
+  const expanded = body !== null && expandedBody === body;
+
+  const measure = (node: HTMLDivElement | null) => {
+    if (!node) return;
+    const inner = node.firstElementChild;
+    const targets: Element[] = inner ? [node, inner] : [node];
+    const check = () => {
+      if (node.dataset.expanded === "true") return;
+      const next = node.scrollHeight > node.clientHeight + 2;
+      setOverflows((current) => (current === next ? current : next));
+    };
+    check();
+    return observeResize(targets, check);
+  };
+
+  if (body === null) return null;
+  const showToggle = expanded || overflows;
   return (
-    <div
-      data-design-card-body
-      className={cn(
-        "shrink-0 overflow-auto rounded-xl border border-border bg-card px-3 py-2 text-sm",
-        compact ? "max-h-32" : "max-h-48",
-      )}
-    >
-      <Markdown text={design.body} thread={design.thread} />
+    <div data-design-card-body className="flex shrink-0 flex-col gap-1">
+      <div
+        ref={measure}
+        data-design-card-body-content
+        data-expanded={expanded ? "true" : "false"}
+        className={cn(
+          "overflow-auto rounded-xl border border-border bg-card px-3 py-2 text-sm",
+          expanded ? (compact ? "max-h-[55vh]" : "max-h-none") : compact ? "max-h-52" : "max-h-64",
+        )}
+      >
+        <div className="min-w-0">
+          <Markdown text={body} thread={design.thread} />
+        </div>
+      </div>
+      {showToggle ? (
+        <div className="flex items-center px-1 text-xs">
+          <InlineButton
+            tone="muted"
+            aria-expanded={expanded}
+            data-design-card-body-toggle=""
+            onClick={() => setExpandedBody(expanded ? null : body)}
+          >
+            {expanded ? <T>Show less</T> : <T>Show full note</T>}
+          </InlineButton>
+        </div>
+      ) : null}
     </div>
   );
 }
