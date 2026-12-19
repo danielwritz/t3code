@@ -22,9 +22,11 @@ import {
   type LookJob,
 } from "./callHelperSecondLook";
 import {
+  matchesOpenTitle,
   readNewsTags,
   readReply,
   readTags,
+  SAYS_YES,
   spokenPart,
   type HelperTag,
   type Steer,
@@ -84,6 +86,7 @@ function namedThreads(threads: ReadonlyArray<CallHelperThread>): CallHelperThrea
 export function threadNamed(
   threads: ReadonlyArray<CallHelperThread>,
   name: string,
+  action: "open" | "work" = "open",
 ): CallHelperThread | "unclear" | undefined {
   const key = name.toLowerCase();
   const named = namedThreads(threads);
@@ -91,9 +94,16 @@ export function threadNamed(
   const here = exact.find((t) => t.project === undefined);
   if (here || exact.length === 1) return here ?? exact[0];
   if (exact.length > 1) return "unclear";
-  return threads.some((t) => t.project !== undefined && t.title.toLowerCase() === key)
-    ? "unclear"
-    : undefined;
+  if (threads.some((t) => t.project !== undefined && t.title.toLowerCase() === key)) {
+    return "unclear";
+  }
+  if (action === "work") return undefined;
+  return uniqueThread(named.filter((t) => matchesOpenTitle(t.title, name)));
+}
+
+function uniqueThread(matches: ReadonlyArray<CallHelperThread>) {
+  const first = matches[0];
+  return matches.some((t) => t.threadId !== first?.threadId) ? "unclear" : first;
 }
 
 export type CallHelperGoBackResult =
@@ -260,9 +270,6 @@ const workActionsOf = (items: ReadonlyArray<Did>): CallHelperWorkAction[] =>
 
 const NEW_TASK =
   /^\s*(?:(?:ok(?:ay)?|and|also|now)[,\s]+)?(?:(?:a|one\s+more)\s+)?(?:new\s+(?:task|job|request)|start\s+(?:a\s+)?new\s+(?:task|job|one)|another\s+(?:task|job))\s*(?:[:,.-]|please\b)[\s:,.-]*/i;
-/** A plain yes to an offer, with nothing else asked. */
-const YES_WORD = String.raw`(yes|yeah|yep|sure|ok(ay)?|please|do it|go ahead|go for it|start it|i want (it|that))`;
-const SAYS_YES = new RegExp(String.raw`^\W*${YES_WORD}(\W+${YES_WORD})*[\s.!,]*$`, "i");
 const NEXT_STEP = /\b(then|after that|once (it|that|they|those|the)|next)\b/i;
 const STARTED_SAID =
   /\b(start(s|ed|ing)?|began|begun|on it|working on|under way|underway|running|sent)\b/i;
@@ -494,8 +501,8 @@ export function createCallHelper(deps: CallHelperDeps) {
   const find = (id: string | undefined) => requests.find((r) => r.id === id);
   const listed = () => namedThreads(actions.threads());
   /** The board's thread first; on a hub call, then any open thread that fits the name. */
-  const resolve = (name: string) =>
-    threadNamed(actions.threads(), name) ?? actions.findThread?.(name);
+  const resolve = (name: string, action: "open" | "work") =>
+    threadNamed(actions.threads(), name, action) ?? actions.findThread?.(name);
   /** Names the helper used this turn that fit more than one thread. */
   let unclear: string[] = [];
   const refreshQuestionDetails = (r: Request) => {
@@ -531,13 +538,46 @@ export function createCallHelper(deps: CallHelperDeps) {
           ...(live?.taskDetails ? { taskDetails: live.taskDetails } : {}),
         };
       });
-  const openable = () => [
-    ...new Set([
+  const screenTitles = () =>
+    [...(actions.screenHistory?.() ?? []), actions.screen?.()?.title].filter(
+      (title): title is string => Boolean(title),
+    );
+  const openable = () => {
+    const cards = actions.decisionCards?.() ?? [];
+    return [
       callThread.title,
       ...listed().map((t) => t.title),
       ...requests.filter((r) => !r.main).map((r) => r.thread),
-    ]),
-  ];
+      ...cards.map((c) => c.ownerTitle?.trim()),
+      ...screenTitles(),
+    ].filter((title): title is string => Boolean(title));
+  };
+  const openTarget = (name: string) => {
+    const pick = resolve(name, "open");
+    if (pick === "unclear") return pick;
+    const matches: CallHelperThread[] = pick ? [pick] : [];
+    if (matchesOpenTitle(callThread.title, name)) matches.push(callThread);
+    for (const r of requests) {
+      if (r.threadId && matchesOpenTitle(r.thread, name)) {
+        matches.push({ threadId: r.threadId, title: r.thread });
+      }
+    }
+    for (const card of actions.decisionCards?.() ?? []) {
+      const title = card.ownerTitle?.trim();
+      if (card.ownerThreadId && title && matchesOpenTitle(title, name)) {
+        matches.push({ threadId: card.ownerThreadId, title });
+      }
+    }
+    if (!matches.length && actions.findThread) {
+      for (const title of new Set(screenTitles())) {
+        if (title === name || !matchesOpenTitle(title, name)) continue;
+        const visited = actions.findThread(title);
+        if (visited === "unclear") return visited;
+        if (visited) matches.push(visited);
+      }
+    }
+    return uniqueThread(matches);
+  };
   const board = (): BoardInput => {
     for (const r of requests) refreshQuestionDetails(r);
     const currentScreen = actions.screen?.() ?? (screen ? { title: screen, front: null } : null);
@@ -802,7 +842,7 @@ export function createCallHelper(deps: CallHelperDeps) {
   ): void => {
     if (tag.kind === "work-new" || tag.kind === "work-in") {
       const under = tag.kind === "work-new" && tag.under ? find(tag.under) : undefined;
-      const pick = tag.kind === "work-in" ? resolve(tag.thread) : undefined;
+      const pick = tag.kind === "work-in" ? resolve(tag.thread, "work") : undefined;
       if (pick === "unclear" && tag.kind === "work-in") {
         unclear.push(tag.thread);
         return;
@@ -849,21 +889,15 @@ export function createCallHelper(deps: CallHelperDeps) {
       return;
     }
     if (tag.kind === "open") {
-      const name = openable().find((t) => t.toLowerCase() === tag.ref.toLowerCase()) ?? tag.ref;
-      const pick = resolve(name);
-      if (pick === "unclear") {
-        unclear.push(name);
+      const thread = openTarget(tag.ref);
+      if (thread === "unclear") {
+        unclear.push(tag.ref);
         return;
       }
-      const thread =
-        pick ??
-        requests
-          .filter((q) => q.threadId && q.thread.toLowerCase() === name.toLowerCase())
-          .map((q) => ({ threadId: q.threadId ?? "", title: q.thread }))[0];
       if (!thread) return;
       screen = thread.title;
       lastVoiceNav = { kind: "open", title: thread.title };
-      const r = requests.find((q) => q.thread.toLowerCase() === name.toLowerCase());
+      const r = requests.find((q) => q.threadId === thread.threadId);
       focus = r ? { id: r.id, name: r.short } : { id: null, name: thread.title };
       actions.open(thread.threadId);
       opened?.push(tag);
@@ -1155,11 +1189,14 @@ export function createCallHelper(deps: CallHelperDeps) {
       return handOff(words);
     }
     onConversed();
-    let read = readReply(raw, checkWords, {
-      afterAsk: Boolean(ownAsk),
-      names: openable(),
-      hasWaitingTask,
-    });
+    const readResponse = (reply: string) =>
+      readReply(reply, checkWords, {
+        afterAsk: Boolean(ownAsk),
+        names: openable(),
+        canOpen: (name) => openTarget(name) !== undefined,
+        hasWaitingTask,
+      });
+    let read = readResponse(raw);
     let tags = read.tags;
     let speech = read.speech;
     // No words and no known tag (empty, unknown or cut off): the call thread gets the words.
@@ -1217,14 +1254,7 @@ export function createCallHelper(deps: CallHelperDeps) {
       } catch {
         again = null;
       }
-      const read2 =
-        again === null
-          ? null
-          : readReply(again, checkWords, {
-              afterAsk: Boolean(ownAsk),
-              names: openable(),
-              hasWaitingTask,
-            });
+      const read2 = again === null ? null : readResponse(again);
       if (read2?.guard === "tag spoken as words") return handOff(words);
       if (
         read2 &&
