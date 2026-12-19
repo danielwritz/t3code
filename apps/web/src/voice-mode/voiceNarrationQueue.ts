@@ -30,6 +30,7 @@ import {
   type VoiceTtsProvider,
 } from "./voiceModeStore";
 import { callVoiceBackend, fastHelperBackend, type HelperVoiceSources } from "./voiceHelperVoice";
+import { NARRATION_PRIORITY, type NarrationLane, type NarrationStage } from "./recording/types";
 import { traceCall, traceVoice } from "./recording/evaluation";
 import {
   beginPlaybackReference,
@@ -44,7 +45,11 @@ export interface NarrationItem {
   readonly threadTitle: string;
   readonly environmentId: EnvironmentId;
   readonly text: string;
-  readonly priority?: "normal" | "high";
+  readonly priority?: "normal" | "high" | NarrationLane;
+  /** Only for the owner of this line, including a player failure before sound starts. */
+  readonly onProgress?: (chars: number) => void;
+  /** A stop can interrupt a line without a playback failure. */
+  readonly onSettled?: (interrupted: boolean, playedChars?: number, failure?: Error) => void;
   /** Announces speaker switch when multiple voice threads are active. */
   readonly announceSpeaker?: boolean;
   /** `whisper` is hushed live thinking that always yields to a `reply`. Defaults to `reply`. */
@@ -66,13 +71,21 @@ const WHISPER_VOLUME = 0.32;
 const WHISPER_RATE_MULTIPLIER = 1.15;
 const MAX_PLAYBACK_RATE = 2;
 
+function priorityLane(item: Omit<NarrationItem, "id">): NarrationLane {
+  if (item.kind === "whisper") return "thinking_whisper";
+  if (item.priority && item.priority !== "normal" && item.priority !== "high") return item.priority;
+  if (item.speaker === "helper") return "helper_reply";
+  if (item.priority === "high") return "urgent_question";
+  return "unsolicited_update";
+}
+
 const isWhisper = (entry: QueuedEntry | null | undefined): boolean =>
-  entry?.item.kind === "whisper";
+  entry?.lane === "thinking_whisper";
 
 /** The user is talking, or a clip is held in case they go on: no line may start now. */
 function userIsTalking(): boolean {
-  const { micPhase, stitchPending } = useVoiceModeStore.getState();
-  return micPhase === "speech-detected" || stitchPending;
+  const { micPhase, stitchPending, pttActive } = useVoiceModeStore.getState();
+  return micPhase === "speech-detected" || stitchPending || pttActive;
 }
 
 export interface ResolvedTtsBackend {
@@ -86,10 +99,21 @@ export interface ResolvedTtsBackend {
   readonly label: string;
 }
 
+interface PlaybackEvents {
+  readonly length: number;
+  readonly started: () => void;
+  readonly observed: () => void;
+}
+
 interface PreparedAudioHandle {
+  /** Legacy drivers start synchronously. Native players wait for an actual start event. */
+  readonly reportsStart?: boolean;
   readonly kind: "stream" | "system";
   /** `tone` (0 deep … 1 bright) comes with the level when the player can measure it. */
-  readonly play: (onLevel: (level: number, tone?: number) => void) => Promise<void>;
+  readonly play: (
+    onLevel: (level: number, tone?: number) => void,
+    events: PlaybackEvents,
+  ) => Promise<void>;
   readonly stop: () => void;
   /** Characters known to have played so far, only when measured (never 0 as a guess). */
   readonly playedChars?: () => number | undefined;
@@ -99,12 +123,17 @@ interface QueuedEntry {
   readonly joinedAt: number;
   readonly item: NarrationItem;
   readonly effectiveText: string;
-  readonly backend: ResolvedTtsBackend;
+  backend: ResolvedTtsBackend;
+  readonly lane: NarrationLane;
+  fallbackReason: string | null;
+  gated: boolean;
   readonly abort: AbortController;
   preparedPromise: Promise<PreparedAudioHandle> | null;
 }
 
 export interface NarrationQueueDrivers {
+  readonly playbackStartMs?: number;
+  readonly playbackCompletionMs?: number;
   readonly startStreamSynthesis: (
     prepared: PreparedConnection,
     provider: SpeechSynthesisProvider,
@@ -193,45 +222,59 @@ function defaultStreamPlayer(
   let stopLevels: (() => void) | null = null;
   let stopReference: ReturnType<typeof beginPlaybackReference>;
   let settle: (() => void) | null = null;
-
+  let length = 0;
+  let heard: number | undefined;
+  const playedChars = () => {
+    if (length && audio.currentTime > 0) {
+      // currentTime is media time, already adjusted for the element's playback rate.
+      const estimate =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? (audio.currentTime / audio.duration) * length
+          : audio.currentTime * 14;
+      heard = Math.max(heard ?? 0, Math.min(length, Math.floor(estimate)));
+    }
+    return heard;
+  };
+  const cleanup = (interrupted: boolean) => {
+    audio.onplaying = audio.onwaiting = audio.ontimeupdate = audio.onended = audio.onerror = null;
+    stopReference?.(interrupted);
+    stopReference = undefined;
+    stopLevels?.();
+    stopLevels = null;
+  };
   return {
     kind: "stream",
-    play: (onLevel) =>
+    reportsStart: true,
+    playedChars,
+    play: (onLevel, events) =>
       new Promise<void>((resolve, reject) => {
         settle = resolve;
-        stopLevels = playbackLevelsAndTone(audio, onLevel);
+        stopLevels = playbackLevelsAndTone(audio, (level, tone) => {
+          if (level > 0) events.observed();
+          onLevel(level, tone);
+        });
         audio.onplaying = () => {
+          length = events.length;
+          events.started();
           stopReference?.();
           stopReference = beginPlaybackReference(scope, audio);
         };
+        audio.ontimeupdate = () => {
+          if (audio.currentTime > 0) events.observed();
+        };
         audio.onwaiting = () => stopReference?.();
         audio.onended = () => {
-          stopReference?.(false);
-          stopLevels?.();
+          cleanup(false);
           onLevel(0);
           resolve();
         };
-        audio.onerror = () => {
-          stopReference?.();
-          stopLevels?.();
-          onLevel(0);
-          reject(new Error("Could not play generated voice audio."));
-        };
-        void audio.play().catch((error) => {
-          stopReference?.();
-          stopLevels?.();
-          onLevel(0);
-          reject(error instanceof Error ? error : new Error("Audio playback blocked."));
-        });
+        audio.onerror = () => reject(new Error("Could not play generated voice audio."));
+        void audio.play().catch(reject);
       }),
     stop: () => {
-      audio.onplaying = null;
-      audio.onwaiting = null;
-      stopReference?.();
-      audio.onended = null;
-      audio.onerror = null;
-      stopLevels?.();
-      stopLevels = null;
+      playedChars();
+      length = 0;
+      cleanup(true);
       audio.pause();
       audio.removeAttribute("src");
       audio.load();
@@ -257,8 +300,9 @@ function defaultSystemPlayer(
 
   return {
     kind: "system",
+    reportsStart: true,
     playedChars: () => (heard > 0 ? heard : undefined),
-    play: (onLevel) =>
+    play: (onLevel, events) =>
       new Promise<void>((resolve, reject) => {
         if (typeof window === "undefined" || !("speechSynthesis" in window)) {
           reject(new Error("System speech synthesis is unavailable."));
@@ -275,16 +319,7 @@ function defaultSystemPlayer(
           const match = synth.getVoices().find((v) => v.voiceURI === voice || v.name === voice);
           if (match) nextUtterance.voice = match;
         }
-        // System speech doesn't expose raw PCM levels; emit a calm speaking cadence pulse and a
-        // gently drifting tone so the orb's wave still breathes.
-        let tick = 0;
-        levelTimer = window.setInterval(() => {
-          tick++;
-          onLevel(
-            0.28 + 0.22 * Math.abs(Math.sin(tick * 0.7)),
-            NEUTRAL_VOICE_TONE + 0.12 * Math.sin(tick * 0.13),
-          );
-        }, 70);
+
         const cleanup = () => {
           if (levelTimer !== null) {
             window.clearInterval(levelTimer);
@@ -293,21 +328,28 @@ function defaultSystemPlayer(
           onLevel(0);
         };
         nextUtterance.onstart = () => {
+          events.started();
           stopReference = beginPlaybackReference(scope);
+          // System has no PCM. The orb's synthetic pulse is never audio evidence.
+          let tick = 0;
+          levelTimer = window.setInterval(() => {
+            tick++;
+            onLevel(
+              0.28 + 0.22 * Math.abs(Math.sin(tick * 0.7)),
+              NEUTRAL_VOICE_TONE + 0.12 * Math.sin(tick * 0.13),
+            );
+          }, 70);
         };
         nextUtterance.onboundary = (event) => {
           if (event.charIndex > heard) heard = event.charIndex;
+          events.observed();
         };
         nextUtterance.onend = () => {
           stopReference?.(false);
           cleanup();
           resolve();
         };
-        nextUtterance.onerror = () => {
-          stopReference?.();
-          cleanup();
-          resolve();
-        };
+        nextUtterance.onerror = () => reject(new Error("System speech failed."));
         synth.resume();
         synth.speak(nextUtterance);
       }),
@@ -323,7 +365,7 @@ function defaultSystemPlayer(
         utterance.onend = null;
         utterance.onerror = null;
       }
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      if (utterance && typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
       done?.();
@@ -355,7 +397,7 @@ const DEFAULT_DRIVERS: NarrationQueueDrivers = {
 };
 
 /** After Kokoro fails, ask the local voice server this often whether it is back. */
-export const KOKORO_REPROBE_MS = 60_000;
+export const KOKORO_REPROBE_MS = 5_000;
 
 /**
  * True when narration should go to free local Kokoro: it is ready, and either the engine is
@@ -510,6 +552,9 @@ export class VoiceNarrationQueue {
   private kokoroReprobeTimer: ReturnType<typeof setTimeout> | null = null;
   /** Bumped on every Kokoro answer, so a probe that started before a newer one is ignored. */
   private kokoroGeneration = 0;
+  private probing: Promise<void> | null = null;
+  private yieldPreparation: (() => void) | null = null;
+  private readonly stages = new Set<(stage: NarrationStage) => void>();
   private queue: QueuedEntry[] = [];
   private activeEntry: QueuedEntry | null = null;
   private activeHandle: PreparedAudioHandle | null = null;
@@ -529,6 +574,38 @@ export class VoiceNarrationQueue {
 
   constructor(drivers: Partial<NarrationQueueDrivers> = {}) {
     this.drivers = { ...DEFAULT_DRIVERS, ...drivers };
+    // Give synchronous capability overrides precedence. Never probe the network in a Node reader.
+    if (drivers.probeLocalKokoro || typeof window !== "undefined") {
+      this.probing = Promise.resolve().then(() => {
+        if (this.kokoroGeneration === 0) return this.probeKokoro();
+      });
+    }
+  }
+
+  onStage(listener: (stage: NarrationStage) => void): () => void {
+    this.stages.add(listener);
+    return () => this.stages.delete(listener);
+  }
+
+  private stage(entry: QueuedEntry, stage: NarrationStage["stage"]) {
+    const detail: NarrationStage = {
+      stage,
+      atMs: performance.now(),
+      lineId: entry.item.id,
+      priorityLane: entry.lane,
+      backend: entry.backend.provider,
+      queueDepth: this.queue.length,
+      fallbackReason: entry.fallbackReason,
+    };
+    // Reuse the recorder's consent, call, turn and work gates. Never copy speech into a stage.
+    traceCall(entry.item.threadKey, "rt-narration", entry, JSON.stringify(detail));
+    for (const listener of this.stages) {
+      try {
+        listener(detail);
+      } catch {
+        // The debugger cannot hold the speaker.
+      }
+    }
   }
 
   /** Subscribe to explicit stop/barge-in events (`null` means all threads stopped). */
@@ -614,7 +691,8 @@ export class VoiceNarrationQueue {
     if (!session) return false;
     const text = input.text.trim();
     if (!text) return false;
-    const whisper = input.kind === "whisper";
+    const lane = priorityLane(input);
+    const whisper = lane === "thinking_whisper";
 
     // Always update the thread's latest caption even when muted so captions stay helpful.
     // Thinking is excluded: this caption outlives playback and would read as a real reply.
@@ -633,6 +711,10 @@ export class VoiceNarrationQueue {
       this.cutWhispers(null);
     }
 
+    const index = this.queue.findIndex(
+      (next) => NARRATION_PRIORITY[next.lane] > NARRATION_PRIORITY[lane],
+    );
+    const position = index < 0 ? this.queue.length : index;
     const multiActive = store.sessionOrder.length > 1;
     const threadVoice = store.settings.perThreadVoice[input.threadKey]?.voiceId;
     const backend = this.resolveBackend(input);
@@ -641,7 +723,7 @@ export class VoiceNarrationQueue {
     const speakerChanged =
       multiActive &&
       (this.lastSpokenThreadKey !== null || this.activeEntry !== null || this.queue.length > 0) &&
-      (this.queue[this.queue.length - 1]?.item.threadKey ??
+      (this.queue[position - 1]?.item.threadKey ??
         this.activeEntry?.item.threadKey ??
         this.lastSpokenThreadKey) !== input.threadKey;
 
@@ -655,24 +737,55 @@ export class VoiceNarrationQueue {
 
     const entry: QueuedEntry = {
       joinedAt: session.joinedAt,
-      item: { ...input, id: `vn-${this.nextId++}`, text },
+      item: { ...input, id: `vn-${this.nextId++}`, text, ...(whisper ? { kind: "whisper" } : {}) },
+      lane,
+      gated: false,
+      fallbackReason: null,
       effectiveText,
       backend,
       abort: new AbortController(),
       preparedPromise: null,
     };
 
-    if (input.priority === "high" && !whisper) {
-      this.queue.unshift(entry);
-    } else {
-      this.queue.push(entry);
-    }
+    this.queue.splice(position, 0, entry);
     traceVoice("queued", entry);
+    this.stage(entry, "queued");
+    if (userIsTalking()) this.enterGate(entry);
+    const active = this.activeEntry;
+    if (active && NARRATION_PRIORITY[lane] < NARRATION_PRIORITY[active.lane]) {
+      // A line still synthesizing can yield its place without losing the clip. Once
+      // playing, only the user or a direct answer can cut off a real line.
+      if (!this.activeHandle) {
+        this.queue.splice(position + 1, 0, active);
+        this.activeEntry = null;
+        this.yieldPreparation?.();
+      } else if (lane === "helper_reply" || lane === "user_hold") {
+        this.interruptActive();
+      }
+    }
 
     this.syncCounts();
     this.prefetchLookahead();
     void this.pump();
     return true;
+  }
+
+  private enterGate(entry: QueuedEntry) {
+    if (entry.gated) return;
+    entry.gated = true;
+    this.stage(entry, "speech_gate_entered");
+  }
+
+  private interruptActive() {
+    const finish = this.finishActiveLine;
+    this.finishActiveLine = null;
+    const rawPlayed = this.activeHandle?.playedChars?.();
+    this.activeEntry?.abort.abort();
+    this.activeEntry = null;
+    this.activeHandle?.stop();
+    this.activeHandle = null;
+    this.yieldPreparation?.();
+    finish?.(true, rawPlayed);
   }
 
   /** Cancels everything currently playing or queued (used for barge-in, mute, or end call). */
@@ -681,17 +794,7 @@ export class VoiceNarrationQueue {
       queued.abort.abort();
     }
     this.queue = [];
-    const finishLine = this.finishActiveLine;
-    this.finishActiveLine = null;
-    const rawPlayed = finishLine ? this.activeHandle?.playedChars?.() : undefined;
-    if (this.activeEntry) {
-      this.activeEntry.abort.abort();
-      this.activeEntry = null;
-    }
-    if (this.activeHandle) {
-      this.activeHandle.stop();
-      this.activeHandle = null;
-    }
+    this.interruptActive();
     this.wakeWaitingPump?.();
     useVoiceModeStore.getState().setSpeakingState({
       speakingThreadKey: null,
@@ -701,7 +804,6 @@ export class VoiceNarrationQueue {
       speakingLevel: 0,
       queuedSpeechCount: 0,
     });
-    finishLine?.(true, rawPlayed);
     this.notifyStopped(null);
   }
 
@@ -713,20 +815,9 @@ export class VoiceNarrationQueue {
       else remaining.push(entry);
     }
     this.queue = remaining;
-    let finishLine: ((interrupted: boolean, rawPlayed: number | undefined) => void) | null = null;
-    let rawPlayed: number | undefined;
-    if (this.activeEntry?.item.threadKey === threadKey) {
-      finishLine = this.finishActiveLine;
-      this.finishActiveLine = null;
-      rawPlayed = finishLine ? this.activeHandle?.playedChars?.() : undefined;
-      this.activeEntry.abort.abort();
-      this.activeHandle?.stop();
-      this.activeHandle = null;
-      this.activeEntry = null;
-    }
+    if (this.activeEntry?.item.threadKey === threadKey) this.interruptActive();
     this.wakeWaitingPump?.();
     this.syncCounts();
-    finishLine?.(true, rawPlayed);
     this.notifyStopped(threadKey);
     if (useVoiceModeStore.getState().sessionOrder.length === 0) this.cancelKokoroReprobe();
   }
@@ -756,10 +847,7 @@ export class VoiceNarrationQueue {
     const active = this.activeEntry;
     if (!active || !isWhisper(active)) return;
     if (threadKey !== null && active.item.threadKey !== threadKey) return;
-    active.abort.abort();
-    this.activeHandle?.stop();
-    this.activeHandle = null;
-    this.activeEntry = null;
+    this.interruptActive();
     useVoiceModeStore.getState().setSpeakingState({
       speakingThreadKey: null,
       speakingKind: null,
@@ -842,15 +930,39 @@ export class VoiceNarrationQueue {
   private prepareEntry(entry: QueuedEntry): Promise<PreparedAudioHandle> {
     if (entry.preparedPromise) return entry.preparedPromise;
 
-    const { backend } = entry;
-    if (!isWhisper(entry)) traceCall(entry.item.threadKey, "synthesis", entry);
-    entry.preparedPromise =
-      backend.provider === "local-kokoro"
-        ? this.prepareLocalKokoroOrFallback(entry, backend)
-        : this.prepareWithBackend(entry, backend);
+    entry.preparedPromise = this.synthesize(entry);
     // Prevent unhandled rejection warnings if aborted while prefetched.
     entry.preparedPromise.catch(() => {});
     return entry.preparedPromise;
+  }
+
+  private async synthesize(entry: QueuedEntry) {
+    const { settings } = useVoiceModeStore.getState();
+    if (
+      this.probing &&
+      prefersLocalKokoro({
+        preferredProvider: settings.ttsProvider,
+        preferredModel: settings.ttsModel,
+        localKokoroAvailable: true,
+        readAloudProvider: getClientSettings()?.readAloud?.provider,
+      })
+    ) {
+      // A slow/offline config endpoint must not add its entire timeout to the first word.
+      const grace = Promise.withResolvers<void>();
+      const timer = setTimeout(grace.resolve, 120);
+      await Promise.race([this.probing, grace.promise]);
+      clearTimeout(timer);
+      entry.abort.signal.throwIfAborted();
+    }
+    const backend = this.resolveBackend(entry.item);
+    entry.backend = backend;
+    if (!isWhisper(entry)) traceCall(entry.item.threadKey, "synthesis", entry);
+    this.stage(entry, "synthesis_requested");
+    const handle = await (backend.provider === "local-kokoro"
+      ? this.prepareLocalKokoroOrFallback(entry, backend)
+      : this.prepareWithBackend(entry, backend));
+    if (!entry.abort.signal.aborted) this.stage(entry, "synthesis_ready");
+    return handle;
   }
 
   /** Free local Kokoro first; if the local voice server fails, the next ready engine speaks. */
@@ -865,6 +977,11 @@ export class VoiceNarrationQueue {
       // The local voice server stopped or turned its voice off: use the next engine from now on.
       this.setLocalKokoroAvailable(false);
       const fallback = this.resolveBackend(entry.item);
+      entry.backend = fallback;
+      entry.fallbackReason =
+        error instanceof DOMException && error.name === "TimeoutError"
+          ? "kokoro_timeout"
+          : "kokoro_unavailable";
       const reason = error instanceof Error ? error.message : "Local voice unavailable.";
       useVoiceModeStore.getState().patchSession(entry.item.threadKey, {
         lastError: `${backend.label} fell back to ${fallback.label}: ${reason}`,
@@ -876,6 +993,7 @@ export class VoiceNarrationQueue {
   /** While Voice Mode is on, an unavailable Kokoro is asked again until the server answers. */
   private setLocalKokoroAvailable(available: boolean): void {
     this.kokoroGeneration += 1;
+    this.probing = null;
     this.localKokoroAvailable = available;
     if (available || useVoiceModeStore.getState().sessionOrder.length === 0) {
       this.cancelKokoroReprobe();
@@ -890,20 +1008,19 @@ export class VoiceNarrationQueue {
     this.kokoroReprobeTimer = null;
   }
 
+  private async probeKokoro() {
+    const generation = this.kokoroGeneration;
+    const status = await this.drivers.probeLocalKokoro().catch(() => ({ available: false }));
+    if (generation === this.kokoroGeneration) this.setLocalKokoroAvailable(status.available);
+  }
+
   private scheduleKokoroReprobe(): void {
     if (this.kokoroReprobeTimer !== null) return;
     this.kokoroReprobeTimer = setTimeout(() => {
       this.kokoroReprobeTimer = null;
       if (this.localKokoroAvailable) return;
       if (useVoiceModeStore.getState().sessionOrder.length === 0) return;
-      const generation = this.kokoroGeneration;
-      void this.drivers
-        .probeLocalKokoro()
-        .catch(() => ({ available: false }))
-        .then((status) => {
-          if (generation !== this.kokoroGeneration) return;
-          this.setLocalKokoroAvailable(status.available);
-        });
+      this.probing = this.probeKokoro();
     }, KOKORO_REPROBE_MS);
   }
 
@@ -944,8 +1061,9 @@ export class VoiceNarrationQueue {
     );
     return {
       kind: inner.kind,
+      reportsStart: inner.reportsStart === true,
       ...(inner.playedChars ? { playedChars: inner.playedChars } : {}),
-      play: (onLevel) => inner.play(onLevel).finally(revoke),
+      play: (onLevel, events) => inner.play(onLevel, events).finally(revoke),
       stop: () => {
         inner.stop();
         revoke();
@@ -1005,6 +1123,8 @@ export class VoiceNarrationQueue {
       });
     } catch (error) {
       if (abort.signal.aborted) throw error;
+      entry.backend = { ...backend, provider: "system", label: m(msg("System voice")) };
+      entry.fallbackReason = "stream_synthesis_failed";
       // Graceful instant fallback to System voice so the user never gets stuck in silence.
       const reason = error instanceof Error ? error.message : "Voice synthesis unavailable.";
       useVoiceModeStore.getState().patchSession(entry.item.threadKey, {
@@ -1048,6 +1168,97 @@ export class VoiceNarrationQueue {
     });
   }
 
+  private async playEntry(entry: QueuedEntry, handle: PreparedAudioHandle) {
+    const { item, abort, effectiveText } = entry;
+    const deadline = Promise.withResolvers<void>();
+    const cancel = () => deadline.resolve();
+    abort.signal.addEventListener("abort", cancel, { once: true });
+    let started = false;
+    let observed = false;
+    let ended = false;
+    const prefix = effectiveText.length - item.text.length;
+    const progress = (raw: number | undefined) =>
+      raw === undefined ? undefined : Math.min(item.text.length, Math.max(0, raw - prefix));
+    const finish = (interrupted: boolean, rawPlayed?: number, failure?: Error) => {
+      if (ended) return;
+      ended = true;
+      this.finishActiveLine = null;
+      const playedChars = progress(rawPlayed);
+      if (started && !isWhisper(entry)) {
+        this.notifyLineEnd({
+          threadKey: item.threadKey,
+          threadTitle: item.threadTitle,
+          speaker: item.speaker ?? "thread",
+          text: item.text,
+          interrupted,
+          playedChars,
+        });
+      }
+      item.onSettled?.(interrupted, playedChars, failure);
+      this.stage(entry, "player_ended");
+      traceVoice(interrupted ? "failed" : "end", entry, rawPlayed);
+    };
+    this.finishActiveLine = finish;
+    const timeout = () => {
+      entry.fallbackReason = started ? "playback_stalled" : "playback_start_timeout";
+      deadline.reject(new Error(entry.fallbackReason));
+    };
+    let timer = setTimeout(timeout, this.drivers.playbackStartMs ?? 2_500);
+    const events: PlaybackEvents = {
+      length: effectiveText.length,
+      started: () => {
+        if (started || ended) return;
+        started = true;
+        clearTimeout(timer);
+        // Allow slow voices and punctuation plus five seconds of slack. Rebuffering
+        // must never restart this deadline.
+        const budget = 5_000 + (effectiveText.length * 150) / Math.max(0.5, entry.backend.speed);
+        timer = setTimeout(timeout, this.drivers.playbackCompletionMs ?? Math.min(180_000, budget));
+        if (!isWhisper(entry)) this.lastSpokenThreadKey = item.threadKey;
+        traceVoice("play", entry);
+        this.stage(entry, "player_started");
+      },
+      observed: () => {
+        if (!started || ended) return;
+        if (item.onProgress) {
+          const chars = progress(handle.playedChars?.());
+          if (chars !== undefined) item.onProgress(chars);
+        }
+        if (observed) return;
+        observed = true;
+        this.stage(entry, "first_audio_observed");
+      },
+    };
+    try {
+      this.stage(entry, "player_requested");
+      if (!handle.reportsStart) events.started();
+      const playing = handle.play((level, tone) => {
+        if (this.activeEntry !== entry) return;
+        const store = useVoiceModeStore.getState();
+        const speakingTone = tone === undefined ? store.speakingTone : quantizeVoiceTone(tone);
+        store.setSpeakingState(
+          speakingTone === store.speakingTone
+            ? { speakingLevel: level }
+            : { speakingLevel: level, speakingTone },
+        );
+      }, events);
+      await Promise.race([playing, deadline.promise]);
+      if (!started && !abort.signal.aborted) throw new Error("Voice playback did not start.");
+      finish(abort.signal.aborted, handle.playedChars?.());
+    } catch {
+      if (ended) return;
+      entry.fallbackReason ??= "playback_failed";
+      const played = handle.playedChars?.();
+      handle.stop();
+      // Preserve the measured prefix on a stall just as on a manual cutoff.
+      if (started) abort.abort();
+      finish(true, played, new Error("Voice playback failed."));
+    } finally {
+      clearTimeout(timer);
+      abort.signal.removeEventListener("abort", cancel);
+    }
+  }
+
   private async pump(): Promise<void> {
     if (this.pumping) return;
     this.pumping = true;
@@ -1057,6 +1268,7 @@ export class VoiceNarrationQueue {
           // A thought is stale once the user has spoken, so only real lines wait.
           this.dropQueuedWhispers(null);
           if (this.queue.length === 0) break;
+          for (const waiting of this.queue) this.enterGate(waiting);
           await this.waitForUserToFinish();
           continue;
         }
@@ -1096,13 +1308,15 @@ export class VoiceNarrationQueue {
         // A whispering thread is still thinking, so its phase stays as it is.
         if (!whisper) store.patchSession(entry.item.threadKey, { phase: "speaking" });
 
-        let emitLineEnd: ((interrupted: boolean, rawPlayed: number | undefined) => void) | null =
-          null;
         try {
-          const handle = await this.prepareEntry(entry);
+          const yielded = Promise.withResolvers<null>();
+          this.yieldPreparation = () => yielded.resolve(null);
+          const handle = await Promise.race([this.prepareEntry(entry), yielded.promise]);
+          this.yieldPreparation = null;
+          if (!handle || this.activeEntry !== entry) continue;
+          this.enterGate(entry);
           if (
             entry.abort.signal.aborted ||
-            this.activeEntry !== entry ||
             useVoiceModeStore.getState().speakerMuted ||
             useVoiceModeStore.getState().sessions[entry.item.threadKey]?.muted
           ) {
@@ -1128,56 +1342,17 @@ export class VoiceNarrationQueue {
             });
             continue;
           }
+          this.stage(entry, "speech_gate_released");
+          useVoiceModeStore.getState().setSpeakingState({ effectiveTtsLabel: entry.backend.label });
           this.activeHandle = handle;
-          // Whispers are unannounced, so the reply after one still announces its thread.
-          if (!whisper) {
-            this.lastSpokenThreadKey = entry.item.threadKey;
-            let lineEnded = false;
-            emitLineEnd = (interrupted: boolean, rawPlayed: number | undefined) => {
-              if (lineEnded) return;
-              lineEnded = true;
-              if (this.finishActiveLine === emitLineEnd) this.finishActiveLine = null;
-              const prefixLen = entry.effectiveText.length - entry.item.text.length;
-              const playedChars =
-                rawPlayed === undefined
-                  ? undefined
-                  : prefixLen > 0
-                    ? Math.min(entry.item.text.length, Math.max(0, rawPlayed - prefixLen))
-                    : Math.min(entry.item.text.length, rawPlayed);
-              this.notifyLineEnd({
-                threadKey: entry.item.threadKey,
-                threadTitle: entry.item.threadTitle,
-                speaker: entry.item.speaker ?? "thread",
-                text: entry.item.text,
-                interrupted,
-                playedChars,
-              });
-            };
-            this.finishActiveLine = emitLineEnd;
-          }
-          traceVoice("play", entry);
-          await handle.play((level, tone) => {
-            if (this.activeEntry === entry) {
-              const store = useVoiceModeStore.getState();
-              const speakingTone =
-                tone === undefined ? store.speakingTone : quantizeVoiceTone(tone);
-              store.setSpeakingState(
-                speakingTone === store.speakingTone
-                  ? { speakingLevel: level }
-                  : { speakingLevel: level, speakingTone },
-              );
-            }
-          });
-          const rawPlayed = handle.playedChars?.();
-          traceVoice("end", entry, rawPlayed);
-          emitLineEnd?.(entry.abort.signal.aborted, rawPlayed);
+          await this.playEntry(entry, handle);
         } catch {
-          // Aborted or failed playback; proceed cleanly to next item.
+          if (!entry.abort.signal.aborted) {
+            entry.item.onSettled?.(true, undefined, new Error("Voice preparation failed."));
+          }
           traceVoice("failed", entry);
         } finally {
-          if (emitLineEnd !== null && this.finishActiveLine === emitLineEnd) {
-            this.finishActiveLine = null;
-          }
+          this.yieldPreparation = null;
           if (this.activeEntry === entry) {
             this.activeHandle = null;
             this.activeEntry = null;

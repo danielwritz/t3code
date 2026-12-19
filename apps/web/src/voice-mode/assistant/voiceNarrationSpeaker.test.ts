@@ -1,7 +1,10 @@
-import type { EnvironmentId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { type NarrationItem, VoiceNarrationQueue } from "../voiceNarrationQueue";
 import { useVoiceModeStore } from "../voiceModeStore";
+import { createVoiceCallRuntime } from "./voiceCallRuntime";
 import { createNarrationSpeaker } from "./voiceNarrationSpeaker";
 
 const voice = { threadKey: "t-a", threadTitle: "A", environmentId: "env-1" as EnvironmentId };
@@ -19,6 +22,100 @@ function setup(accepts = true) {
 }
 
 describe("createNarrationSpeaker", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    useVoiceModeStore.getState().resetAllForTests();
+  });
+
+  function playback(mode: "playing" | "no-start" | "error" = "playing") {
+    vi.useFakeTimers();
+    const store = useVoiceModeStore.getState();
+    store.updateSettings({ ttsProvider: "system" });
+    const threadKey = store.joinThread({
+      threadRef: scopeThreadRef(voice.environmentId, "lamp" as ThreadId),
+      title: "Porch Lamp",
+    });
+    const spoken: string[] = [];
+    const queue = new VoiceNarrationQueue({
+      resolveConnection: () => null,
+      playbackStartMs: 10,
+      playbackCompletionMs: 20,
+      createSystemPlayer: (text) => ({
+        kind: "system",
+        reportsStart: true,
+        play: async (_level, events) => {
+          if (mode === "error") throw new Error("Porch Lamp");
+          if (mode !== "no-start") events.started();
+          spoken.push(text);
+          if (spoken.length === 1) await new Promise<void>(() => {});
+        },
+        playedChars: () => 6,
+        stop: () => {},
+      }),
+    });
+    const speaker = createNarrationSpeaker({
+      queue,
+      resolveCall: () => ({ ...voice, threadKey, threadTitle: "Porch Lamp" }),
+    });
+    return { queue, speaker, spoken, threadKey };
+  }
+
+  it.each(["barge-in", "Escape"])(
+    "drops a stopped result on %s without a helper error or replay",
+    async (stop) => {
+      const { queue, speaker, spoken, threadKey } = playback();
+      // The host writes a helper-error journal row for each onError call.
+      const onError = vi.fn();
+      const onBadge = vi.fn();
+      let id = 0;
+      const runtime = createVoiceCallRuntime({
+        speaker,
+        model: { respond: async () => ({ speech: "Porch Lamp", intent: null }) },
+        createPort: () => ({
+          submit: async () => {
+            throw new Error("Garden Fence");
+          },
+          subscribe: () => () => {},
+        }),
+        hooks: { onError, onBadge },
+        newId: () => String(++id),
+      });
+      runtime.openCall({
+        callId: threadKey,
+        environmentId: voice.environmentId,
+        anchorThreadId: "lamp",
+        groupId: null,
+        scope: "local",
+      });
+      runtime.announce(threadKey, "Garden Fence");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queue.isSpeaking()).toBe(true);
+      // Both handlers stop the queue before the runtime begins the next capture.
+      queue.stopAll();
+      const store = useVoiceModeStore.getState();
+      if (stop === "barge-in") store.setMicState({ micPhase: "speech-detected" });
+      await vi.advanceTimersByTimeAsync(0);
+      store.setMicState({ micPhase: "processing" });
+      await runtime.finalizeCapture(runtime.beginCapture()!, "Porch Lamp?");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(spoken).toEqual(["Garden Fence", "Porch Lamp"]);
+      expect(onError).not.toHaveBeenCalled();
+      expect(onBadge).not.toHaveBeenCalled();
+      runtime.dispose();
+    },
+  );
+
+  it.each(["no-start", "playing", "error"] as const)(
+    "rejects an actual playback failure (%s)",
+    async (mode) => {
+      const { speaker } = playback(mode);
+      const line = speaker.speak("lamp", "Porch Lamp", new AbortController().signal);
+      const failed = expect(line).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(20);
+      await failed;
+    },
+  );
+
   it("waits out a line the queue requeued while the user talked, then settles when it ends", async () => {
     const t = setup();
     let settled = false;
@@ -37,6 +134,35 @@ describe("createNarrationSpeaker", () => {
     t.speaking(null);
     await line;
     expect(settled).toBe(true);
+  });
+
+  it("keeps a requested readout separate from a direct answer on the same call", async () => {
+    const lines: Omit<NarrationItem, "id">[] = [];
+    const speaker = createNarrationSpeaker({
+      queue: {
+        enqueue: (item) => !!lines.push(item),
+        stopThread: () => {},
+        onStop: () => () => {},
+        onLineEnd: () => () => {},
+      },
+      resolveCall: () => voice,
+    });
+    const signal = new AbortController().signal;
+    const heard: number[] = [];
+    const readout = speaker.speak(
+      "a",
+      "Garden Fence",
+      signal,
+      (n) => heard.push(n),
+      "requested_readout",
+    );
+    const reply = speaker.speak("a", "Porch Lamp", signal);
+    expect(lines.map((item) => item.priority)).toEqual(["requested_readout", "helper_reply"]);
+    lines[0]!.onSettled?.(true, 6);
+    await expect(readout).resolves.toBeUndefined();
+    expect(heard).toEqual([6]);
+    lines[1]!.onSettled?.(false);
+    await reply;
   });
 
   it("rejects when the queue refuses the line or the call has no voice", async () => {
